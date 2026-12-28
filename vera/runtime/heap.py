@@ -1,8 +1,9 @@
 """WASM heap marshalling helpers for the Vera runtime.
 
 Memory read/write, shadow-stack GC rooting, wrapper-ADT handle tagging,
-calling the two library functions a handler's host calls
-(`vera.prelude.HOST_CALLED`), and Result/Option/Array allocation -- all
+calling the module's exports with their arguments rooted (`call_export`),
+the two library functions a handler's host calls
+(`vera.prelude.HOST_CALLED`) among them, and Result/Option/Array allocation -- all
 parameterised by the `wasmtime.Caller` (memory is reached via
 `runtime_item(caller, "memory")`, which reads `caller[runtime_export("memory")]`), so they are plain module-level
 functions.  Extracted from `execute()` in `vera/codegen/api.py` (#421).
@@ -11,6 +12,9 @@ functions.  Extracted from `execute()` in `vera/codegen/api.py` (#421).
 from __future__ import annotations
 
 import struct
+from collections.abc import Sequence
+from dataclasses import dataclass
+from typing import Any
 
 import wasmtime
 
@@ -165,10 +169,9 @@ def _require_readable(
 
     What unites them is not the call site but the OFFSET's provenance:
     every one is handed a value read out of guest memory rather than
-    returned by an allocator.  The two ``data_ptr`` sites that are not
-    on this list — ``_ShadowGuard.push`` and the String-argument
-    marshaller in ``vera/codegen/api.py`` — are writes at
-    allocator-supplied offsets, which is why they are not in the family.
+    returned by an allocator.  A write at an offset the allocator has
+    just returned goes through :func:`_write_bytes`, whose
+    ``Memory.write`` checks its own bounds.
 
     Raising ``wasmtime.WasmtimeError`` with the ``out of bounds memory
     access`` reason puts the failure on the path ``execute()`` already
@@ -234,8 +237,9 @@ def _read_bytes_at(
 # freed memory.  Same #570/#515/#593 bug class but on the host side.
 #
 # ``_ShadowGuard`` provides exception-safe push/pop discipline.
-# Used by every host builder of a value in several blocks: an array of
-# strings, the bytes of a request, a ``Result`` around either.
+# Used by every host builder of a value in several blocks (an array of
+# strings, a ``Result`` around one), and by ``call_export``, the one way a
+# host calls the module with a value it built or holds.
 #
 # Design: ``__enter__`` snapshots the current ``$gc_sp``;
 # ``__exit__`` resets ``$gc_sp`` to that snapshot, atomically
@@ -419,15 +423,16 @@ def _alloc_option_none(caller: wasmtime.Caller) -> int:
     return adt_ptr
 
 
-def _alloc_array_of_strings(
-    caller: wasmtime.Caller, strings: list[str],
+def _alloc_array_of_bytes(
+    caller: wasmtime.Caller, items: Sequence[bytes],
 ) -> tuple[int, int]:
-    """Allocate an Array<String> on the WASM heap.
+    """Allocate an ``Array<Array<Byte>>``, or an ``Array<String>``, on the
+    WASM heap: one layout.
 
     Returns (backing_ptr, count) — the WASM pair representation.
     Each element occupies 8 bytes: (i32 ptr, i32 len).
     """
-    count = len(strings)
+    count = len(items)
     if count == 0:
         return (0, 0)
     # GC-rooting (folded into #706): root the backing array across the
@@ -438,11 +443,18 @@ def _alloc_array_of_strings(
     with _ShadowGuard(caller) as guard:
         backing_ptr = _call_alloc(caller, count * PAIR_BYTES)
         guard.push(backing_ptr)
-        for i, s in enumerate(strings):
-            str_ptr, str_len = _alloc_string(caller, s)
-            _write_i32(caller, backing_ptr + i * PAIR_BYTES, str_ptr)
-            _write_i32(caller, backing_ptr + i * PAIR_BYTES + 4, str_len)
+        for i, data in enumerate(items):
+            ptr, length = _alloc_bytes(caller, data)
+            _write_i32(caller, backing_ptr + i * PAIR_BYTES, ptr)
+            _write_i32(caller, backing_ptr + i * PAIR_BYTES + 4, length)
     return (backing_ptr, count)
+
+
+def _alloc_array_of_strings(
+    caller: wasmtime.Caller, strings: list[str],
+) -> tuple[int, int]:
+    """Allocate an ``Array<String>``; returns (backing_ptr, count)."""
+    return _alloc_array_of_bytes(caller, [s.encode("utf-8") for s in strings])
 
 # ---------------------------------------------------------------------------
 # Shared collection marshalling helpers (#421)
@@ -674,13 +686,63 @@ class InstanceCaller:
         return getattr(self._store, attr)
 
 
+@dataclass(frozen=True)
+class HeapPointer:
+    """A value the module returned and the host holds, such as the
+    ``Request`` a handler is given: where it is in the module's heap."""
+
+    address: int
+
+
+#: An argument of an exported function as the host has it: a number passes as
+#: it is, ``bytes`` as the (ptr, len) of the ``String`` or ``Array<Byte>``
+#: that holds them, a list of ``bytes`` as the (ptr, len) of an ``Array`` of
+#: those, and a value the module made as its pointer.
+HostArgument = int | float | bytes | list[bytes] | HeapPointer
+
+
+def call_export(
+    caller: wasmtime.Caller, func: wasmtime.Func,
+    arguments: Sequence[HostArgument],
+) -> Any:
+    """Call the module's exported *func*, building in its heap each argument
+    that has to be there, and return what it returns.
+
+    The host is the calling frame of an exported function, so it does what a
+    compiled caller does (spec §12.5.4): it roots each argument that is in
+    the heap before the next allocation, and holds them all until the call
+    returns.  The function does not do it for the host: one that allocates
+    nothing in its own frame never roots its parameters, whatever the
+    functions it calls allocate (#2100).
+    """
+    if all(isinstance(argument, (int, float)) for argument in arguments):
+        # Nothing to root, and a module with no heap has no shadow stack.
+        return func(caller, *arguments)
+    values: list[int | float] = []
+    with _ShadowGuard(caller) as guard:
+        for argument in arguments:
+            if isinstance(argument, HeapPointer):
+                values.append(guard.push(argument.address))
+            elif isinstance(argument, (bytes, list)):
+                ptr, length = (
+                    _alloc_bytes(caller, argument) if isinstance(argument, bytes)
+                    else _alloc_array_of_bytes(caller, argument))
+                values += [guard.push(ptr), length]
+            else:
+                values.append(argument)
+        return func(caller, *values)
+
+
 def _call_library(
-    caller: wasmtime.Caller, name: str, *args: int,
+    caller: wasmtime.Caller, name: str, arguments: Sequence[HostArgument],
 ) -> tuple[bool, int]:
     """Call *name*, one of the library functions a handler's host calls
     (``vera.prelude.HOST_CALLED``): whether its ``Result`` is ``Ok``, and
-    where its payload is."""
-    result = caller[name](caller, *args)  # type: ignore[operator]
+    where its payload is.  Nothing roots the ``Result``, so it is read before
+    anything else is allocated."""
+    func = caller[name]
+    assert isinstance(func, wasmtime.Func)  # noqa: S101
+    result = call_export(caller, func, arguments)
     assert isinstance(result, int)  # noqa: S101
     return _read_i32_at(caller, result) == 0, result + 4
 
@@ -694,32 +756,16 @@ def _read_string_at(caller: wasmtime.Caller, cell: int) -> str:
 def call_vera_request(
     caller: wasmtime.Caller, method: bytes, path: bytes,
     fields: "list[tuple[bytes, bytes]]", body: bytes,
-) -> int | str:
-    """The ``Request`` the module makes of what the driver read, as its
-    pointer, or why it refuses it (``vera_request``).
+) -> HeapPointer | str:
+    """The ``Request`` the module makes of what the driver read, or why it
+    refuses it (``vera_request``).
 
-    Each block is rooted while the next is allocated.  Nothing allocates
-    between this return and the handler's prologue, which roots the
-    pointer."""
-    parts = [part for field in fields for part in field]
-    with _ShadowGuard(caller) as guard:
-        cells = _call_alloc(caller, PAIR_BYTES * len(parts)) if parts else 0
-        guard.push(cells)
-        for i, part in enumerate(parts):
-            ptr, length = _alloc_bytes(caller, part)
-            _write_i32(caller, cells + PAIR_BYTES * i, ptr)
-            _write_i32(caller, cells + PAIR_BYTES * i + 4, length)
-
-        def held(data: bytes) -> tuple[int, int]:
-            ptr, length = _alloc_bytes(caller, data)
-            guard.push(ptr)
-            return ptr, length
-
-        ok, payload = _call_library(
-            caller, "vera_request", *held(method), *held(path),
-            cells, len(parts), *held(body))
+    The ``Request`` is an argument for :func:`call_export`, which roots it
+    until the handler returns; nothing may be allocated before that call."""
+    ok, payload = _call_library(caller, "vera_request", [
+        method, path, [part for field in fields for part in field], body])
     if ok:
-        return _read_i32_at(caller, payload)
+        return HeapPointer(_read_i32_at(caller, payload))
     return _read_string_at(caller, payload)
 
 
@@ -730,8 +776,8 @@ def call_vera_response(
     str], "body": str}``, or why it cannot be written (``vera_response``).
 
     ``layout`` is the compiled module's ``ConstructorLayout`` for
-    ``Response``, never hardcoded.  The response is rooted across the call,
-    which allocates; nothing allocates after it.
+    ``Response``, never hardcoded.  The call roots the response, and nothing
+    allocates after it.
     """
     field_offsets = layout.field_offsets  # type: ignore[attr-defined]
     (s_off, s_ty), (_, h_ty), (b_off, b_ty) = field_offsets
@@ -740,10 +786,8 @@ def call_vera_response(
             f"#305: unexpected Response layout {field_offsets!r}; the "
             "prelude Response shape and this decoder must move together"
         )
-    with _ShadowGuard(caller) as guard:
-        guard.push(response_ptr)
-        ok, payload = _call_library(
-            caller, "vera_response", response_ptr, int(head))
+    ok, payload = _call_library(
+        caller, "vera_response", [HeapPointer(response_ptr), int(head)])
     if not ok:
         return _read_string_at(caller, payload)
     first, count = _read_i32_at(caller, payload), _read_i32_at(caller, payload + 4)

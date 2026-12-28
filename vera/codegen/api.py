@@ -18,7 +18,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from io import BytesIO, StringIO
 from pathlib import Path
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 import wasmtime
@@ -28,6 +28,7 @@ from vera.runtime import runtime_export
 from vera.runtime.async_http import register_async
 from vera.wasm.helpers import WORK_COUNTERS, CellNames
 from vera.runtime.heap import (
+    HostArgument,
     InstanceCaller,
     _alloc_array_of_strings,
     _alloc_option_none,
@@ -38,6 +39,7 @@ from vera.runtime.heap import (
     _read_bytes_at,
     _read_string_export,
     _read_wasm_string,
+    call_export,
     call_vera_request,
     call_vera_response,
 )
@@ -1093,6 +1095,10 @@ def execute(
             f"Available: {exports_str}"
         )
 
+    # What the function is called with: `call_export` builds each argument
+    # that lives in the module's heap, and roots it, when it makes the call.
+    call_args: Sequence[HostArgument] = args or []
+
     # Type-aware parsing of CLI raw string arguments
     if raw_args is not None:
         vera_params = result.fn_param_types.get(fn_name or "", [])
@@ -1106,32 +1112,7 @@ def execute(
             )
             raise ArgumentRefusal(msg)
 
-        memory_export = instance.exports(store).get(runtime_export("memory"))
-        alloc_export = instance.exports(store).get(runtime_export("alloc"))
-
-        def _alloc_string_arg(s: str) -> tuple[int, int]:
-            if not isinstance(memory_export, wasmtime.Memory):
-                raise RuntimeError(
-                    "Cannot allocate String argument: module has no "
-                    f"'{runtime_export('memory')}' export"
-                )
-            if not isinstance(alloc_export, wasmtime.Func):
-                raise RuntimeError(
-                    "Cannot allocate String argument: module has no "
-                    f"'{runtime_export('alloc')}' export"
-                )
-            encoded = s.encode("utf-8")
-            ptr = alloc_export(store, len(encoded))
-            if not isinstance(ptr, int):
-                raise RuntimeError(
-                    f"String allocator returned unexpected type {type(ptr).__name__!r}"
-                )
-            buf = memory_export.data_ptr(store)
-            for i, b in enumerate(encoded):
-                buf[ptr + i] = b
-            return ptr, len(encoded)
-
-        parsed: list[int | float] = []
+        parsed: list[HostArgument] = []
         for index, (raw, wasm_type) in enumerate(
                 zip(raw_args, vera_params, strict=True)):
             range_name = _argument_range_name(
@@ -1156,8 +1137,9 @@ def execute(
                             _check_int_argument(raw, int_arg, range_name)
                         parsed.append(int_arg)
                 elif wasm_type == "i32_pair":
-                    ptr, length = _alloc_string_arg(raw)
-                    parsed.extend([ptr, length])
+                    # Encoded here, where text with no UTF-8 bytes is
+                    # refused as any other wrong argument is.
+                    parsed.append(raw.encode("utf-8"))
                 else:
                     parsed.append(int(raw))  # fallback
             except (ValueError, TypeError) as exc:
@@ -1165,13 +1147,12 @@ def execute(
                     f"Argument {raw!r} is not valid for parameter type "
                     f"'{wasm_type}': {exc}"
                 ) from exc
-        args = parsed
+        call_args = parsed
 
-    # Check parameter count before calling
-    call_args: list[int | float] = args or []
+    # Check parameter count before calling: a `String` is two WASM values
     func_type = func.type(store)
     expected = len(func_type.params)
-    given = len(call_args)
+    given = sum(2 if isinstance(arg, bytes) else 1 for arg in call_args)
     if http_request is not None:
         # #305: the handler's one argument is the `Request` the module
         # makes of what the driver read, below.
@@ -1241,14 +1222,13 @@ def execute(
 
     try:
         try:
+            # InstanceCaller implements the exact caller protocol the heap
+            # helpers use (export lookup + store-context delegation); the
+            # cast is the contained alternative to retyping every helper.
+            ic = cast("wasmtime.Caller", InstanceCaller(store, instance))
             if http_request is None:
-                raw_result = func(store, *call_args)
+                raw_result = call_export(ic, func, call_args)
             else:
-                # InstanceCaller implements the exact caller protocol the
-                # heap helpers use (export lookup + store-context
-                # delegation); the cast is the contained alternative to
-                # retyping every helper.
-                ic = cast("wasmtime.Caller", InstanceCaller(store, instance))
                 raw_result = None
                 request = call_vera_request(
                     ic, http_request.method, http_request.path,
@@ -1256,7 +1236,7 @@ def execute(
                 if isinstance(request, str):
                     http_bad_request = request
                 else:
-                    raw_result = func(store, request)
+                    raw_result = call_export(ic, func, [request])
                     assert isinstance(raw_result, int)  # noqa: S101 — a `Response`
                     response = call_vera_response(
                         ic, result.adt_layouts["Response"]["Response"],
