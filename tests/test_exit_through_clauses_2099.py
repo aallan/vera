@@ -34,6 +34,7 @@ from typing import Any
 import pytest
 
 from tests import pipeline
+from tests.broken_module import WITHOUT_ALLOCATOR, broken
 from tests.corpus_helpers import parseable
 from tests.node_helpers import EXNREF_FLAG, needs_node, node_command
 from tests.test_browser import _run_node
@@ -121,9 +122,13 @@ CONTRACT_IN_EXN_ROW = _entry(
     "  if @Int.0 > 5 then { throw(3) } else { () }",
     "private fn need_negative(@Int -> @Int)\n  requires(@Int.0 < 0)\n"
     "  ensures(true)\n  effects(pure)\n{\n  @Int.0\n}\n\n")
-REFUSED_BY_THE_HOST = _entry(
-    "<IO, Random, Exn<Int>>",
-    "let @Int = Random.random_int(5, 1);\n"
+#: An `Int` made from what a host binding allocates, whatever the environment
+#: holds.  In a module that is :data:`WITHOUT_ALLOCATOR` the binding fails.
+CALLS_THE_HOST = ('match IO.get_env("VERA_2099") '
+                  "{ Some(@String) -> 1, None -> 1 }")
+HOST_CALL_IN_EXN_ROW = _entry(
+    "<IO, Exn<Int>>",
+    f"let @Int = {CALLS_THE_HOST};\n"
     "  if @Int.0 > 5 then { throw(3) } else { () }")
 
 EXITED = Ending("in\n", 7, state=())
@@ -172,9 +177,14 @@ def test_repro_2099_a_host_bindings_failure_keeps_its_kind(
         tmp_path: Path) -> None:
     """The same clause caught a host binding's own error: 76a158e8 reports it
     `uncaught_exception` in the browser and `host_error` under wasmtime."""
-    result = _compile(REFUSED_BY_THE_HOST)
-    assert _native(result).kind == "host_error"
-    assert _browser(result, tmp_path).kind == "host_error"
+    whole = _compile(HOST_CALL_IN_EXN_ROW)
+    assert _native(whole) == _browser(whole, tmp_path) == Ending(
+        "in\n", state=())  # the control: the failure below is the edit's
+    result = broken(whole, WITHOUT_ALLOCATOR)
+    for host in (_native(result), _browser(result, tmp_path)):
+        assert (host.stdout, host.exit_code, host.kind) == (
+            "in\n", None, "host_error")
+        assert "vera.alloc" in (host.message or "")
 
 
 @pytest.mark.parametrize("source", [REPORTED, NO_EXN_ROW],
@@ -305,9 +315,13 @@ def test_an_exit_ends_the_program_on_both_hosts(
     assert intercepting_clauses(result.wat) == []
 
 
-#: Every other way a program stops short: the expression, and its kind.
+#: Every other way a program stops short: the expression, and its kind.  The
+#: `host_error` row's module runs :data:`WITHOUT_ALLOCATOR`.  The `domain`
+#: row's failure is the module's own check of a host operation's argument,
+#: made before the call (#1502).
 FAILURES = {
-    "host_error": ("Random.random_int(5, 1)", "host_error"),
+    "host_error": (CALLS_THE_HOST, "host_error"),
+    "domain": ("Random.random_int(5, 1)", "contract_violation"),
     "contract": ("negative(1)", "contract_violation"),
     "stack": ("deep(1)", "stack_exhausted"),
     "escape": ("throw(3)", "uncaught_exception"),
@@ -326,6 +340,8 @@ def test_a_failure_keeps_its_kind_on_both_hosts(
         place: str, row: str, failure: str, tmp_path: Path) -> None:
     stop, kind = FAILURES[failure]
     result = _compile(program(place, row, stop, BEFORE["printed"][0]))
+    if failure == "host_error":
+        result = broken(result, WITHOUT_ALLOCATOR)
     native, browser = _native(result), _browser(result, tmp_path)
     for host in (native, browser):
         assert (host.stdout, host.exit_code, host.kind) == (

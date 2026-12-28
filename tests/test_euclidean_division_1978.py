@@ -852,7 +852,7 @@ def test_repro_a_search_over_a_remainder_is_bounded_per_model(
 ) -> None:
     """A search whose precondition reads a `Float64` `%` checks each model
     against the exact remainder, at most `_FLOAT_REM_ROUNDS` further
-    verdicts a model, and still reads the assertions only twice."""
+    verdicts a model and as many at the points met, and still reads the assertions only twice."""
     import vera.tester as tester
     from vera.smt import _FLOAT_REM_ROUNDS
 
@@ -876,4 +876,4 @@ def test_repro_a_search_over_a_remainder_is_bounded_per_model(
     assert found == _SEARCH_N
     assert reads <= 2, reads
     asked = len(tester._BOUNDARY_FLOAT64) + _SEARCH_N + 1
-    assert checks <= (1 + _FLOAT_REM_ROUNDS) * asked, checks
+    assert checks <= (1 + 2 * _FLOAT_REM_ROUNDS) * asked, checks

@@ -799,8 +799,8 @@ def test_cli_hands_the_command_its_stdin_and_environment(tmp_path: Path) -> None
 def test_cli_writes_the_bytes_the_cli_process_writes(tmp_path: Path) -> None:
     """On bytes, as a pipe carries them: a text-mode capture of the process
     would read the carriage return as a newline, so a comparison of decoded
-    text cannot tell the two apart.  Each newline is the platform's line
-    separator in both, and the text a command wrote is still its own."""
+    text cannot tell the two apart.  They are the program's bytes, with a
+    closing newline after the first."""
     program = tmp_path / "bytes.vera"
     program.write_text(
         "public fn main(@Unit -> @Unit)\n"
@@ -819,7 +819,36 @@ def test_cli_writes_the_bytes_the_cli_process_writes(tmp_path: Path) -> None:
     mine = pipeline.cli("run", program)
     assert (mine.returncode, mine.stdout_bytes, mine.stderr_bytes) == (
         process.returncode, process.stdout, process.stderr)
-    assert (mine.stdout, mine.stderr) == ("a\rb\n→\tc\n", "note\n")
+    assert (mine.stdout_bytes, mine.stderr_bytes) == (
+        "a\rb\n→\tc\n".encode(), b"note\n")
+
+
+def test_repro_cli_reads_its_text_back_past_the_separator_it_names(
+        tmp_path: Path) -> None:
+    """A command's text is the same whatever separator its streams write, on
+    any platform: stdout from `version`, stderr from a file that is not
+    there."""
+    for args in (("version",), ("check", tmp_path / "missing.vera")):
+        plain = pipeline.cli(*args)
+        windows = pipeline.cli(*args, newline="\r\n")
+        assert "\n" in plain.stdout + plain.stderr
+        assert (windows.returncode, windows.stdout, windows.stderr) == (
+            plain.returncode, plain.stdout, plain.stderr)
+        assert (windows.stdout_bytes, windows.stderr_bytes) == (
+            plain.stdout.replace("\n", "\r\n").encode(),
+            plain.stderr.replace("\n", "\r\n").encode())
+
+
+def test_repro_a_streams_text_is_read_back_whatever_it_wrote() -> None:
+    """`written_text` undoes what `_stream` did, for each separator a text
+    stream can be opened with.  The text holds the carriage returns a command
+    can write, which the separator leaves alone; a stream whose separator is
+    itself a carriage return cannot tell the two apart, so it has none."""
+    for newline in (None, "", "\n", "\r", "\r\n"):
+        text = "a\n\nb\n" if newline == "\r" else "a\rb\r\n\nc\r"
+        raw, stream = pipeline._stream(newline)
+        stream.write(text)
+        assert pipeline.written_text(raw.getvalue(), newline) == text, newline
 
 
 # =====================================================================

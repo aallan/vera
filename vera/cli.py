@@ -25,6 +25,7 @@ from vera.errors import (
 )
 from vera.introspect import builtins_payload, effects_payload, errors_payload
 from vera.parser import decode_source, parse, read_source, says_no_file
+from vera.runtime.output import write_output
 from vera.transform import transform
 from vera.typed import build as build_typed
 from vera.wasm import float_print
@@ -1214,6 +1215,12 @@ def cmd_serve(
         return 1
 
 
+def _ended(output: str) -> bytes:
+    """A program's captured output as the bytes `vera run` replays: its own,
+    and a closing newline where they lack one."""
+    return (output if output.endswith("\n") else output + "\n").encode("utf-8")
+
+
 def cmd_run(
     path: str,
     *,
@@ -1519,22 +1526,22 @@ def cmd_run(
         # empty and we print the return value as before.
         if exec_result.stdout:
             if not exec_result.stdout.endswith("\n"):
-                sys.stdout.write("\n")
-                sys.stdout.flush()
-        elif isinstance(exec_result.value, float):
-            # A `Float64` prints as `float_to_string` prints it (#1978).
-            print(float_print.float_text(exec_result.value))
+                write_output(sys.stdout, b"\n")
         elif exec_result.value is not None:
-            print(exec_result.value)
+            # A `Float64` prints as `float_to_string` prints it (#1978).
+            # The value goes out as bytes too, so a returned `String` is its
+            # own bytes on every platform, as a printed one is (#1731).
+            shown = (float_print.float_text(exec_result.value)
+                     if isinstance(exec_result.value, float)
+                     else str(exec_result.value))
+            write_output(sys.stdout, f"{shown}\n".encode("utf-8"))
 
-        # Replay captured stderr to the actual stderr stream. Mirrors
-        # the stdout replay above. Independent of value printing — a
+        # Replay captured stderr to the actual stderr stream, as the
+        # program's bytes (#1731). Independent of value printing — a
         # function that returns 42 and also wrote to stderr should show
         # both, in their natural streams.
         if exec_result.stderr:
-            sys.stderr.write(exec_result.stderr)
-            if not exec_result.stderr.endswith("\n"):
-                sys.stderr.write("\n")
+            write_output(sys.stderr, _ended(exec_result.stderr))
 
         # Use IO.exit code as process exit code
         if exec_result.exit_code is not None:
@@ -1585,12 +1592,10 @@ def cmd_run(
         # error message lands cleanly on the next line. stderr
         # remains buffered (no tee), so we still own its replay.
         if exc.stdout and not exc.stdout.endswith("\n"):
-            sys.stdout.write("\n")
+            write_output(sys.stdout, b"\n")
         sys.stdout.flush()
         if exc.stderr:
-            sys.stderr.write(exc.stderr)
-            if not exc.stderr.endswith("\n"):
-                sys.stderr.write("\n")
+            write_output(sys.stderr, _ended(exc.stderr))
         # E800, as every diagnostic prints: the trap's message, why, its
         # kind's Fix paragraph (#516 Stage 3, #547; none for the kinds
         # whose message already says what to change) and the spec section.

@@ -27,7 +27,7 @@ from dataclasses import dataclass, field, fields
 from typing import TYPE_CHECKING, Any
 
 from vera import ast
-from vera.builtin_domains import clause_calls
+from vera.builtin_domains import call_name, clause_calls
 from vera.errors import span_bounds, span_text
 from vera.abilities import SHOWN_BY
 from vera.naming import (
@@ -197,6 +197,10 @@ def _calls_in(node: object, into: _Scope | Template,
                     (item.qualifier, item.name))
                 if definition is not None and definition in library:
                     into.library.append(definition)
+                # As a built-in's domain's, above.
+                into.library.extend(
+                    callee for callee in clause_calls(call_name(item))
+                    if callee in library)
             elif (lowered and isinstance(item, ast.NamedType)
                     and item.name in types):
                 into.types.append(item.name)

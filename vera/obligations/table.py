@@ -51,9 +51,14 @@ from dataclasses import dataclass, field, replace
 from typing import Any, TYPE_CHECKING
 
 from vera import ast, binding, carriers, fold, naming, narrowing
-from vera.builtin_domains import builtin_domain_names
+from vera.builtin_domains import (
+    builtin_domain_names,
+    call_name,
+    operation_domains,
+)
 from vera.lowering import quantifier_predicate_refusals, tail_resume_arg
 from vera.obligations.core import ObligationKind, expr_text_for
+from vera.prelude import library_operations
 from vera.tail_position import compute_tail_call_sites, self_tail_calls
 from vera.types import (
     FLOAT64,
@@ -148,6 +153,10 @@ _RANKABLE_SCALARS = frozenset(
     {"Int", "Nat", "Bool", "Float64", "Byte", "String", "Unit"})
 _UNRANKABLE_HEADS = frozenset(
     {"Tuple", "Array", "Map", "Set", "Option", "Result", "Future"})
+
+#: The argument of each store whose check binds the refinement as written
+#: (`CallsContainersMixin._emit_written_store_guard`).
+WRITTEN_STORES = {"set_add": 1, "map_insert": 1, "async": 0}
 
 Evaluation = tuple[object, ...]
 #: The row is evaluated in the body, where its node is.
@@ -731,8 +740,7 @@ class _Builder:
         if guard.check and self._unevaluated:
             guard = unguarded(self._unevaluated[-1])
         # A piped call's row stands at its stage, where it is written (#1641).
-        stage = getattr(node, "stage_span", None)
-        span = stage if stage is not None else node.span
+        span = ast.report_span(node, about_the_call=True)
         row = Row(
             id=len(self.rows), node=node, kind=kind, fn=self.fn,
             target=target, guard=guard, path=path, whole=whole,
@@ -1265,7 +1273,7 @@ class _Builder:
         joined = handed is not None
         nat_join: Type | None = None
         if isinstance(expr, ast.Expr):
-            nat_req = nat_handed if nat_handed is not None else self.target(expr)
+            nat_req = self._nat_requirement(expr, nat_handed, handed)
             if nat_req is not None and not self._coerces_nothing(expr, nat_req):
                 nat_join = nat_req
         if isinstance(expr, ast.MatchExpr):
@@ -1358,7 +1366,7 @@ class _Builder:
         # it reads its own recorded target.
         nat_comps: dict[int, Type] | None = None
         if isinstance(expr, ast.Expr):
-            nat_req = nat_handed if nat_handed is not None else self.target(expr)
+            nat_req = self._nat_requirement(expr, nat_handed, handed)
             if nat_req is not None and not self._coerces_nothing(expr, nat_req):
                 nat_comps = self._construction_components(expr, nat_req)
         # The component types the construction's own store reads (#1606's
@@ -1385,8 +1393,7 @@ class _Builder:
                 # (391 resumes of the corpus and the instruments).
                 h = self._handed_override.get(id(child))  # pragma: no mutate — equivalent, as above
             child_store = (comps is not None and h is not None
-                           and not (isinstance(expr, ast.FnCall)
-                                    and child is expr.args[0]))
+                           and not self._is_receiver(expr, child))
             self.walk(
                 child, d, handed=h, in_contract=in_contract,
                 in_closure=in_closure, under_join=False, store=child_store,
@@ -1398,6 +1405,20 @@ class _Builder:
                     nat_comps.get(id(child)) if nat_comps is not None
                     else self._handed_override.get(id(child))  # pragma: no mutate — equivalent: the override is the recorded target `expr_rows` reads (above)
                 ))
+
+    def _nat_requirement(
+        self, expr: ast.Expr, nat_handed: Type | None, handed: Type | None,
+    ) -> Type | None:
+        """The type *expr*'s `Nat` rows are read from: the one its own
+        channel hands it, else its recorded target, else the component the
+        refinement channel hands it.  A node's rows and what the walk hands
+        its children read this one answer: where the walk stopped at the
+        target, a construction with none (an `async` in an insert below a
+        refined alias) had a requirement its children were not held to."""
+        if nat_handed is not None:
+            return nat_handed
+        target = self.target(expr)
+        return target if target is not None else handed
 
     def _coerces_nothing(self, expr: ast.Expr, req: Type) -> bool:
         """Whether holding *expr* to *req* coerces no component below it: the
@@ -1433,21 +1454,28 @@ class _Builder:
                     out[id(e)] = b.type_args[0]
                 return out
             return None
-        if isinstance(expr, ast.FnCall) and expr.name == "map_insert" and len(expr.args) == 3:
-            if isinstance(b, AdtType) and b.name == "Map" and len(b.type_args) == 2:
+        call = carriers.constructing_call(expr)
+        if (call is not None and isinstance(expr, ast.FnCall)
+                and isinstance(b, AdtType) and b.name == call.type_name):
+            if call.receiver is not None:
                 # The receiver holds the type's components and not its
                 # head predicate: a non-empty map is built from an empty
                 # one.
-                out[id(expr.args[0])] = b
-                out[id(expr.args[1])] = b.type_args[0]
-                out[id(expr.args[2])] = b.type_args[1]
-                return out
-        if isinstance(expr, ast.FnCall) and expr.name == "set_add" and len(expr.args) == 2:
-            if isinstance(b, AdtType) and b.name == "Set" and b.type_args:
-                out[id(expr.args[0])] = b
-                out[id(expr.args[1])] = b.type_args[0]
-                return out
+                out[id(expr.args[call.receiver])] = b
+            for stored, index, _site in call.stores:
+                out[id(expr.args[stored])] = b.type_args[index]
+            return out
         return None
+
+    @staticmethod
+    def _is_receiver(expr: ast.Node, child: ast.Node) -> bool:
+        """Whether *child* is the value the constructing call *expr* adds
+        to, which it does not store."""
+        call = (carriers.constructing_call(expr)
+                if isinstance(expr, ast.Expr) else None)
+        return (call is not None and call.receiver is not None
+                and isinstance(expr, ast.FnCall)
+                and child is expr.args[call.receiver])
 
     # -- rows at one expression -----------------------------------------
 
@@ -1467,6 +1495,14 @@ class _Builder:
             self.add("assert", e)
         elif isinstance(e, (ast.FnCall, ast.ModuleCall)):
             self.call_rows(e)
+        elif isinstance(e, ast.QualifiedCall) and (
+                definition := library_operations().get((e.qualifier, e.name))):
+            # An operation the library defines is a call of the function
+            # that defines it (spec §9.1.2).
+            self._callee_rows(e, self.fn_decls.get(definition))
+        elif (isinstance(e, ast.QualifiedCall)
+                and call_name(e) in operation_domains()):
+            self.add("call_pre", e)
         elif (isinstance(e, ast.QualifiedCall) and e.qualifier == "State"
                 and e.name in ("get", "put")):
             self._register_op_call(e)
@@ -1474,11 +1510,7 @@ class _Builder:
         # target; the `Nat` requirement its own channel's, else the target,
         # else the handed component
         req = handed if handed is not None else self.target(e)
-        req_nat = nat_handed
-        if req_nat is None:
-            req_nat = self.target(e)
-            if req_nat is None:
-                req_nat = req
+        req_nat = self._nat_requirement(e, nat_handed, handed)
         sem = self.sem(e)
         # Once per evaluation: a measure re-evaluated at each tail call and
         # a predicate lowered by each guard hold the node's rows again.
@@ -1604,6 +1636,26 @@ class _Builder:
             self._handled.setdefault(id(self._handler_stack[-1]), []).append(
                 (e, self._evaluation[-1]))
 
+    def _callee_rows(
+        self, e: ast.FnCall | ast.ModuleCall | ast.QualifiedCall,
+        callee: ast.FnDecl | None,
+    ) -> None:
+        """The rows of a call of the declared function *callee*: a
+        ``call_pre`` for each `requires` it writes, answered by the check in
+        its prologue.  None for a function the module does not hold (a call
+        inside an `assume`, which is never lowered)."""
+        if callee is None:
+            return
+        # a refined formal's check is the callee's entry guard
+        for arg, p in zip(e.args, callee.params):
+            if self._boundary_formal(self.sem(p)):
+                self._boundary.setdefault(id(arg), p)
+                for leaf in narrowing.value_leaves(arg):
+                    self._boundary.setdefault(id(leaf), p)
+        for c in callee.contracts:
+            if isinstance(c, ast.Requires) and not self._trivial(c):
+                self.add("call_pre", e, answer=c)
+
     def call_rows(self, e: ast.FnCall | ast.ModuleCall) -> None:
         name = e.name
         is_builtin = name not in self.fn_decls
@@ -1625,15 +1677,7 @@ class _Builder:
         if inst is not None and inst.clone is not None:
             callee = inst.clone
         if callee is not None:
-            # a refined formal's check is the callee's entry guard
-            for arg, p in zip(e.args, callee.params):
-                if self._boundary_formal(self.sem(p)):
-                    self._boundary.setdefault(id(arg), p)
-                    for leaf in narrowing.value_leaves(arg):
-                        self._boundary.setdefault(id(leaf), p)
-            for c in callee.contracts:
-                if isinstance(c, ast.Requires) and not self._trivial(c):
-                    self.add("call_pre", e, answer=c)
+            self._callee_rows(e, callee)
             return
         if isinstance(e, ast.FnCall) and name == "apply_fn" and e.args:
             closure = e.args[0]
@@ -1655,10 +1699,8 @@ class _Builder:
                     self._apply_args.add(id(arg))
                     self._apply_args.update(
                         id(leaf) for leaf in narrowing.value_leaves(arg))
-        if isinstance(e, ast.FnCall) and name in ("set_add", "map_insert"):
-            # The two stores whose check binds the refinement as written.
-            for arg in e.args[1:2]:
-                self._written(arg)
+        if isinstance(e, ast.FnCall) and name in WRITTEN_STORES:
+            self._written(e.args[WRITTEN_STORES[name]])
         if isinstance(e, ast.FnCall) and name in NAT_ARG_UNGUARDED_BUILTINS:
             for arg in e.args:
                 self._arg_reason.setdefault(id(arg), REASON_STRING_SLICE)
@@ -1751,12 +1793,8 @@ class _Builder:
         if tree.kind == "again":
             return
         for ctor, i, child in tree.parts:
-            if ctor in ("key", "value"):
-                step = f"{tree.kind} {ctor}"
-            elif ctor == "":
-                step = f"{tree.kind} element"
-            else:
-                step = f"{ctor}.{i}"
+            step = (carriers.argument_step(tree.target, i)
+                    if ctor in ("", "key", "value") else f"{ctor}.{i}")
             yield from self._nat_paths(child, prefix + (step,))
 
     def _refined_paths(
@@ -1841,26 +1879,11 @@ class _Builder:
         none): a `Tuple`'s components, a container's elements, and every
         constructor's fields."""
         source = sem if isinstance(sem, AdtType) else None
-        if req.name == "Tuple":
-            have = source.type_args if source is not None else ()
-            for i, comp in enumerate(req.type_args):
-                yield f"Tuple.{i}", comp, (have[i] if i < len(have) else None)
-            return
-        if req.name in carriers.CARRIER_POSITIONS:
-            elements = {c.kind: c.element_type
-                        for c in carriers.element_carriers(source)}
-            for carrier in carriers.element_carriers(req):
-                yield (carrier.kind, carrier.element_type,
-                       elements.get(carrier.kind))
-            return
-        for ctor in self.ctors(req.name):
-            fields = self.ftypes(ctor, req)
-            if fields is None:
-                continue
-            have = (self.ftypes(ctor, source) or ()
-                    if source is not None else ())
-            for i, comp in enumerate(fields):
-                yield f"{ctor}.{i}", comp, (have[i] if i < len(have) else None)
+        have = ({p.step: p.type for p in carriers.positions_below(
+                    source, self.ftypes, self.ctors)}
+                if source is not None else {})
+        for p in carriers.positions_below(req, self.ftypes, self.ctors):
+            yield p.step, p.type, have.get(p.step)
 
     # -- binders --------------------------------------------------------
 

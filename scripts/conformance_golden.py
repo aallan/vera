@@ -226,25 +226,16 @@ def _captured(stream: bytes | str | None) -> bytes:
     return stream if isinstance(stream, bytes) else stream.encode("utf-8")
 
 
-def wire_bytes(text: str, linesep: str = os.linesep) -> bytes:
-    r"""The bytes ``vera run`` writes for a program whose stdout is *text*.
-
-    The CLI prints through a text-mode ``sys.stdout``, which writes the
-    platform's line separator for each ``\n``: unchanged on POSIX, ``\r\n``
-    on Windows.  Nothing else changes, so one manifest value holds on every
-    platform and the comparison is still exact.
-    """
-    return text.replace("\n", linesep).encode("utf-8")
-
-
 def run_mismatch(
     entry: Mapping[str, Any],
     outcome: RunOutcome,
-    linesep: str = os.linesep,
 ) -> str | None:
     """How *outcome* departs from what *entry* declares, with the expected
     and the actual output in full; None when it does not.  *entry* is one
-    :func:`entry_problems` finds nothing wrong with."""
+    :func:`entry_problems` finds nothing wrong with.  ``vera run`` writes the
+    program's bytes, and its own newline after them, the same on every
+    platform (spec §9.5.1, §12.6.4), so the declared stdout is compared as
+    its UTF-8 bytes."""
     lines: list[str] = []
     if outcome.exit is None:
         lines.append(
@@ -256,7 +247,7 @@ def run_mismatch(
             f"exit status: expected {entry[EXPECTED_EXIT]}, got {outcome.exit}"
         )
     if EXPECTED_STDOUT in entry:
-        expected = wire_bytes(entry[EXPECTED_STDOUT], linesep)
+        expected = entry[EXPECTED_STDOUT].encode("utf-8")
         if outcome.stdout != expected:
             lines.append(f"stdout expected: {_shown(expected)}")
             lines.append(f"stdout actual:   {_shown(outcome.stdout)}")

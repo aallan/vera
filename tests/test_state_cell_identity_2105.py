@@ -392,10 +392,16 @@ def test_one_alias_name_of_two_types_is_two_cells(
     module = ("module far;\n\nprivate data Box {\n  O(Int)\n}\n\n" + _TELLER
               + f"type Cell = {other};\n\n"
               + _fn("show", "@Cell -> @String", "pure", show))
-    reads = _fn("reads", "@Unit -> @String", "<State<Cell>>", "show(get(()))",
-                vis="public" if place == "callee" else "private",
-                ensures=((f'show(new(State<Cell>)) == "{shown}"',)
-                         if place == "contract" else ("true",)))
+    # `reads` returns a String, whose `ensures` is not lowered (E543), so the
+    # contract stands on `seen`, which returns Unit.
+    seen, sees = "", ""
+    if place == "contract":
+        seen = _fn("seen", "@Unit -> @Unit", "<State<Cell>>", "()",
+                   ensures=(f'show(new(State<Cell>)) == "{shown}"',))
+        sees = "seen(()); "
+    reads = _fn("reads", "@Unit -> @String", "<State<Cell>>",
+                f"{sees}show(get(()))",
+                vis="public" if place == "callee" else "private")
     own = _fn("own", "@Unit -> @String", "pure",
               _handle("Cell", value, "reads(())"), vis="public")
     called = "reads" if place == "callee" else "own"
@@ -403,7 +409,7 @@ def test_one_alias_name_of_two_types_is_two_cells(
             "string_concat(@String.0, show(get(())))")
     main = (_main(body, "<IO, State<Cell>>") if place == "entry"
             else _main(_handle("Cell", kind.initial, body)))
-    files = {"far": module + reads + own,
+    files = {"far": module + seen + reads + own,
              "main": f"import far({called});\n\nprivate data Box {{\n"
                      "  B(String)\n}\n\n" + _ADDER
                      + f"type Cell = {kind.type};\n\n" + _show(kind, "Cell")

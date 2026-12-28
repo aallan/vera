@@ -539,8 +539,12 @@ _CONTRADICTORY = {
 ])
 def test_repro_facts_that_contradict_prove_nothing(
         contradicts: str, row: str, kind: str, stops: str) -> None:
-    """From facts no value meets, every goal follows.  Such a row is a
-    runtime check, whose run stops there, and never `verified`."""
+    """From facts no value meets, every goal follows, so a row read under
+    them is never `verified`, and its run stops there.
+
+    Under the branch's own contradiction it is a runtime check.  Of the two
+    calls the second never returns past the first (#2083): nothing is learned
+    of it, no contradiction is left, and each false row is refused."""
     source = _CONTRADICTORY[contradicts].replace("<row>", row)
     assert stops in _trap(source + (
         "\npublic fn main_t(@Int -> @Int)\n  requires(true)\n"
@@ -550,7 +554,9 @@ def test_repro_facts_that_contradict_prove_nothing(
     assert verified.ran, [d.format() for d in verified.checked.errors]
     rows = [str(o.status) for o in verified.obligations
             if o.fn_name == "t" and o.kind == kind]
-    assert rows.count("tier3") >= 1 and "violated" not in rows, rows
+    refused = contradicts == "the_facts" and kind != "int_overflow"
+    assert ("violated" in rows) == refused, rows
+    assert refused or "tier3" in rows, rows
     if kind != "int_overflow":  # its other subtractions are in range
         assert "verified" not in rows
 
@@ -1156,18 +1162,30 @@ def test_repro_an_argument_reads_what_the_callees_ensures_says() -> None:
     """The row of an argument is asked at an earlier point than the call's
     own reading of the callee's contract, so the type of a value with no
     term in it was not stated there, and a call that meets its predicate was
-    refused: as a component of a `Tuple` and as the argument itself."""
+    refused: as a component of a `Tuple` and as the argument itself.
+
+    The `ensures` that says what the width is holds a value with no term, the
+    string's length, so no refutation rests on the result: a width over the
+    bound of 50 and one under it are both undecided (#2097): checked at run
+    time as the argument itself, and disclosed as a component of a `Tuple`,
+    which has no check.  A width over the bound is a program that runs to its
+    end, and was refused."""
     says = ("match @Pairish.0 { MkPairish(@String, @Int) -> @Int.result == "
             "string_length(@String.0) + @Int.0 }")
-    for param, argument in (("R", 'MkPairish("x", 1)'),
-                            ("Tuple<String, R>",
-                             'Tuple("a", MkPairish("x", 1))')):
+    for param, argument, undecided in (
+            ("R", 'MkPairish("x", 1)', "tier3"),
+            ("Tuple<String, R>", 'Tuple("a", MkPairish("x", 1))',
+             "tier3_unguarded")):
         for bound, ensures, row in ((0, says, ("verified", "")),
-                                    (50, says, ("violated", "E505")),
+                                    (50, says, (undecided, "E506")),
                                     (0, "true", ("violated", "E505"))):
             assert _argument_rows(_ARGUMENT.format(
                 bound=bound, ensures=ensures, param=param, argument=argument)
             ) == [row], (param, bound, ensures)
+    wide = _ARGUMENT.format(bound=50, ensures=says, param="R",
+                            argument=f'MkPairish("{"x" * 60}", 1)')
+    assert pipeline.run(wide, "f", []).ok
+    assert _argument_rows(wide) == [("tier3", "E506")]
 
 
 #: `plus` states its result through a value with no term, of type `Pos`,

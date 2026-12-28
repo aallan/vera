@@ -1219,9 +1219,9 @@ class CliResult:
     The attribute names are ``subprocess.CompletedProcess``'s, so a test
     that ran the CLI as a process reads this the same way: ``stdout`` and
     ``stderr`` are the text the command wrote.  ``stdout_bytes`` and
-    ``stderr_bytes`` are the bytes a process's text-mode stream writes for
-    that text, which is what a pipe from ``vera`` carries: UTF-8, with each
-    newline the platform's line separator.
+    ``stderr_bytes`` are the bytes a pipe from ``vera`` carries: the text a
+    command writes for itself in UTF-8 with each newline the platform's line
+    separator, and what a program writes as its own bytes (spec §9.5.1).
     """
 
     args: tuple[str, ...]
@@ -1236,26 +1236,31 @@ class CliResult:
         return json.loads(self.stdout)
 
 
-def _stream() -> tuple[io.BytesIO, io.TextIOWrapper]:
+def _stream(newline: str | None = None) -> tuple[io.BytesIO, io.TextIOWrapper]:
     """A stream that writes as a process's text-mode stdout writes, and the
     bytes it writes them to: UTF-8, each newline the platform's line
     separator.  CPython opens a standard stream on Windows with
     ``newline=None``, which writes ``\\r\\n`` for each newline; on POSIX the
-    separator is the newline itself, so nothing changes."""
+    separator is the newline itself, so nothing changes.  *newline* names the
+    separator instead: ``"\\r\\n"`` is a Windows stream on any platform."""
     raw = io.BytesIO()
     return raw, io.TextIOWrapper(
-        raw, encoding="utf-8", newline=None, write_through=True)
+        raw, encoding="utf-8", newline=newline, write_through=True)
 
 
-def written_text(written: bytes) -> str:
+def written_text(written: bytes, newline: str | None = None) -> str:
     """The text a text-mode stream was handed, from the bytes it wrote: a
     :func:`_stream`'s, or a ``vera`` process's stdout or stderr, which a
     test that crosses the process boundary reads through this.  Each
     newline became the line separator and nothing else changed, so the
     separator back to a newline is the text exactly, a carriage return the
-    command wrote included."""
-    text = written.decode("utf-8")
-    return text if os.linesep == "\n" else text.replace(os.linesep, "\n")
+    command wrote included.  What a Vera program writes does not go through
+    a text-mode stream: a test of a program that prints ``\\r\\n`` compares
+    bytes, since on Windows this would read each as a newline.  *newline* is
+    the one the stream was opened with, and names the separator as it does
+    there: ``None`` is the platform's, and ``""`` is the newline itself."""
+    separator = os.linesep if newline is None else newline or "\n"
+    return written.decode("utf-8").replace(separator, "\n")
 
 
 @contextlib.contextmanager
@@ -1334,6 +1339,7 @@ def cli(
     stdin: str | bytes = "",
     env: Mapping[str, str | None] | None = None,
     budget_s: float | None = None,
+    newline: str | None = None,
 ) -> CliResult:
     """Run ``vera <args>`` through ``vera.cli.main``, in process.
 
@@ -1343,15 +1349,15 @@ def cli(
     which is empty unless given, from a stream with a descriptor, as a
     process reads a pipe (:func:`_stdin`): a ``str`` as a parent writes text,
     ``bytes`` as they are.  It writes to streams that write
-    as a process's do (:func:`_stream`), so the result holds both the text
-    and the bytes.  Its exit status is the code it exits with.  An exception
+    as a process's do (:func:`_stream`, which takes *newline*), so the
+    result holds both the text and the bytes.  Its exit status is the code it exits with.  An exception
     ``main`` does not handle propagates, where a process would print its
     traceback and exit 1.  It runs under *budget_s* (:func:`_budget`), as a
     process runs under its caller's timeout.
     """
     argv = ["vera", *(os.fspath(a) for a in args)]
-    out_bytes, out = _stream()
-    err_bytes, err = _stream()
+    out_bytes, out = _stream(newline)
+    err_bytes, err = _stream(newline)
     saved_argv, saved_stdin = sys.argv, sys.stdin
     status = 0
     with contextlib.ExitStack() as stack:
@@ -1371,7 +1377,8 @@ def cli(
     err.flush()
     stdout, stderr = out_bytes.getvalue(), err_bytes.getvalue()
     return CliResult(
-        tuple(argv[1:]), status, written_text(stdout), written_text(stderr), stdout, stderr)
+        tuple(argv[1:]), status, written_text(stdout, newline),
+        written_text(stderr, newline), stdout, stderr)
 
 
 # =====================================================================
