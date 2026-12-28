@@ -174,7 +174,9 @@ def _takes_a_parameter(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
 def _sites(tree: ast.Module) -> Iterator[tuple[int, str]]:
     """The line and the function of each `functools` cache by argument: one
     that decorates a function with a parameter, or that is called on anything
-    but a function of the same file with none."""
+    but the name of a function of the same file with none.  Scopes are not
+    resolved, so a name counts as having none only when every function of that
+    name in the file has none."""
     modules, caches = _imported(tree)
 
     def is_cache(node: ast.expr) -> bool:
@@ -187,7 +189,8 @@ def _sites(tree: ast.Module) -> Iterator[tuple[int, str]]:
 
     functions = [n for n in ast.walk(tree)
                  if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
-    bare = {fn.name for fn in functions if not _takes_a_parameter(fn)}
+    bare = ({fn.name for fn in functions}
+            - {fn.name for fn in functions if _takes_a_parameter(fn)})
     decorators: set[int] = set()
     for fn in functions:
         for decorator in fn.decorator_list:
@@ -249,6 +252,11 @@ _CAUGHT = {
     "nested": "import functools\ndef g():\n    @functools.cache\n    def f(x): ...\n",
     "called": "import functools\n" + _F + "g = functools.cache(f)\n",
     "called with a bound": "import functools\n" + _F + "g = functools.lru_cache(maxsize=None)(f)\n",
+    "called beside a nested one of no parameters": (
+        "import functools\n" + _F + "def g():\n    def f(): ...\nh = functools.cache(f)\n"),
+    "called beside a method of no parameters": (
+        "import functools\nclass C:\n    @staticmethod\n    def f(): ...\n"
+        + _F + "h = functools.cache(f)\n"),
     "called on another file's": "import functools\nimport m\ng = functools.cache(m.f)\n",
     "an exemption with no reason": "import functools\n@functools.cache  # kept-exempt:\n" + _F,
     "an exemption of nothing": (
@@ -257,6 +265,8 @@ _CAUGHT = {
 _ALLOWED = {
     "no parameters": "import functools\n@functools.cache\ndef f(): ...\n",
     "called on no parameters": "import functools\ndef f(): ...\ng = functools.cache(f)\n",
+    "called on one of two with no parameters": (
+        "import functools\ndef f(): ...\ndef g():\n    def f(): ...\nh = functools.cache(f)\n"),
     "exempt": "import functools\n@functools.cache  # kept-exempt: the three hosts\n" + _F,
     "kept": "from tests.kept import kept\n@kept\n" + _F,
     "another module's cache": "from other import cache\n@cache\n" + _F,
