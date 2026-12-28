@@ -194,16 +194,12 @@ def execute_wasi_p2(
     # (`message_start`, #1479).
     err_writes: list[tuple[int, int]] = []
 
-    if tee_stdout:
-        live_stdout = LiveOutput(lambda: sys.stdout)
+    live_stdout = LiveOutput(lambda: sys.stdout)
 
-        def _on_stdout(chunk: bytes) -> None:
-            out_buf.extend(chunk)
+    def _on_stdout(chunk: bytes) -> None:
+        out_buf.extend(chunk)
+        if tee_stdout:
             live_stdout.write(chunk)
-    else:
-
-        def _on_stdout(chunk: bytes) -> None:
-            out_buf.extend(chunk)
 
     def _on_stderr(chunk: bytes) -> None:
         err_writes.append((len(err_buf), len(chunk)))
@@ -238,8 +234,12 @@ def execute_wasi_p2(
         # A config the store never took still owns the callbacks.
         config.close()
         _release_store(store, released)
-        if stdin_path is not None:
-            os.unlink(stdin_path)
+        try:
+            # The store is gone, so the run has written its last byte.
+            live_stdout.finish()
+        finally:
+            if stdin_path is not None:
+                os.unlink(stdin_path)
 
 
 def _run_component(
