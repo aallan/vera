@@ -356,8 +356,11 @@ def test_an_undecided_builtin_domain_check_is_reconciled(builtin: str) -> None:
     assert len(_by_emitter(_compile(source), _domain_emitter(builtin))) == 1
     verified = pipeline.verify(source, file="prog.vera", reconcile=True)
     assert verified.ok, verified.errors
+    # A `random_int` draw owes a clause of its own, proved here (#1502).
+    draws = source.count("Random.random_int(")
     assert [(o.status, o.error_code) for o in verified.obligations
-            if o.kind == "call_pre"] == [("tier3", "E532")]
+            if o.kind == "call_pre"] == (
+                [("verified", "")] * draws + [("tier3", "E532")])
     assert verified.reconciled is not None
     report = verified.reconciled.report()
     assert report["matched"] == 1 and report["mismatches"] == [], report

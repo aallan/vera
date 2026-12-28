@@ -884,9 +884,12 @@ private fn sum(@List<Int> -> @Int)
         # #509: `string_utilities.vera` gains `characters_and_clusters` and
         # `case_in_every_script`, each with its `requires` and its `ensures`
         # proved: +4 T1: 498/103/601 -> 502/103/605.
-        assert t1 == 502, f"Expected 502 T1, got {t1}"
+        # #1502: `Random.random_int` states that its bounds are in order, so
+        # `maximum_syntax.vera`'s `Random.random_int(1, 6)` owes that at the
+        # call, proved: +1 T1: 502/103/605 -> 503/103/606.
+        assert t1 == 503, f"Expected 503 T1, got {t1}"
         assert t3 == 103, f"Expected 103 T3, got {t3}"
-        assert total == 605, f"Expected 605 total, got {total}"
+        assert total == 606, f"Expected 606 total, got {total}"
         # Zero is the load-bearing value, not a vacuous one: every corpus
         # narrowing is now covered by an emitted guard, so any reappearance
         # is a REGRESSION in guard coverage rather than a new example.  The

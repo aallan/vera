@@ -54,7 +54,7 @@ from vera.obligations.core import (
 from vera.naming import (
     EMPTY_ALIAS_ENV, AliasEnv, alias_env_from_environment,
 )
-from vera.builtin_domains import call_contract
+from vera.builtin_domains import contract_owed
 from vera.slots import (
     fn_scopes,
     fn_slot_scope,
@@ -63,9 +63,11 @@ from vera.slots import (
 from vera.tail_position import compute_tail_call_sites
 from vera.smt import (
     BOOL_OPS,
+    SCREEN_TIMEOUT_MS,
     AxiomKind,
     CalleeScope,
     CallKey,
+    CallNode,
     Counterexample,
     RangedValue,
     RefutationStore,
@@ -115,7 +117,7 @@ from vera.types import (
 #: that needs MBQI, answers `unknown` whatever it is given, and measured
 #: +90.5 s over the corpus with 10 s of it per recursive-ADT function.  Stage
 #: 2 is where the budget goes instead.
-_PREMISE_CHECK_TIMEOUT_MS = 250
+_PREMISE_CHECK_TIMEOUT_MS = SCREEN_TIMEOUT_MS
 
 #: Node budget for the quantifier scan of one premise.  A term too large to
 #: scan is treated as quantified, which keeps it out of stage 2's subset --
@@ -8257,7 +8259,7 @@ class ContractVerifier:
 
     def _obligate_call_site(
         self,
-        call: ast.FnCall | ast.ModuleCall,
+        call: CallNode,
         smt: SmtContext,
         slot_env: SlotEnv,
         assumptions: list[object],
@@ -8332,7 +8334,7 @@ class ContractVerifier:
         """The §6.4.3 walk's arms, by class.
 
         Every other class reads its children on its own path: a
-        constructor's arguments, an effect operation's, a unary operand, an
+        constructor's arguments, a unary operand, an
         array literal's elements, a quantifier's domain and predicate, and
         the leaves (literals, slot refs, `@T.result`, a nullary
         constructor, and `old` / `new`, which the walk meets in an
@@ -8346,11 +8348,8 @@ class ContractVerifier:
 
         Qualified calls (e.g. `Map.get(...)`) — like FnCall and
         ModuleCall, args can hold subtraction sites we must
-        check.  The SMT layer doesn't translate QualifiedCall
-        itself, so any obligation rooted ON a QualifiedCall
-        would already drop to Tier 3 via the existing
-        untranslatable-expression path; recursing here only
-        catches obligations rooted INSIDE its args.
+        check.  An operation the library defines owes its
+        definition's `requires` as well (#1502).
 
         An array-literal element can host a trapping op
         (`[@Int.0 / @Int.1, ...]`, `[arr[@Nat.0], ...]`).  Elements
@@ -8367,6 +8366,7 @@ class ContractVerifier:
             [ast.FnDecl, Any, _Path, SmtContext],
             Iterator[tuple[ast.Node, _Path]]]] = {
             ast.FnCall: self._operation_fn_call,
+            ast.QualifiedCall: self._operation_qualified_call,
             ast.IfExpr: lambda decl, e, path, smt: _path_if(e, path, smt),
             ast.Block: self._operation_block,
             ast.BinaryExpr: self._operation_binary,
@@ -8416,6 +8416,15 @@ class ContractVerifier:
                 self._check_overflow_obligation(
                     decl, expr, smt, path.env, path.facts,
                 )
+
+    def _operation_qualified_call(
+        self, decl: ast.FnDecl, expr: ast.QualifiedCall, path: _Path, smt: SmtContext,
+    ) -> Iterator[tuple[ast.Node, _Path]]:
+        for arg in expr.args:
+            yield arg, path
+        # #1502: an operation the library defines owes its definition's
+        # `requires`, as a call of any function does (spec §6.4.2).
+        self._obligate_call_site(expr, smt, path.env, path.facts)
 
     def _operation_block(
         self, decl: ast.FnDecl, expr: ast.Block, path: _Path, smt: SmtContext,
@@ -16569,7 +16578,7 @@ class ContractVerifier:
         self,
         callee_params: tuple[ast.TypeExpr, ...],
         callee_forall: tuple[str, ...] | None,
-        call_node: ast.FnCall | ast.ModuleCall,
+        call_node: CallNode,
         precondition: ast.Requires,
         callee_env: AliasEnv | None = None,
     ) -> ast.Expr | None:
@@ -16611,7 +16620,7 @@ class ContractVerifier:
         smt: SmtContext,
         callee_info: Any,
         precondition: ast.Expr,
-        call_node: ast.FnCall | ast.ModuleCall,
+        call_node: CallNode,
         goal: object,
         env: SlotEnv,
         counterexample: Counterexample | None,
@@ -16638,7 +16647,7 @@ class ContractVerifier:
         self,
         caller: ast.FnDecl,
         callee_name: str,
-        call_node: ast.FnCall | ast.ModuleCall,
+        call_node: CallNode,
         precondition: ast.Requires,
         counterexample: Counterexample | None,
         *,
@@ -16666,7 +16675,7 @@ class ContractVerifier:
         at_call: ast.Expr | None = None
         callee_info = ((lookup(callee_name) if lookup is not None else None)
                        or self.env.lookup_function(callee_name))
-        builtin = call_contract(callee_name)
+        builtin = contract_owed(call_node)
         if builtin is not None and builtin.requires is precondition:
             # #1480: a built-in's declared clause — its parameters are the
             # declaration's, not the registry entry's (which has none).

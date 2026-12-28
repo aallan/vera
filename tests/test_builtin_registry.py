@@ -371,11 +371,11 @@ public fn effects_probe(@String, @Nat -> @Int)
 
 #: The declarations `every_builtin_source()` makes, line for line and in
 #: order, as the base (313c04db) compiled them, with the row added since
-#: (`hash_key`, #1736: the JSON host builds a `Map<String, Json>`) where the
+#: (`random_bits`, #1736: the JSON host builds a `Map<String, Json>`) where the
 #: registry's order puts it, and without those the module now defines (#1731):
 #: the maths built-ins', HTML's, `Decimal`'s and the regular expressions'.
 _EVERY_BUILTIN_IMPORTS = (
-    '(import "vera" "hash_key" (func $vera.hash_key (result i64)))',
+    '(import "vera" "random_bits" (func $vera.random_bits (result i64)))',
     '(import "vera" "contract_fail" (func $vera.contract_fail (param i32 i32)))',
     '(import "vera" "trap" (func $vera.trap (param i32 i32 i32)))',
 )
@@ -385,8 +385,9 @@ _EVERY_BUILTIN_IMPORTS = (
 #: `write_bytes`, #1711; `read_key_byte` and `read_stdin_byte`, #1731)
 #: where the registry's order puts them, and without `read_file`,
 #: `write_file`, `read_char` and `read_line`, which the module defines over
-#: those four (#1731), and a `State` cell's four, a global of the module's
-#: own (#2105).
+#: those four (#1731), with `random_bits` alone for the three `Random`
+#: operations the module defines over it (#1502), and without a `State`
+#: cell's four, a global of the module's own (#2105).
 _EVERY_EFFECT_IMPORTS = (
     '(import "vera" "args" (func $vera.args (result i32 i32)))',
     '(import "vera" "exit" (func $vera.exit (param i64)))',
@@ -408,9 +409,7 @@ _EVERY_EFFECT_IMPORTS = (
     '(import "vera" "inference_complete" (func $vera.inference_complete (param i32 i32) (result i32)))',
     '(import "vera" "db_query" (func $vera.db_query (param i32 i32 i32 i32) (result i32)))',
     '(import "vera" "db_execute" (func $vera.db_execute (param i32 i32 i32 i32) (result i32)))',
-    '(import "vera" "random_int" (func $vera.random_int (param i64 i64) (result i64)))',
-    '(import "vera" "random_float" (func $vera.random_float (result f64)))',
-    '(import "vera" "random_bool" (func $vera.random_bool (result i32)))',
+    '(import "vera" "random_bits" (func $vera.random_bits (result i64)))',
     '(import "vera" "contract_fail" (func $vera.contract_fail (param i32 i32)))',
     '(import "vera" "trap" (func $vera.trap (param i32 i32 i32)))',
 )
@@ -734,6 +733,17 @@ public fn main(-> @Int)
 }
 """
 
+#: A program that declares an import of two parameters.
+_HTTP_GET = """\
+public fn main(-> @Result<String, String>)
+  requires(true)
+  ensures(true)
+  effects(<Http>)
+{
+  Http.get("http://localhost/")
+}
+"""
+
 
 def test_an_import_no_binder_defines_is_refused_naming_its_row(
         monkeypatch: pytest.MonkeyPatch) -> None:
@@ -742,9 +752,9 @@ def test_an_import_no_binder_defines_is_refused_naming_its_row(
     binders = dict(api.HOST_BINDERS)
     binders["random"] = lambda linker, names, env: None
     monkeypatch.setattr(api, "HOST_BINDERS", binders)
-    with pytest.raises(api.HostBindingError, match=r"binds no vera\.random_int, an"
-                       r" import of the registry's random row random_int, which"
-                       r" serves Random\.random_int"):
+    with pytest.raises(api.HostBindingError, match=r"binds no vera\.random_bits, an"
+                       r" import of the registry's random row random_bits, which"
+                       r" serves Random\.random_bits"):
         api.execute(pipeline.compile(_RANDOM).result)
 
 
@@ -1116,13 +1126,13 @@ def test_the_declarations_render_from_the_registry(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A family's style is the line the module declares: written separate,
-    `random_int`'s parameters are the same types, in another text."""
-    monkeypatch.setitem(registry._STYLE, "random", registry.Style.SEPARATE)  # type: ignore[index]
-    compiled = pipeline.compile(_RANDOM)
+    `http_get`'s parameters are the same types, in another text."""
+    monkeypatch.setitem(registry._STYLE, "http", registry.Style.SEPARATE)  # type: ignore[index]
+    compiled = pipeline.compile(_HTTP_GET)
     assert compiled.ok, [d.description for d in compiled.diagnostics]
-    line = _declared(compiled.wat)["random_int"]
-    assert line.endswith("(func $vera.random_int (param i64) (param i64)"
-                         " (result i64)))")
+    line = _declared(compiled.wat)["http_get"]
+    assert line.endswith("(func $vera.http_get (param i32) (param i32)"
+                         " (result i32)))")
 
 
 def test_one_set_holds_the_imports_the_emitted_code_calls() -> None:
@@ -1138,7 +1148,7 @@ def test_one_set_holds_the_imports_the_emitted_code_calls() -> None:
     per_family = [a for a in vars(generator)
                   if re.fullmatch(r"_[a-z]+_(ops_used|imports)", a)]
     assert per_family == []
-    assert "random_int" in generator._host_imports_used
+    assert "random_bits" in generator._host_imports_used
 
 
 def test_builtins_json_reads_the_registry(monkeypatch: pytest.MonkeyPatch) -> None:
