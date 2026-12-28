@@ -413,15 +413,15 @@ def test_each_evaluation_of_a_measure_proves_its_own_field() -> None:
 
 ROOT = Path(__file__).resolve().parent.parent
 
-#: The step a path of `_refined_paths` (`vera/obligations/table.py`) takes,
-#: as written there, to the descent's step kind(s) for it.
-TABLE_STEPS = {
-    'f"Tuple.{i}"': ("tuple component",),
-    "carrier.kind": tuple(
-        kind for spec in carriers.CARRIER_POSITIONS.values()
-        for kind, _index, _projection in spec),
-    'f"{ctor}.{i}"': ("constructor field",),
-}
+#: The descent's step kinds: the two a constructor's application writes, an
+#: array literal's, and each a built-in call stores
+#: (:data:`vera.carriers.CONSTRUCTING_CALLS`).
+#: `test_every_built_in_position_has_a_construction` (test_type_positions.py)
+#: holds those to the positions the table's walk reads.
+STEP_KINDS = frozenset({"tuple component", "constructor field",
+                        "array element"}) | {
+    site for call in carriers.CONSTRUCTING_CALLS.values()
+    for _arg, _index, site in call.stores}
 
 
 def _function_source(path: Path, cls: str, name: str) -> ast.FunctionDef:
@@ -435,27 +435,18 @@ def _function_source(path: Path, cls: str, name: str) -> ast.FunctionDef:
 
 
 def test_every_step_kind_has_a_descent_branch() -> None:
-    """Every step a path of the obligation table takes has a branch of the
-    construction descent (`_descend_construction_container`) that obligates it, and a
-    step of the class instrument's in-place matrix: a step kind added to the
-    table, or a carrier added to `vera.carriers`, fails here until the
-    descent decides a value written there and the matrix holds its cells."""
-    table = ROOT / "vera" / "obligations" / "table.py"
-    # The walk reads each step from `_components`, which yields it first.
-    steps = {ast.unparse(node.value.elts[0])
-             for node in ast.walk(
-                 _function_source(table, "_Builder", "_components"))
-             if isinstance(node, ast.Yield)
-             and isinstance(node.value, ast.Tuple)}
-    assert steps == {ast.unparse(ast.parse(s, mode="eval").body)
-                     for s in TABLE_STEPS}, steps
-    kinds = {kind for ks in TABLE_STEPS.values() for kind in ks}
+    """Every step kind has a branch of the construction descent
+    (`_descend_construction_container`) that obligates it, and a step of the
+    class instrument's in-place matrix: a construction added to
+    `vera.carriers` fails here until the matrix holds its cells.  A call's
+    step is read from its record there, so the descent names the others."""
     descent = _function_source(ROOT / "vera" / "verifier.py",
                                "ContractVerifier",
                                "_descend_construction_container")
-    yielded = {node.value for node in ast.walk(descent)
-               if isinstance(node, ast.Constant) and isinstance(node.value, str)
-               and node.value in kinds}
-    assert yielded == kinds, kinds - yielded
+    named = {node.value for node in ast.walk(descent)
+             if isinstance(node, ast.Constant) and node.value in STEP_KINDS}
+    assert named == {"tuple component", "constructor field", "array element"}
+    assert any(isinstance(node, ast.Attribute) and node.attr == "stores"
+               for node in ast.walk(descent))
     from tests.test_below_head_matrix_1542 import INPLACE_STEPS
-    assert {kind for _t, _b, kind in INPLACE_STEPS.values()} == kinds
+    assert {kind for _t, _b, kind in INPLACE_STEPS.values()} == STEP_KINDS

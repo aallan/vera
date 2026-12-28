@@ -65,6 +65,7 @@ from vera.smt import (
     BOOL_OPS,
     AxiomKind,
     CalleeScope,
+    CallKey,
     Counterexample,
     RangedValue,
     RefutationStore,
@@ -1479,9 +1480,9 @@ _PREMISE_CODES = frozenset({"E538", "E539", "E540"})
 def _site_span(node: ast.Node) -> ast.Span | None:
     """Where an obligation about *node*, and a diagnostic about it, stands:
     a piped call's stage, where the call is written (#1641), else the
-    node's span (the obligation table's rows stand at the same place)."""
-    stage = getattr(node, "stage_span", None)
-    return stage if stage is not None else node.span
+    node's span (the obligation table's rows stand at the same place).
+    The rule is :func:`vera.ast.report_span`'s."""
+    return ast.report_span(node, about_the_call=True)
 
 
 def _narrowed_at(
@@ -1604,8 +1605,8 @@ def _construction_skeleton(expr: ast.Expr) -> Iterator[ast.Expr]:
     """The nodes a requirement on *expr*'s value reaches by the table's
     hand-down: each value leaf (:func:`narrowing.value_leaves`) and, below a
     construction, each component the construction stores (a constructor's
-    fields, an array literal's elements, a ``map_insert``'s key and value,
-    a ``set_add``'s element), read the same way."""
+    fields, an array literal's elements, what a call of
+    :data:`carriers.CONSTRUCTING_CALLS` stores), read the same way."""
     for leaf in narrowing.value_leaves(expr):
         yield leaf
         parts: tuple[ast.Expr, ...] = ()
@@ -1613,8 +1614,9 @@ def _construction_skeleton(expr: ast.Expr) -> Iterator[ast.Expr]:
             parts = leaf.args
         elif isinstance(leaf, ast.ArrayLit):
             parts = leaf.elements
-        elif isinstance(leaf, ast.FnCall) and leaf.name in ("map_insert", "set_add"):
-            parts = leaf.args[1:]
+        elif isinstance(leaf, ast.FnCall) and (
+                call := carriers.constructing_call(leaf)) is not None:
+            parts = tuple(leaf.args[i] for i, _arg, _site in call.stores)
         for part in parts:
             yield from _construction_skeleton(part)
 
@@ -2325,7 +2327,7 @@ class ContractVerifier:
         # that narrowing's value, and the result is noted so before this is
         # asked (`SmtContext._call_result_note_hook`).
         facts: list[z3.ExprRef] = []
-        with smt._callee_contract_scope(callee):
+        with smt._callee_namespace(callee):
             if self._has_nested_refinement(ret_ty):
                 nested, _ = self._nested_refinement_facts(smt, ret_ty, result)
                 facts.extend(nested)
@@ -2342,7 +2344,7 @@ class ContractVerifier:
             if result.sort() == smt._value_sort(ret_ty):
                 stated = smt._invariant_facts(result, ret_ty)
                 if any(smt._mentions_stand_in(fact) for fact in stated):
-                    smt._taint(result)
+                    smt._taint(result, stated)
                 facts.extend(stated)
         return cast("list[z3.ExprRef]", self._established_facts(
             list(facts), source=call, term=result, smt=smt))
@@ -7336,15 +7338,13 @@ class ContractVerifier:
         # position carries the refinement, so it is the one consulted.  A
         # chained insert's receiver builds the same container, so it carries
         # the same obligation, at the position's own site.
-        if (expr.name == "map_insert" and base.name == "Map"
-                and len(args) == 2 and len(expr.args) == 3):
-            obligate(expr.args[1], args[0], "map key")
-            obligate(expr.args[2], args[1], "map value")
-            obligate(expr.args[0], expected, site)
-        elif (expr.name == "set_add" and base.name == "Set"
-                and len(args) == 1 and len(expr.args) == 2):
-            obligate(expr.args[1], args[0], "set element")
-            obligate(expr.args[0], expected, site)
+        call = carriers.constructing_call(expr)
+        if call is None or base.name != call.type_name:
+            return
+        for stored, index, position in call.stores:
+            obligate(expr.args[stored], args[index], position)
+        if call.receiver is not None:
+            obligate(expr.args[call.receiver], expected, site)
 
     # -----------------------------------------------------------------
     # #1480: the measure, obligated where the compiled code evaluates it
@@ -9522,7 +9522,7 @@ class ContractVerifier:
             for arg in expr.args:
                 yield arg, path
         else:
-            if expr.name in ("map_insert", "set_add"):
+            if carriers.constructing_call(expr) is not None:
                 # #1943: an insert builds a container where it stands, as an
                 # array literal and a `Tuple` do (`_binding_array`, the
                 # `Tuple` arm of `_binding_constructor_call`), so its key,
@@ -11230,7 +11230,7 @@ class ContractVerifier:
                 # The fresh value IS a stand-in's value, so no refutation may
                 # rest on it either (#1696, R4): its guard says its predicate
                 # and nothing else, as the stand-in's type did.
-                smt._taint(fresh)
+                smt._taint(fresh, (term,))
             # An assumption that reads the fresh value is stated over the
             # projection instead (`SmtContext.assume`).
             smt.record_guarded_value(fresh, term)
@@ -14349,9 +14349,9 @@ class ContractVerifier:
     ) -> SlotEnv | None:
         """The environment *expr*'s arguments were translated under, found
         by the term ids *term*, the call's result, is named by
-        (`SmtContext._named`'s key: one id per argument the translation
-        kept, a zero-size position dropped as `_translate_call_args` drops
-        it); ``None`` where no environment met every kept argument at the
+        (`CallKey.args`: one id per argument the translation kept, a
+        zero-size position dropped as `_translate_call_args` drops it);
+        ``None`` where no environment met every kept argument at the
         id its position holds.  The whole vector, position by position: an
         environment that met one argument at its id may be another
         translation of the same node, one that shares that argument's term
@@ -14362,8 +14362,8 @@ class ContractVerifier:
                 f"_call_{expr.name}_{expr.span.line}_{expr.span.column}"
                 if expr.span is not None else f"_call_{expr.name}",
                 {}).items():
-            if spelled == name and isinstance(key, tuple):
-                arg_ids = key
+            if spelled == name and isinstance(key, CallKey):
+                arg_ids = key.args
         info = smt._fn_lookup(expr.name) if smt._fn_lookup else None
         if arg_ids is None or info is None:
             return None

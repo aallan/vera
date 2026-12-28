@@ -239,7 +239,7 @@ def _below(types: _Types, req: AdtType, sem: Type | None,
     have = sem.type_args if isinstance(sem, AdtType) else ()
     steps = {"Tuple": tuple(f"Tuple.{i}" for i in range(len(req.type_args))),
              "Array": ("array element",), "Set": ("set element",),
-             "Future": ("future element",),
+             "Future": ("Future.0",),
              "Map": ("map key", "map value")}.get(req.name)
     if steps is not None:
         for i, step in enumerate(steps):
@@ -259,9 +259,8 @@ def _every_path(
 ) -> Iterator[tuple[tuple[str, ...], Type]]:
     """The definition of `_refined_paths`: every path that enters no type
     twice.  A type met again is held whole where a second walk from there,
-    which stops at a repeated pair of types, finds a difference.  A
-    `Future` is not taken apart."""
-    if not isinstance(req, AdtType) or req.name == "Future":
+    which stops at a repeated pair of types, finds a difference."""
+    if not isinstance(req, AdtType):
         return
     key = repr(req) if whole else f"{req!r} | {sem!r}"
     if key in seen:
@@ -311,6 +310,7 @@ def _leaves(tree: narrowing.Coercion | None, prefix: tuple[str, ...] = (),
     assert tree.parts, "a node with no position below it"
     for ctor, i, child in tree.parts:
         step = (f"{tree.kind} {ctor}" if ctor in ("key", "value")
+                else "Future.0" if tree.kind == "future"
                 else f"{tree.kind} element" if ctor == "" else f"{ctor}.{i}")
         yield from _leaves(child, (*prefix, step))
 

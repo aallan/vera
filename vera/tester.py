@@ -27,13 +27,14 @@ import z3
 
 from vera import ast, literals, naming
 from vera.binding import BODY_SUFFIX, SYMBOL_PREFIX
+from vera.crossing import CannotCarry
 from vera.errors import Diagnostic, Placed, locate, locate_at
 from vera.obligations.cache import walk_nodes
 from vera.obligations.core import ProofObligation
 from vera.naming import EMPTY_ALIAS_ENV, AliasEnv
 from vera.slots import fn_slot_scope
 from vera.smt import (
-    SlotEnv, SmtContext, float_rem_apps, refined_check,
+    FreshSolver, SlotEnv, SmtContext, float_rem_apps, refined_check,
     solver_in_fresh_context,
 )
 from vera.trap_registry import TRAP_EMITTERS
@@ -2202,8 +2203,12 @@ def _generate_inputs_and_search(
     # The search runs in a fresh context (#1785): each model it reads is
     # a function of the precondition, not of the terms the process freed
     # before, so the trial list is too.
-    solver = solver_in_fresh_context(smt.solver, smt._timeout_ms)
-    z3_vars = [var.translate(solver.ctx) for var in z3_vars]
+    # What cannot be carried there is not searched for.
+    try:
+        solver = solver_in_fresh_context(smt.solver, smt._timeout_ms)
+    except CannotCarry:
+        return [], z3.unknown
+    z3_vars = solver.crossing.there(z3_vars)
     # #1978: the `vera_f64_rem` applications a model is checked at, found
     # once.  Nothing added below holds one of its own (a seed or a blocking
     # clause equates a parameter with a constant; a refinement round states
@@ -2244,7 +2249,7 @@ def _generate_inputs_and_search(
 
 
 def _seed_boundaries(
-    solver: z3.Solver,
+    solver: FreshSolver,
     z3_vars: list[z3.ExprRef],
     var_types: list[Type],
     inputs: list[list[int | float | str]],
@@ -2258,7 +2263,7 @@ def _seed_boundaries(
             for sval in _BOUNDARY_STRING:
                 term = literals.string_term(sval)
                 assert term is not None, sval  # noqa: S101 — ASCII seeds
-                term = term.translate(var.ctx)
+                [term] = solver.crossing.there([term])
                 solver.push()
                 solver.add(var == term)
                 found, model = refined_check(solver, solver.check(), apps)
