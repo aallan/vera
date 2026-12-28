@@ -59,6 +59,7 @@ from typing import NamedTuple
 import pytest
 
 from tests import pipeline
+from tests.kept import kept
 from vera import builtins as registry
 from vera.codegen.api import CompileResult
 from vera.types import PrimitiveType, TypeVar
@@ -403,7 +404,7 @@ def _compile(source: str, name: str, eager: bool) -> CompileResult:
     return result
 
 
-@functools.cache
+@kept
 def _module(eager: bool) -> CompileResult:
     return _compile(_SRC, "kept_eager" if eager else "kept", eager)
 
@@ -658,15 +659,15 @@ def _user_program() -> str:
         "private fn scratch(@Int -> @Int)\n  requires(true)\n  ensures(true)\n"
         "  effects(pure)\n{\n  array_length(array_range(0, @Int.0))\n}\n"
     ]
-    for dropped, kept in _USER_SHAPES:
+    for dropped, text in _USER_SHAPES:
         out.append(
-            f"public fn u_{dropped}_{kept}(@Int -> @Int)\n  requires(true)\n"
+            f"public fn u_{dropped}_{text}(@Int -> @Int)\n  requires(true)\n"
             f"  ensures(true)\n  effects(pure)\n{{\n"
             f'  let @String = "abcdefghijklmnop";\n'
             f"  let @Array<String> = array_map(array_range(0, @Int.0), "
             f"fn(@Int -> @String) effects(pure) {{\n"
             f"    let @Int = scratch({dropped});\n"
-            f"    if @Int.0 > 0 then {{ string_slice(@String.0, 0, {kept}) }} "
+            f"    if @Int.0 > 0 then {{ string_slice(@String.0, 0, {text}) }} "
             f"else {{ @String.0 }}\n  }});\n"
             f"  array_length(@Array<String>.0)\n}}\n")
     return "\n".join(out)

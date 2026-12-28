@@ -684,9 +684,11 @@ def _counted_run(
     # top object's block, the words and the headers walked before it).
     starts: list[tuple[int, int, int, int, int]] = []
 
-    def walk(first: int, top: int, words: int, headers: int) -> None:
+    # The memory is the caller's: a callback that held the store would keep it
+    # for good.
+    def walk(caller: wasmtime.Caller, first: int, top: int, words: int, headers: int) -> None:
         header = int.from_bytes(
-            exports["vera.memory"].read(store, top, top + 4), "little")
+            caller["vera.memory"].read(caller, top, top + 4), "little")
         end = top + ((header_size(header) + 11) & ~7)  # the walk's own advance
         starts.append((first, top, end, words, headers))
 
@@ -707,7 +709,7 @@ def _counted_run(
 
     i32 = wasmtime.ValType.i32()
     linker.define_func("probe", "walk", wasmtime.FuncType([i32] * 4, []),
-                       walk)
+                       walk, access_caller=True)
     linker.define_func("probe", "marked", wasmtime.FuncType([i32] * 2, []),
                        marked)
     # A pure program's own imports are the signals its checks would call;

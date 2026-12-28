@@ -47,6 +47,7 @@ from pathlib import Path
 import pytest
 
 from tests import pipeline
+from tests.kept import kept
 from tests.node_helpers import harness_command, needs_node
 from tests.test_library_in_module_1731 import (
     _called,
@@ -516,7 +517,7 @@ def _library_text(name: str) -> str:
     return text[start:end]
 
 
-@functools.cache
+@kept
 def _cell(shape: str, parent_key: str, caller: str) -> Cell:
     from vera.formatter import format_source
 
@@ -738,7 +739,7 @@ _NAME_VALUES = {"two_library_helpers": 36, "a_program_function": 101036,
                 "a_program_helper": 201036}
 
 
-@functools.cache
+@kept
 def _named(case: str) -> Outcome:
     own, expr = NAME_CELLS[case]
     source = "\n".join(p for p in (_FIXTURES, own, _main(expr)) if p)

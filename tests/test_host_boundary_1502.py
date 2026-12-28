@@ -20,7 +20,6 @@ range, a reported instance.
 
 from __future__ import annotations
 
-import functools
 import json
 import re
 import subprocess
@@ -31,6 +30,7 @@ from pathlib import Path
 import pytest
 
 from tests import pipeline
+from tests.kept import kept
 from tests.node_helpers import HAS_EXNREF, NEEDS_NODE_REASON, harness_command
 
 pytestmark = [
@@ -164,7 +164,7 @@ INVARIANTS: dict[str, Invariant] = {
 _ARGS = ["one", "two"]
 
 
-@functools.lru_cache(maxsize=None)
+@kept
 def _invariant_module(name: str | None) -> tuple[object, bytes]:
     """The module with invariant *name* broken, or whole for None: its
     result for the native host and its bytes for the browser."""

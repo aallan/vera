@@ -66,6 +66,7 @@ from tests.md_parse_corpus import (
     CLASS_REPROS, HOST_TEST_LARGE, HOST_TEST_TEXTS, HOST_TEST_TREES, md_corpus,
 )
 from tests.codegen_helpers import wat_fn_names
+from tests.kept import kept
 from tests.node_helpers import HAS_EXNREF, needs_node, run_harness
 
 pytestmark = pytest.mark.matrix(decides=[
@@ -450,7 +451,7 @@ def _function_sizes(wat: str) -> dict[str, tuple[int, int, int]]:
     return sizes
 
 
-@functools.cache
+@kept
 def _compiled(source: str, name: str):
     """The program compiled, refused before any engine is handed it when a
     function is too big for an engine to compile."""
@@ -503,7 +504,7 @@ def _hosts(source: str, name: str, stdin: str, count: int, tmp: Path) -> dict[st
     return hosts
 
 
-@functools.cache
+@kept
 def _outputs(tmp: str) -> dict[str, dict[str, str]]:
     names = sorted(_cells())
     texts = [_cells()[n] for n in names]
@@ -799,7 +800,7 @@ def _all_trees() -> dict[str, oracle.Node]:
             **{f"host-tree-{i:03d}": t for i, t in enumerate(HOST_TEST_TREES)}}
 
 
-@functools.cache
+@kept
 def _round_trips(tmp: str) -> dict[str, dict[str, str]]:
     trees = _all_trees()
     names = sorted(trees)
@@ -1266,7 +1267,7 @@ def _depth_cases(n: int) -> dict[str, tuple[str, str]]:
     }
 
 
-@functools.cache
+@kept
 def _depth_outputs(tmp: str) -> dict[str, dict[str, str]]:
     cases = _depth_cases(_DEPTH)
     names = sorted(cases)
@@ -1311,7 +1312,7 @@ def test_the_depth_formulas_agree_with_the_oracle(name: str) -> None:
 _DEPTH_COST = 500
 
 
-@functools.cache
+@kept
 def _counted(source: str, name: str):
     """*source* compiled once with the work counters in: they are a
     compile-time switch, so the environment holds only for the compile,
@@ -1323,7 +1324,7 @@ def _counted(source: str, name: str):
     return compiled
 
 
-@functools.cache
+@kept
 def _depth_work(name: str, n: int) -> dict[str, int]:
     compiled = _counted(_DEPTH_DRIVER, "md_depth_cost.vera")
     text, expected = _depth_cases(n)[name]
@@ -1449,7 +1450,7 @@ public fn main(@Unit -> @Unit)
 """
 
 
-@functools.cache
+@kept
 def _work(n: int) -> dict[str, int]:
     compiled = _counted(_COST_PROGRAM, "cost.vera")
     doc = _SECTION * n

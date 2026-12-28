@@ -54,6 +54,7 @@ from pathlib import Path
 import pytest
 
 from tests import pipeline
+from tests.kept import kept
 from tests.node_helpers import harness_command, needs_node as _needs_node
 from vera import ast, prelude
 from vera.builtins import BUILTINS
@@ -359,7 +360,7 @@ _LITERAL_ROUTES: dict[str, tuple[str, str, list[str]]] = {
 _CHUNK = 40
 
 
-@functools.cache
+@kept
 def _literal_route(name: str, chunk: int) -> tuple[dict[str, list[str]], pipeline.Compiled]:
     """Each function's domain records, and the module, for one chunk of a
     built-in's literal calls: one program, verified once and compiled
@@ -500,7 +501,7 @@ def _expected_returning() -> list[str]:
     return out
 
 
-@functools.cache
+@kept
 def _returning_outputs(tmp: Path) -> tuple[list[str], list[str]]:
     compiled = pipeline.compile(_returning_program(), file="precond_browser.vera")
     assert compiled.ok, compiled.diagnostics

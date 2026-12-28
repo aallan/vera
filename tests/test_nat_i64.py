@@ -26,7 +26,6 @@ instrument crosses:
 
 from __future__ import annotations
 
-import functools
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -35,6 +34,7 @@ from pathlib import Path
 import pytest
 
 from tests import pipeline
+from tests.kept import kept
 from vera.codegen.api import CompileResult, execute
 from vera.reconcile import ReconcileRun, reconcile_file
 
@@ -1154,7 +1154,7 @@ def test_every_builtin_type_variable_formal_is_instantiated_at_nat() -> None:
     assert formals == set(_BUILTIN_AT_NAT)
 
 
-@functools.lru_cache(maxsize=None)
+@kept
 def _instantiated(site: str, argument: str, root: str) -> ReconcileRun:
     """The program at *site* with *argument*, through check, verify, compile
     and the join, as `vera verify --reconcile` runs it."""
@@ -1409,7 +1409,7 @@ for _op, _holds_for in _COMPARISONS.items():
             lambda n, m=_m, holds=_holds_for: int(holds(n, m)), extra=(_m,))
 
 
-@functools.lru_cache(maxsize=None)
+@kept
 def _compiled_operation(name: str) -> pipeline.Compiled:
     op = _OPERATIONS[name]
     compiled = pipeline.compile(op.decls + _fn(op.sig, op.body))
@@ -1595,7 +1595,7 @@ _PAIRED: dict[str, tuple[tuple[str, ...], str, str]] = {
 }
 
 
-@functools.lru_cache(maxsize=None)
+@kept
 def _paired_module(shape: str) -> CompileResult:
     params, result, body = _PAIRED[shape]
     return pipeline.compile(

@@ -30,13 +30,13 @@ import shutil
 import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass
-from functools import lru_cache
 from pathlib import Path
 
 import pytest
 import wasmtime
 
 from tests import pipeline
+from tests.kept import kept
 from tests.node_helpers import (
     HAS_EXNREF, NEEDS_NODE_REASON, harness_command,
     needs_node as _needs_node,
@@ -65,7 +65,7 @@ _needs_wasmtime_cli = pytest.mark.skipif(
 # Running a program on each host
 # =====================================================================
 
-@lru_cache(maxsize=64)
+@kept
 def _compiled(source: str) -> CompileResult:
     """Check and compile *source* once per process."""
     compiled = pipeline.compile(source, file="cell.vera")
@@ -450,7 +450,7 @@ public fn main(@Unit -> @Int)
 """
 
 
-@lru_cache(maxsize=4)
+@kept
 def _fold_work(n: int) -> tuple[tuple[str, int], ...]:
     """The work `main` of the issue's fold over *n* keys does, counted by
     the module's own work counters (`VERA_WORK_COUNTERS`, `WORK_COUNTERS`

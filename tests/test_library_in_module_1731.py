@@ -45,6 +45,7 @@ from pathlib import Path
 import pytest
 
 from tests import pipeline
+from tests.kept import kept
 from tests.node_helpers import needs_node, run_harness
 from vera import ast
 from vera.builtins import BUILTINS
@@ -691,7 +692,7 @@ def _cell_program(name: str, way: str) -> tuple[str, int]:
                    _head_of(name)), digest
 
 
-@functools.cache
+@kept
 def _compiled(name: str, way: str) -> tuple[str, int, bytes, str]:
     source, digest = _cell_program(name, way)
     compiled = pipeline.compile(source, file=f"cell_{name}_{way}.vera")
@@ -1351,7 +1352,7 @@ def _write(position: str, name: str, value_off: int) -> Path:
     return where / "main.vera"
 
 
-@functools.cache
+@kept
 def _position_compiled(position: str, name: str,
                        value_off: int = 0) -> pipeline.Compiled:
     compiled = pipeline.compile(_write(position, name, value_off))

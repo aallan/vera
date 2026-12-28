@@ -29,7 +29,6 @@ one does not write, and every other built-in with a clause.
 
 from __future__ import annotations
 
-import functools
 import json
 import subprocess
 import sys
@@ -39,6 +38,7 @@ from pathlib import Path
 import pytest
 
 from tests import pipeline
+from tests.kept import kept
 from vera import ast
 from vera.builtin_domains import CallContract, call_contract
 from vera.builtins import BUILTINS, Prelude
@@ -283,7 +283,7 @@ def _program(position: str, name: str, premise: str, *,
                       .replace("PRE", premise.format(v="@Nat.0")))
 
 
-@functools.cache
+@kept
 def _verified(source: str) -> pipeline.Verified:
     return pipeline.verify(source, file="library_requires.vera", reconcile=True)
 

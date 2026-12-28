@@ -41,7 +41,6 @@ when they are not, the offset in `invalid UTF-8 at byte N`.
 from __future__ import annotations
 
 import base64
-import functools
 import io
 import json
 import os
@@ -54,6 +53,7 @@ from pathlib import Path
 import pytest
 
 from tests import pipeline
+from tests.kept import kept
 from tests.node_helpers import needs_node, run_harness
 from vera.codegen import CompileResult
 from vera.runtime.wasi_host import execute_wasi_p2
@@ -253,7 +253,7 @@ public fn main(@Unit -> @Unit)
 """
 
 
-@functools.lru_cache(maxsize=None)
+@kept
 def _compiled(operation: str) -> CompileResult:
     compiled = pipeline.compile(reader(operation), file=f"read_{operation}.vera")
     assert compiled.ok, [d.description for d in compiled.diagnostics][:5]
