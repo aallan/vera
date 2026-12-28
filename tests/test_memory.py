@@ -332,8 +332,12 @@ def test_a_run_s_memory_does_not_wait_beside_the_next(tmp_path: Path) -> None:
 
 
 def test_the_suite_runs_under_the_budget(pytestconfig: pytest.Config) -> None:
+    """The plugin is loaded, and a run that names no budget has the module's.
+    This run may have been given another, so its own value is not read."""
     assert pytestconfig.pluginmanager.has_plugin("tests.memory")
-    assert pytestconfig.getoption("memory_budget") == memory.BUDGET_MIB
+    parser = pytest.Parser(_ispytest=True)
+    memory.pytest_addoption(parser)
+    assert parser.parse_known_args([]).memory_budget == memory.BUDGET_MIB
 
 
 def test_every_exemption_names_a_file_and_a_reason() -> None:
