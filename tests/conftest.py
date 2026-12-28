@@ -20,6 +20,11 @@ Also loads the shard plugin (``tests/shard.py``): ``--shard=K/N`` runs the
 K-th of N parts of the collection, taken after every other selection, as
 the pull-request lane's shard jobs run the suite.
 
+Also loads the memory plugin (``tests/memory.py``): a test file that raises a
+process's peak memory past its budget fails by name, the summary names the
+files that raised it most, and what collection left alive is kept out of the
+garbage collector's sight, so the tests' own garbage is collected in time.
+
 Also hands ``tests/pipeline.py``'s budget watchdog a descriptor on the
 stderr the run started with, so the traceback of a stage call that runs
 past its budget reaches the terminal or the CI log.
@@ -63,8 +68,9 @@ from tests.matrix_sample import (  # noqa: F401
 
 # `--shard=K/N`.  A plugin of its own rather than hooks imported here: this
 # module already holds the matrix sample's `pytest_collection_modifyitems`,
-# and the shard's runs after it, as a wrapper.
-pytest_plugins = ("tests.shard",)
+# and the shard's runs after it, as a wrapper.  The memory budget wraps the
+# teardown below, so what a test's teardown frees is not counted against it.
+pytest_plugins = ("tests.shard", "tests.memory")
 
 
 def pytest_configure(config: pytest.Config) -> None:

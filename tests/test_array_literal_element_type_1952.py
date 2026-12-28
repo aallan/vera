@@ -51,7 +51,6 @@ are (`<IO>`, `<Random>` and `<IO, Random>` closures in any order).
 
 from __future__ import annotations
 
-import functools
 import itertools
 from collections import Counter
 from collections.abc import Iterator
@@ -61,6 +60,7 @@ import pytest
 from vera import ast
 from vera.types import pretty_type
 from tests import pipeline
+from tests.kept import kept
 
 # A generated class instrument (tests/matrix_sample.py): a pull request runs
 # a sample of its cells, and all of them when it changes this file or a
@@ -266,7 +266,7 @@ def _literal_beside_declared(kinds: tuple[str, ...]) -> bool:
     return bool(set(kinds) & _LITERALS) and bool(set(kinds) & _DECLARED)
 
 
-@functools.cache
+@kept
 def _call_oracle(kinds: tuple[str, ...]) -> tuple[bool, str | None, list[str]]:
     """With nothing expected and a literal beside a declared element: the
     elements as a generic call's arguments, `pick2(@T, @T -> @T)` (§4.2),
@@ -284,7 +284,7 @@ def _call_oracle(kinds: tuple[str, ...]) -> tuple[bool, str | None, list[str]]:
             _codes(pipeline.verify(source).errors))
 
 
-@functools.cache
+@kept
 def _alone(kind: str, t: str) -> tuple[list[str], list[str], bool]:
     """The element *kind* bound alone at *t* (`let @T = e;`): its check
     codes, for one that checks its verify codes, and for one that
@@ -486,7 +486,7 @@ ORDERED_CELLS = [
 ]
 
 
-@functools.cache
+@kept
 def _ordered_verdict(group: str,
                      order: tuple[str, ...]) -> tuple[bool, str | None]:
     literal = "[" + ", ".join(ORDERED[group][k] for k in order) + "]"

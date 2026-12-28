@@ -46,7 +46,6 @@ correctly rounded and shares no code with the scanners, compared by bits.
 
 from __future__ import annotations
 
-import functools
 import math
 import random
 import re
@@ -61,6 +60,7 @@ import pytest
 from tests import pipeline
 from tests.node_helpers import harness_command, needs_node
 from tests.codegen_helpers import reached_functions, trapping_instructions
+from tests.kept import kept
 from tests.test_float_print_1978 import _ALL as _PRINTED_VALUES
 from tests.test_float_print_1978 import oracle as _printed
 from vera.codegen import CompileResult
@@ -565,17 +565,17 @@ def _compile(source: str, name: str, eager: bool = False) -> CompileResult:
     return result
 
 
-@functools.cache
+@kept
 def _row_module(eager: bool) -> CompileResult:
     return _compile(_ROW_SRC, "rows_eager" if eager else "rows", eager)
 
 
-@functools.cache
+@kept
 def _chunk_module(index: int) -> CompileResult:
     return _compile(_batch_program(CHUNKS[index]), f"rows_{index}")
 
 
-@functools.cache
+@kept
 def _chunk_output(index: int, host: str) -> tuple[str, ...]:
     result = _chunk_module(index)
     if host == "wasi-p2":

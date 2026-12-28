@@ -51,6 +51,7 @@ import pytest
 from tests import decimal_spec_oracle as oracle
 from tests import pipeline
 from tests.decimal_spec_oracle import EMAX, EMIN, Dec, OutOfRange, TooManyDigits
+from tests.kept import kept
 from tests.node_helpers import needs_node, run_harness
 from tests.test_html_in_module_1731 import (
     _compiled, _hosts, _stdin, _wasi_proc,
@@ -584,7 +585,7 @@ def _cells() -> dict[str, Cell]:
     return cells
 
 
-@functools.cache
+@kept
 def _outputs(tmp: str) -> dict[str, dict[str, str]]:
     cells = _cells()
     lines = [_line(c) for c in cells.values()]

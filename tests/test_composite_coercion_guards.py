@@ -43,7 +43,6 @@ the guard it has and gains none (the negative space).
 
 from __future__ import annotations
 
-import functools
 from collections.abc import Iterator
 from dataclasses import dataclass, fields
 from pathlib import Path
@@ -51,6 +50,7 @@ from pathlib import Path
 import pytest
 
 from tests import pipeline
+from tests.kept import kept
 from vera import ast
 from vera.types import pretty_type
 
@@ -333,7 +333,7 @@ def _run_cells() -> Iterator[object]:
 # =====================================================================
 
 
-@functools.lru_cache(maxsize=None)
+@kept
 def _compiled(src: str) -> pipeline.Compiled:
     compiled = pipeline.compile(src, file="cell.vera")
     errors = [d for d in compiled.result.diagnostics if d.severity == "error"]
@@ -341,7 +341,7 @@ def _compiled(src: str) -> pipeline.Compiled:
     return compiled
 
 
-@functools.lru_cache(maxsize=None)
+@kept
 def _verified(src: str) -> pipeline.Verified:
     return pipeline.verify(src, file="cell.vera", reconcile=True)
 

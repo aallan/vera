@@ -97,12 +97,14 @@ guard.
 """
 from __future__ import annotations
 
+import tempfile
 from pathlib import Path
 
 import pytest
 
 import vera
 from tests import guard_emitter_scan, pipeline
+from tests.kept import kept
 from vera import binders, carriers, narrowing
 
 #: The bound each call below that this file makes to the pipeline had as a
@@ -1700,9 +1702,6 @@ def _ids(cell: tuple[str, int, str]) -> str:
 # The measurement
 # =====================================================================
 
-_CACHE: dict[tuple[str, int, str], dict] = {}
-
-
 def _write(tmp_path: Path, source: str, name: str) -> Path:
     p = tmp_path / name
     p.write_text(source, encoding="utf-8")
@@ -1739,18 +1738,21 @@ def _sources(cell: tuple[str, int, str]) -> tuple[str, str]:
     )
 
 
-def _measure(cell: tuple[str, int, str], tmp_path: Path) -> dict:
-    """Verify and run both twins of one cell, once per session.
+@kept
+def _measure(cell: tuple[str, int, str]) -> dict:
+    """Verify and run both twins of one cell.
 
-    Cached because three readings ask about one measurement, and the
+    Kept because three readings ask about one measurement, and the
     measurement is four commands — of which the last is skipped whenever
     the artifact already refused the violating value.  The verifications are
     the verify stage's envelopes; the runs are ``vera run`` in process, whose
     exit status and output the readings read.
     """
-    cached = _CACHE.get(cell)
-    if cached is not None:
-        return cached
+    with tempfile.TemporaryDirectory() as tmp:
+        return _measured(cell, Path(tmp))
+
+
+def _measured(cell: tuple[str, int, str], tmp_path: Path) -> dict:
     good_src, bad_src = _sources(cell)
 
     good_path = _write(tmp_path, good_src, "good.vera")
@@ -1766,7 +1768,7 @@ def _measure(cell: tuple[str, int, str], tmp_path: Path) -> dict:
         # would half again the matrix's wall time.
         bad_errors = _errors(_envelope(bad_path))
 
-    out = dict(
+    return dict(
         good_source=good_src,
         statuses=_statuses(good_env),
         errors=_errors(good_env),
@@ -1776,8 +1778,6 @@ def _measure(cell: tuple[str, int, str], tmp_path: Path) -> dict:
         bad_output=(bad_run.stdout + bad_run.stderr)[-600:],
         bad_errors=bad_errors,
     )
-    _CACHE[cell] = out
-    return out
 
 
 def _disposition(cell: tuple[str, int, str]) -> None:
@@ -1801,7 +1801,7 @@ def _disposition(cell: tuple[str, int, str]) -> None:
 
 @pytest.mark.parametrize("cell", _CELLS, ids=_ids)
 def test_a_guard_never_refuses_a_value_it_admits(
-    cell: tuple[str, int, str], tmp_path: Path,
+    cell: tuple[str, int, str],
 ) -> None:
     """THE reading #1466 is about, and the one no sibling instrument has.
 
@@ -1810,7 +1810,7 @@ def test_a_guard_never_refuses_a_value_it_admits(
     verify` says so, and the artifact will not run it.
     """
     _disposition(cell)
-    m = _measure(cell, tmp_path)
+    m = _measure(cell)
     assert not m["errors"], (
         f"{_ids(cell)}: the SATISFYING program is refused statically "
         f"({m['errors']}), so this cell measures that refusal rather than "
@@ -1844,7 +1844,7 @@ def test_a_violating_value_is_refused(
     if expected not in (_GUARDED, _DECIDED):
         pytest.skip(f"the record discloses this position for this base: "
                     f"{expected}")
-    m = _measure(cell, tmp_path)
+    m = _measure(cell)
     assert m["bad_refused_at_run"] or m["bad_errors"], (
         f"{_ids(cell)}: the violating value is refused by nothing — not by "
         f"verification, and not by the artifact:\n{m['bad_output']}"
@@ -1949,7 +1949,7 @@ def _expected_roles(cell: tuple[str, int, str]) -> tuple[str, ...]:
 
 @pytest.mark.parametrize("cell", _CELLS, ids=_ids)
 def test_the_record_matches_the_rule(
-    cell: tuple[str, int, str], tmp_path: Path,
+    cell: tuple[str, int, str],
 ) -> None:
     """A position that can be guarded claims a check; one that cannot
     discloses it.
@@ -1968,7 +1968,7 @@ def test_the_record_matches_the_rule(
     product is the sibling generator's reading, not this one's.
     """
     _disposition(cell)
-    m = _measure(cell, tmp_path)
+    m = _measure(cell)
     expected = _expected_record(cell)
     statuses = m["statuses"]
     assert statuses, (
@@ -2425,7 +2425,7 @@ def test_1439_a_state_write_over_a_handle_base_carries_its_guard(
     `ensures(true)` has the write refused (E505) before any guard is asked.
     """
     cell = ("State write boundary", 1, "map")
-    m = _measure(cell, tmp_path)
+    m = _measure(cell)
     assert not m["errors"], m["errors"]
     assert "tier3" in m["statuses"], sorted(m["statuses"])
     compiled = pipeline.compile(_write(tmp_path, _sources(cell)[1], "state.vera"),

@@ -32,7 +32,6 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
-import functools
 import io
 import itertools
 import json
@@ -49,6 +48,7 @@ from typing import TextIO
 import pytest
 
 from tests import pipeline
+from tests.kept import kept
 from tests.node_helpers import (
     EXNREF_FLAG, HARNESS, needs_node, node_command, run_harness)
 from vera.codegen import CompileResult
@@ -133,7 +133,7 @@ def _handler(expression: str, *, trap: bool = False) -> str:
             f"{body}  Response(200, map_new(), \"ok\")\n}}\n")
 
 
-@functools.lru_cache(maxsize=None)
+@kept
 def _compiled(source: str) -> CompileResult:
     compiled = pipeline.compile(source, file="output.vera")
     assert compiled.ok, [d.description for d in compiled.diagnostics][:5]

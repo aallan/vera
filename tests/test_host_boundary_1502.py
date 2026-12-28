@@ -18,7 +18,6 @@ Beside it: §9.7.1's message for a number out of range, a reported instance.
 
 from __future__ import annotations
 
-import functools
 import json
 import subprocess
 from dataclasses import dataclass
@@ -35,6 +34,7 @@ from tests.broken_module import (
     forged_args,
     replaced,
 )
+from tests.kept import kept
 from tests.node_helpers import HAS_EXNREF, NEEDS_NODE_REASON, harness_command
 from vera.codegen.api import CompileResult
 
@@ -146,7 +146,7 @@ INVARIANTS: dict[str, Invariant] = {
 _ARGS = ["one", "two"]
 
 
-@functools.lru_cache(maxsize=None)
+@kept
 def _invariant_module(name: str | None) -> CompileResult:
     """The module with invariant *name* broken, or whole for None."""
     compiled = pipeline.compile(_INVARIANT_SRC, file="invariant.vera")

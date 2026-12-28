@@ -29,7 +29,6 @@ whole value equals the one a process with no history shows.
 
 from __future__ import annotations
 
-import functools
 import json
 import subprocess
 import sys
@@ -38,6 +37,7 @@ from typing import Any
 
 import pytest
 import z3
+from tests.kept import kept
 
 from vera import smt
 from vera.obligations.session import VerificationSession
@@ -152,7 +152,7 @@ else:
 """
 
 
-@functools.lru_cache(maxsize=None)
+@kept
 def _run(mode: str, history: str, path: Path) -> Any:
     proc = subprocess.run(
         [sys.executable, "-c", _DRIVER, mode, history, str(path)],

@@ -26,12 +26,12 @@ import json
 import math
 import re
 import subprocess
-from functools import lru_cache
 from pathlib import Path
 
 import pytest
 
 from tests import pipeline
+from tests.kept import kept
 from tests.node_helpers import harness_command, needs_node as _needs_node
 from vera.codegen import CompileResult
 
@@ -43,7 +43,7 @@ pytestmark = pytest.mark.matrix(decides=["vera/wasm/hamt.py"])
 ROOT = Path(__file__).resolve().parent.parent
 
 
-@lru_cache(maxsize=128)
+@kept
 def _compiled(source: str) -> CompileResult:
     result = pipeline.compile(source, file="cell.vera").result
     assert result.ok, result.diagnostics

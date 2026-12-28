@@ -33,7 +33,6 @@ whole answer, on both servers.
 
 from __future__ import annotations
 
-import functools
 import itertools
 import json
 import shutil
@@ -43,6 +42,7 @@ from pathlib import Path
 import pytest
 
 from tests import pipeline
+from tests.kept import kept
 from tests.node_helpers import HAS_EXNREF, NEEDS_NODE_REASON, run_harness
 from tests.test_wasi_target import _serve_request, _WasmtimeServe
 from vera.codegen import CompileResult
@@ -156,7 +156,7 @@ def _program(shape: str) -> str:
     return "\n".join(functions)
 
 
-@functools.cache
+@kept
 def _module(shape: str, setting: str) -> CompileResult:
     """The cell's module, compiled with a collection at every allocation or
     with the collector's own rule."""

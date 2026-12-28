@@ -64,17 +64,19 @@ The cells drive the module's own emitted `$alloc` and `$gc_collect`
 
 from __future__ import annotations
 
-import functools
+import gc
 import os
 import random
 import re
 import struct
 import threading
+import weakref
 
 import pytest
 import wasmtime
 
 from tests.codegen_helpers import _compile_ok
+from tests.kept import kept
 from vera.codegen.assembly import GC_FREE_FRACTION
 from vera.heap_layout import HEAP_CEILING, header_of_size, header_size
 from vera.wasm.helpers import GC_STACK_CHUNK, GC_STACK_CHUNK_HEADER
@@ -152,7 +154,7 @@ def _with_pressure_hook(wat: str) -> str:
     return head + "  (func $alloc_with " + alloc + "\n  )\n" + tail
 
 
-@functools.cache
+@kept
 def _harness(eager: bool) -> tuple[wasmtime.Engine, wasmtime.Module]:
     """The harness module, compiled once per collector mode, with the
     pressure points reporting (`_with_pressure_hook`)."""
@@ -187,13 +189,14 @@ class _Heap:
         engine, module = _harness(eager)
         self.store = wasmtime.Store(engine)
         self.pressed: list[tuple[int, int, list[int]]] = []
+        heap = weakref.ref(self)  # a callback that held the store would keep it for good
         linker = wasmtime.Linker(engine)
         linker.define_func(
             "vera", "trap", wasmtime.FuncType([wasmtime.ValType.i32()] * 3, []),
             lambda _code, _ptr, _len: None)
         linker.define_func(
             "dbg", "pressure", wasmtime.FuncType([wasmtime.ValType.i32()] * 2, []),
-            self.pressure)
+            lambda size, kind: heap().pressure(size, kind))
         e = linker.instantiate(self.store, module).exports(self.store)
         self.mem = e["vera.memory"]
         self.mem.grow(self.store, spare)
@@ -283,6 +286,14 @@ def _fenced(heap: _Heap, size: int) -> tuple[int, int, int]:
 @pytest.fixture
 def heap() -> _Heap:
     return _Heap()
+
+
+def test_a_finished_heap_frees_its_memory() -> None:
+    """A callback that refers to its own store is never freed: the store
+    holds it from outside Python, where the garbage collector cannot see."""
+    store = weakref.ref(_Heap().store)
+    gc.collect()
+    assert store() is None
 
 
 def test_a_new_harness_has_an_empty_heap(heap: _Heap) -> None:
@@ -672,7 +683,7 @@ def _value(rng: random.Random) -> _Word:
     return (False, rng.randrange(0x80000000, 0x100000000))
 
 
-@functools.cache
+@kept
 def _fresh_heap(spare: int) -> tuple[int, int]:
     """A new harness's heap start and memory size, the model's start."""
     heap = _Heap(spare=spare)

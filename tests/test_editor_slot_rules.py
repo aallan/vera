@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 
 from tests.corpus_helpers import parseable
+from tests.kept import kept
 from vera.parser import _get_parser, read_source
 
 _ROOT = Path(__file__).parent.parent
@@ -94,7 +95,7 @@ def _textmate_rules(grammar: dict[str, object]) -> dict[str, str]:
             if rule.get("name") in (_SLOT, _BINDING)}
 
 
-@lru_cache(maxsize=None)
+@kept
 def _rules(editor: str) -> tuple[re.Pattern[str], re.Pattern[str]]:
     """An editor's rule for a slot reference and its rule for a binding."""
     if editor == "vim":
