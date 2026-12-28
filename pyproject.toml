@@ -213,8 +213,9 @@ only_mutate = [
 # scripts/build_site.py; the gates that test_formatter and
 # test_checker_errors load from scripts/), so the ./mutants/ copy needs
 # them: mutmut's stats pass runs the selection with -x, and one test that
-# cannot pass in the copy stops every run.
-also_copy = ["examples/", "README.md", "docs/", "spec/", "scripts/", "AGENTS.md", ".github/workflows/"]
+# cannot pass in the copy stops every run.  `editors/` is read by
+# tests/test_editor_slot_rules.py, which holds the grammars there to the lexer.
+also_copy = ["examples/", "README.md", "docs/", "spec/", "scripts/", "AGENTS.md", ".github/workflows/", "editors/"]
 # `mutmut run` copies the project to ./mutants/ and runs the suite there,
 # so the working tree is never mutated in place.
 use_setproctitle = false  # required on macOS (mutmut PR #450)
