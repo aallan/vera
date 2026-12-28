@@ -774,6 +774,8 @@ MARKED_FILES = (
     "test_parsing_grammar_1869.py",
     "test_persistent_map_set_1676.py",
     "test_pragma_placement_matrix.py",
+    "test_host_argument_domains_1502.py",
+    "test_random_in_module_1502.py",
     "test_ranges_one_level_1731.py",
     "test_reader_fact_1897.py",
     "test_recursive_position_matrix_1930.py",

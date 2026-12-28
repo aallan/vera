@@ -800,7 +800,9 @@ def test_repro_an_undecided_call_is_checked_at_run_time_and_reconciled() -> None
                                reconcile=True)
     pre = sorted((o.fn_name, f"{o.status}/{o.error_code}")
                  for o in verified.obligations if o.kind == "call_pre")
-    assert pre == [("cl", "tier3/E532"), ("df", "tier3/E532"),
+    # `cl`'s other record is the `random_int` draw's own clause (#1502).
+    assert pre == [("cl", "tier3/E532"), ("cl", "verified/"),
+                   ("df", "tier3/E532"),
                    ("fc", "tier3/E532")]
     assert verified.ok, verified.errors
     assert not [d for d in verified.diagnostics

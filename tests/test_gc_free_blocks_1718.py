@@ -204,8 +204,8 @@ store = wasmtime.Store(engine)
 module = wasmtime.Module(engine, wat)
 linker = wasmtime.Linker(engine)
 for imported in module.imports:
-    if (imported.module, imported.name) == ("vera", "hash_key"):
-        linker.define_func("vera", "hash_key", imported.type, lambda: 1718)
+    if (imported.module, imported.name) == ("vera", "random_bits"):
+        linker.define_func("vera", "random_bits", imported.type, lambda: 1718)
         continue
     def refuse(*a, _name=imported.name):
         raise RuntimeError(f"the module called the host import {_name}")

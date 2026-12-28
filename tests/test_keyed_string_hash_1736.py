@@ -5,7 +5,7 @@ At c9235415 the trie hashed a `String` key by FNV-1a over its bytes through
 a bijective mixer, with no key, so `String` keys chosen to share a hash
 shared one collision node, which every operation on it searches and copies
 whole.  The hash is now SipHash-1-3 under a 128-bit key the module draws
-from its host once per instantiation, through the `hash_key` import:
+from its host once per instantiation, through the `random_bits` import:
 `os.urandom` natively, `crypto.getRandomValues` in the browser, and
 `wasi:random` inside a WASI component, so a stock host supplies it.
 
@@ -166,18 +166,18 @@ def _native_key(words: list[int] | None = None) -> Iterator[list[int]]:
     """The words the native host's key binder hands a module while the
     block runs: drawn from the operating system, or *words* in turn.  The
     list it yields records every word handed out."""
-    from vera.codegen import api
+    from vera.runtime import random
 
     drawn: list[int] = []
-    real: Callable[[], int] | None = getattr(api, "_hash_key_word", None)
+    real = random.random_word
     supply = iter(words) if words is not None else None
 
     def word() -> int:
-        value = next(supply) if supply is not None else (real() if real else 0)
+        value = next(supply) if supply is not None else real()
         drawn.append(value)
         return value
 
-    with mock.patch.object(api, "_hash_key_word", word, create=True):
+    with mock.patch.object(random, "random_word", word):
         yield drawn
 
 
@@ -193,7 +193,7 @@ def _run_keyed(result: CompileResult) -> tuple[object, bytes]:
     linker = wasmtime.Linker(engine)
     keyed = False
     for imported in module.imports:
-        if (imported.module, imported.name) == ("vera", "hash_key"):
+        if (imported.module, imported.name) == ("vera", "random_bits"):
             keyed = True
             continue
 
@@ -202,7 +202,7 @@ def _run_keyed(result: CompileResult) -> tuple[object, bytes]:
         assert isinstance(imported.type, wasmtime.FuncType), imported.name
         linker.define_func(str(imported.module), str(imported.name), imported.type, refuse)
     if keyed:
-        api.HOST_BINDERS["hash"](linker, {"hash_key"}, None)  # type: ignore[arg-type]
+        api.HOST_BINDERS["random"](linker, {"random_bits"}, None)  # type: ignore[arg-type]
     exports = linker.instantiate(store, module).exports(store)
     main = exports["main"]
     assert isinstance(main, wasmtime.Func)
@@ -830,7 +830,7 @@ public fn main(@Unit -> @Int)
     result = pipeline.compile(source, file="keys.vera").result
     assert result.ok, result.diagnostics
     imports = set(re.findall(r'\(import "vera" "([^"]+)"', result.wat))
-    assert ("hash_key" in imports) is (key == "String"), imports
+    assert ("random_bits" in imports) is (key == "String"), imports
     assert ("$hamt$k0" in result.wat) is (key == "String")
 
 

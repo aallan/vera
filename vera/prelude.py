@@ -94,15 +94,15 @@ HOST_CALLED: tuple[str, ...] = ("vera_request", "vera_response")
 #: order of the text their declarations' spans index into
 #: (:func:`_library_text`).
 LIBRARY_FILES: tuple[str, ...] = (
-    "core", "option", "result", "array", "string", "unicode", "io", "math",
-    "json", "html", "markdown", "decimal", "regex", "request", "response",
-    "serve",
+    "core", "option", "result", "array", "string", "unicode", "io", "random",
+    "math", "json", "html", "markdown", "decimal", "regex", "request",
+    "response", "serve",
 )
 
 #: The files every program is compiled with.  A program takes any other when
 #: it, or a module it imports, uses it (:func:`prelude_declarations`).
 EVERY_PROGRAM = frozenset({
-    "core", "option", "result", "array", "string", "io"})
+    "core", "option", "result", "array", "string", "io", "random"})
 
 
 @functools.lru_cache(maxsize=None)
@@ -559,19 +559,22 @@ def _registry_var(name: str) -> str:
     return name.removeprefix(_PRELUDE_TYPEVAR_PREFIX)
 
 
-#: The library file whose functions define operations of the ``IO`` effect
-#: (spec §9.1.2), and the prefix that names the operation each defines:
-#: ``io_read_file`` in ``io.vera`` is the definition of ``IO.read_file``.
-_OPERATION_FILE = "io"
-_OPERATION_EFFECT = "IO"
-_OPERATION_PREFIX = "io_"
+#: The library files whose functions define effect operations (spec §9.1.2),
+#: each with its effect and the prefix its functions' names add to the
+#: operation's: ``io_read_file`` in ``io.vera`` is the definition of
+#: ``IO.read_file``, and ``random_int`` in ``random.vera`` that of
+#: ``Random.random_int``, whose own name already says its effect.
+_OPERATION_FILES: Mapping[str, tuple[str, str]] = MappingProxyType({
+    "io": ("IO", "io_"),
+    "random": ("Random", ""),
+})
 
 
 def _defines_operation(fn: FnHead) -> bool:
     """Whether the library function *fn* is the definition of an effect
     operation (:func:`library_operations`) rather than a built-in."""
-    return (fn.file == _OPERATION_FILE
-            and fn.name.startswith(_OPERATION_PREFIX))
+    _effect, prefix = _OPERATION_FILES.get(fn.file, ("", None))
+    return prefix is not None and fn.name.startswith(prefix)
 
 
 @functools.lru_cache(maxsize=1)
@@ -582,7 +585,7 @@ def library_operations() -> Mapping[tuple[str, str], str]:
 
     The function's declaration is the one place the operation's signature
     is written (:func:`library_operation_signatures`, which the checker's
-    ``IO`` effect reads); a qualified call of the operation is a call of
+    record of the effect reads); a qualified call of the operation is a call of
     the function, which the typed program reaches
     (:func:`vera.typed.derive`) and code generation calls; and the function
     is not a built-in a program calls by name (:func:`library_builtins`
@@ -590,10 +593,12 @@ def library_operations() -> Mapping[tuple[str, str], str]:
     byte operation the function's body calls.  Cached: the files are the
     package's.
     """
-    return MappingProxyType({
-        (_OPERATION_EFFECT, fn.name.removeprefix(_OPERATION_PREFIX)): fn.name
-        for fn in _library_fns() if _defines_operation(fn)
-    })
+    operations: dict[tuple[str, str], str] = {}
+    for fn in _library_fns():
+        if _defines_operation(fn):
+            effect, prefix = _OPERATION_FILES[fn.file]
+            operations[effect, fn.name.removeprefix(prefix)] = fn.name
+    return MappingProxyType(operations)
 
 
 def library_operation_signatures(effect: str) -> Mapping[str, Signature]:

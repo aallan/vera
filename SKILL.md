@@ -1405,7 +1405,7 @@ infinity()                         -- returns Float64 (positive infinity)
 The reserved names, in full, from `vera.prelude` (the one source):
 
 <!-- render_lists:begin reserved-names -->
-- A function or a `where` helper (`E151`): `acos`, `asin`, `atan`, `atan2`, `base64_decode`, `cos`, `decimal_abs`, `decimal_add`, `decimal_compare`, `decimal_div`, `decimal_eq`, `decimal_from_float`, `decimal_from_int`, `decimal_from_string`, `decimal_mul`, `decimal_neg`, `decimal_round`, `decimal_sub`, `decimal_to_float`, `decimal_to_string`, `html_attr`, `html_parse`, `html_query`, `html_text`, `html_to_string`, `io_read_char`, `io_read_file`, `io_read_line`, `io_write_file`, `json_array_get`, `json_array_length`, `json_as_array`, `json_as_bool`, `json_as_int`, `json_as_number`, `json_as_object`, `json_as_string`, `json_get`, `json_get_array`, `json_get_bool`, `json_get_int`, `json_get_number`, `json_get_string`, `json_has_field`, `json_keys`, `json_parse`, `json_stringify`, `json_type`, `log`, `log10`, `log2`, `md_extract_code_blocks`, `md_has_code_block`, `md_has_heading`, `md_parse`, `md_render`, `option_and_then`, `option_map`, `option_unwrap_or`, `regex_find`, `regex_find_all`, `regex_match`, `regex_replace`, `result_map`, `result_unwrap_or`, `sin`, `string_capitalize`, `string_chars`, `string_graphemes`, `string_is_alpha`, `string_is_alphanumeric`, `string_is_char_boundary`, `string_is_digit`, `string_is_lower`, `string_is_upper`, `string_is_whitespace`, `string_lower`, `string_reverse`, `string_strip`, `string_trim_end`, `string_trim_start`, `string_upper`, `string_words`, `tan`, `url_decode`.
+- A function or a `where` helper (`E151`): `acos`, `asin`, `atan`, `atan2`, `base64_decode`, `cos`, `decimal_abs`, `decimal_add`, `decimal_compare`, `decimal_div`, `decimal_eq`, `decimal_from_float`, `decimal_from_int`, `decimal_from_string`, `decimal_mul`, `decimal_neg`, `decimal_round`, `decimal_sub`, `decimal_to_float`, `decimal_to_string`, `html_attr`, `html_parse`, `html_query`, `html_text`, `html_to_string`, `io_read_char`, `io_read_file`, `io_read_line`, `io_write_file`, `json_array_get`, `json_array_length`, `json_as_array`, `json_as_bool`, `json_as_int`, `json_as_number`, `json_as_object`, `json_as_string`, `json_get`, `json_get_array`, `json_get_bool`, `json_get_int`, `json_get_number`, `json_get_string`, `json_has_field`, `json_keys`, `json_parse`, `json_stringify`, `json_type`, `log`, `log10`, `log2`, `md_extract_code_blocks`, `md_has_code_block`, `md_has_heading`, `md_parse`, `md_render`, `option_and_then`, `option_map`, `option_unwrap_or`, `random_bool`, `random_float`, `random_int`, `regex_find`, `regex_find_all`, `regex_match`, `regex_replace`, `result_map`, `result_unwrap_or`, `sin`, `string_capitalize`, `string_chars`, `string_graphemes`, `string_is_alpha`, `string_is_alphanumeric`, `string_is_char_boundary`, `string_is_digit`, `string_is_lower`, `string_is_upper`, `string_is_whitespace`, `string_lower`, `string_reverse`, `string_strip`, `string_trim_end`, `string_trim_start`, `string_upper`, `string_words`, `tan`, `url_decode`.
 - A `data` declaration, a `type` alias or a type parameter (`E158`): `Array`, `Decimal`, `Future`, `HtmlNode`, `Json`, `Map`, `MdBlock`, `MdInline`, `Option`, `Ordering`, `Request`, `Response`, `Result`, `Set`, `Tuple`, `UrlParts`.
 <!-- render_lists:end reserved-names -->
 
@@ -1585,7 +1585,7 @@ The IO effect is built-in, so no declaration is needed. It provides these operat
 | `IO.read_bytes` | `String -> Result<Array<Byte>, String>` | Read a file's bytes, unchanged (no UTF-8 decoding, no newline translation) |
 | `IO.write_bytes` | `String, Array<Byte> -> Result<Unit, String>` | Write bytes to a file, unchanged |
 | `IO.args` | `Unit -> Array<String>` | Get command-line arguments |
-| `IO.exit` | `Int -> Never` | Exit with status code |
+| `IO.exit` | `Int -> Never` | Exit with a status; requires `0 <= status <= 255` (`E501` where it can be outside) |
 | `IO.get_env` | `String -> Option<String>` | Read environment variable |
 | `IO.sleep` | `Nat -> Unit` | Pause execution for N milliseconds |
 | `IO.time` | `Unit -> Nat` | Current Unix time in milliseconds |
@@ -1828,9 +1828,10 @@ The `Random` effect provides non-deterministic number generation. Like `IO` and 
 
 | Operation | Signature | Description |
 |-----------|-----------|-------------|
-| `Random.random_int` | `Int, Int -> Int` | Random integer in inclusive range `[low, high]` (caller ensures `low <= high`) |
+| `Random.random_int` | `Int, Int -> Int` | Random integer in inclusive range `[low, high]`; requires `low <= high`, for any two `Int`s |
 | `Random.random_float` | `Unit -> Float64` | Uniform random in `[0.0, 1.0)` |
 | `Random.random_bool` | `Unit -> Bool` | Coin flip |
+| `Random.random_bits` | `Unit -> Int` | 64 random bits: any `Int` |
 
 ```vera
 private fn pick_card(@Unit -> @Int)
@@ -1842,7 +1843,9 @@ private fn pick_card(@Unit -> @Int)
 }
 ```
 
-The Python runtime backs Random onto the `random` module (`random.randint`, `random.random()`). The browser runtime backs all three onto `Math.random()`: fast, non-cryptographic, adequate for games and simulations. There is no seeding API (deterministic testing via `handle[Random]` is not supported).
+`Random.random_int(low, high)` owes `low <= high` at every call, as a call of any function owes its `requires`: `vera verify` proves it, refuses a call where it can be false (`E501`), or warns that it is checked at run time (`E532`). Where the bounds are parameters, add `requires(@Int.1 <= @Int.0)` or guard the call with `if`.
+
+A host supplies random bits from its operating system's or browser's cryptographic source, and the module makes the values, by the same rule on every host. There is no seeding API (deterministic testing via `handle[Random]` is not supported).
 
 Functions that mix randomness with other effects compose normally:
 

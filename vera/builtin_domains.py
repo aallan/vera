@@ -40,6 +40,12 @@ domain.  `call_contract` is the one answer to "what does a call of this
 built-in owe", for either kind, and the verifier obligates its clause at
 every call.  Only where the check runs differs: a record's clause is
 compiled at the call, a library function's in the function it calls.
+`contract_owed` asks the same of a call node, and answers for an effect
+operation too (#1502).  One the library defines (`Random.random_int`) owes
+the `requires` of the function that defines it; one a host implements
+(`IO.exit`) owes the domain on its registry row
+(`vera.builtins.HostImport.domain`), which is compiled at the call as a
+built-in's record's is.  No name has both.
 
 A built-in whose trap is a native instruction the verifier already obligates
 under a kind of its own is NOT here: `float_to_int` (and `floor`, `ceil`,
@@ -56,7 +62,7 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 
 from vera import ast
-from vera.builtins import BUILTINS, BuiltinSpec, Prelude
+from vera.builtins import BUILTINS, HOST_IMPORTS, BuiltinSpec, Prelude
 from vera.naming import EMPTY_ALIAS_ENV, AliasEnv
 from vera.types import AdtType, PrimitiveType, Type
 
@@ -74,6 +80,8 @@ class BuiltinDomain:
     requires: str
     #: The trap kind a call outside the domain reports.
     kind: str
+    #: The parameters' types, as the checker holds them.
+    types: tuple[Type, ...]
 
 
 def _written(t: Type) -> str:
@@ -97,6 +105,7 @@ def _domain(spec: BuiltinSpec) -> BuiltinDomain:
         result=f"@{_written(spec.signature.ret)}",
         requires=spec.domain.requires,
         kind=spec.domain.kind,
+        types=spec.signature.params,
     )
 
 
@@ -114,6 +123,46 @@ def builtin_domains() -> tuple[BuiltinDomain, ...]:
 def builtin_domain_names() -> frozenset[str]:
     """The names alone, for the translator's per-call test."""
     return frozenset(d.name for d in builtin_domains())
+
+
+@lru_cache(maxsize=1)
+def operation_domains() -> Mapping[str, BuiltinDomain]:
+    """Every effect operation a host implements whose registry row declares
+    a domain, by the name a call writes (``IO.exit``).  The clause is the
+    row's (`vera.builtins.HostImport.domain`) and the parameters are the
+    operation's own signature, which the checker reads too."""
+    from vera.environment import TypeEnv
+
+    effects = TypeEnv().effects
+    out: dict[str, BuiltinDomain] = {}
+    for row in HOST_IMPORTS:
+        if row.domain is None:
+            continue
+        effect, _, op = row.serves.partition(".")
+        info = effects[effect].operations[op]
+        out[row.serves] = BuiltinDomain(
+            name=row.serves,
+            params=", ".join(f"@{_written(t)}" for t in info.param_types),
+            result=f"@{_written(info.return_type)}",
+            requires=row.domain.requires,
+            kind=row.domain.kind,
+            types=info.param_types,
+        )
+    return out
+
+
+def call_name(call: ast.FnCall | ast.QualifiedCall) -> str:
+    """The name a domain is declared under for *call*: a built-in's, or an
+    operation's with its effect (``IO.exit``)."""
+    if isinstance(call, ast.QualifiedCall):
+        return f"{call.qualifier}.{call.name}"
+    return call.name
+
+
+def declares_domain(name: str) -> bool:
+    """Whether *name*, a built-in's or a qualified operation's, has a domain
+    in the registry."""
+    return name in builtin_domain_names() or name in operation_domains()
 
 
 @dataclass(frozen=True)
@@ -146,10 +195,10 @@ def declaration_source(domain: BuiltinDomain) -> str:
     Only the parameters and the `requires` are read back; the rest is there
     so the text parses and checks as a function declaration.  The function
     is named `domain_of_<name>`, a name of its own, since a declaration may
-    not take a built-in's (E151).
+    not take a built-in's (E151); an operation's `.` is written `_` in it.
     """
     return (
-        f"private fn domain_of_{domain.name}({domain.params} -> @Unit)\n"
+        f"private fn domain_of_{domain.name.replace('.', '_')}({domain.params} -> @Unit)\n"
         f"  requires({domain.requires})\n"
         f"  ensures(true)\n"
         f"  effects(pure)\n"
@@ -159,15 +208,19 @@ def declaration_source(domain: BuiltinDomain) -> str:
 
 @lru_cache(maxsize=None)
 def domain_contract(name: str) -> DomainContract | None:
-    """The parsed domain of built-in *name*, or None if it declares none.
+    """The parsed domain of *name*, a built-in or a qualified operation
+    (``IO.exit``), or None if it declares none.
 
-    Read from the built-in's record when first asked, so the verifier and
-    code generation both read the clause the record holds.
+    Read from the registry when first asked, so the verifier and code
+    generation both read the clause the record holds.
     """
     spec = BUILTINS.get(name)
-    if spec is None or spec.domain is None:
+    if spec is not None and spec.domain is not None:
+        domain = _domain(spec)
+    elif (declared := operation_domains().get(name)) is not None:
+        domain = declared
+    else:
         return None
-    domain = _domain(spec)
     # Imported here, not at module level: the parser pulls in the grammar,
     # and a module the SMT layer imports should not load it until a call to
     # a trapping built-in actually needs its domain.
@@ -188,7 +241,7 @@ def call_contract(name: str) -> CallContract | None:
     its library declaration's own `requires`.  None for a built-in that owes
     nothing (`requires(true)` included) and for a name no built-in has.
 
-    A library built-in writes its precondition as one clause, `&&` joining
+    A library function writes its precondition as one clause, `&&` joining
     its parts: a second would be a second obligation at the call, which the
     records of a call do not tell apart from the first."""
     spec = BUILTINS.get(name)
@@ -196,6 +249,32 @@ def call_contract(name: str) -> CallContract | None:
         return None
     if not isinstance(spec.lowering, Prelude):
         return domain_contract(name)
+    return _library_contract(name)
+
+
+def contract_owed(call: ast.Expr) -> CallContract | None:
+    """The clause *call* owes as a call of a built-in: a bare call's by the
+    built-in's name (:func:`call_contract`), and a qualified call's by who
+    performs the operation.  One the library defines owes the `requires` of
+    the function that defines it (:func:`vera.prelude.library_operations`);
+    one a host implements owes its registry row's domain
+    (:func:`operation_domains`).  None for any other call."""
+    if isinstance(call, ast.FnCall):
+        return call_contract(call.name)
+    if isinstance(call, ast.QualifiedCall):
+        from vera.prelude import library_operations
+
+        definition = library_operations().get((call.qualifier, call.name))
+        if definition is not None:
+            return _library_contract(definition)
+        return domain_contract(call_name(call))
+    return None
+
+
+@lru_cache(maxsize=None)
+def _library_contract(name: str) -> CallContract | None:
+    """The clause of the library function *name*'s own `requires`, or None
+    where it writes none but `requires(true)`."""
     from vera.prelude import library_declaration
 
     decl, aliases = library_declaration(name)
@@ -213,14 +292,15 @@ def call_contract(name: str) -> CallContract | None:
 
 @lru_cache(maxsize=None)
 def clause_calls(name: str) -> tuple[str, ...]:
-    """The functions built-in *name*'s clause calls, by name, in the order
-    the clause writes them; none where *name* declares no domain.
+    """The functions the clause of *name* calls (a built-in, or a qualified
+    operation), by name, in the order the clause writes them; none where
+    *name* declares no domain.
 
     A clause that calls a library function (`string_is_char_boundary`,
     #509) compiles to a call of it at every call of the built-in, so a
     program that calls the built-in reaches the function as it would by
     calling it (`vera.typed`)."""
-    if name not in builtin_domain_names():
+    if not declares_domain(name):
         return ()
     contract = domain_contract(name)
     if contract is None:  # pragma: no cover — the names are the records'
@@ -260,7 +340,7 @@ def clause_types(name: str) -> Mapping[int, Type]:
             if node.node_id is not None and node.node_id in types}
 
 
-def violation_message(call: ast.FnCall, line: str) -> str:
+def violation_message(call: ast.FnCall | ast.QualifiedCall, line: str) -> str:
     """The run-time message of a failed domain check at *call* (#1978).
 
     A built-in's domain is its declared `requires`, so a failed check reads
@@ -269,9 +349,9 @@ def violation_message(call: ast.FnCall, line: str) -> str:
     then the call and what the clause asks of its arguments there.  *line*
     is the call's `` (line N)``, or empty.
     """
-    contract = domain_contract(call.name)
+    contract = domain_contract(call_name(call))
     if contract is None:  # pragma: no cover — the caller's filter
-        raise ValueError(f"{call.name} declares no domain")
+        raise ValueError(f"{call_name(call)} declares no domain")
     domain = contract.domain
     from vera import naming
     from vera.slots import substitute_parameters

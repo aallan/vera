@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import io
 import os
-import struct
 import sys
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -234,6 +233,11 @@ class ExecuteResult:
     work: dict[str, int] = field(default_factory=dict)
 
 
+#: The longest single `time.sleep` an `IO.sleep` makes: the greatest signed
+#: 32-bit count of milliseconds (24 days), which every platform's clock holds.
+SLEEP_STEP_MS = (1 << 31) - 1
+
+
 def compile(
     typed: TypedProgram,
     source: str = "",
@@ -422,24 +426,6 @@ def _bind_async(linker: Any, names: set[str], env: HostEnv) -> None:
     register_async(linker, names, env.future_store, env.host_store_refs, env.executor)
 
 
-def _hash_key_word() -> int:
-    """One 64-bit word of the key a module's `String` hash draws, from the
-    operating system's random source (#1736)."""
-    word: int = struct.unpack("<q", os.urandom(8))[0]
-    return word
-
-
-def _bind_hash_key(linker: Any, names: set[str], env: HostEnv) -> None:
-    """``vera.hash_key``: a fresh word at each call.  A module calls it twice,
-    on its first `String` hash, and keeps the two words as the key of its
-    instantiation (``vera/wasm/hamt.py``, #1736)."""
-    def hash_key(_caller: wasmtime.Caller) -> int:
-        return _hash_key_word()
-
-    linker.define_func("vera", "hash_key", wasmtime.FuncType([], [wasmtime.ValType.i64()]),
-                       hash_key, access_caller=True)
-
-
 #: The Python host's binder for each family of the registry's host imports
 #: (``vera.builtins.HOST_FAMILIES``): what defines a module's imports of that
 #: family, given the names it declares.  ``bind_host_imports`` calls the one
@@ -451,8 +437,7 @@ HOST_BINDERS: Mapping[str, Binder] = {
     "async": _bind_async,
     "inference": lambda linker, names, env: register_inference(linker, names, env.env_vars),
     "db": lambda linker, names, env: register_db(linker, names, env.env_vars),
-    "random": lambda linker, names, env: register_random(linker, names),
-    "hash": _bind_hash_key,
+    "random": lambda linker, names, env: register_random(linker),
     "contract": _bind_own,
     "trap": _bind_own,
     "state": lambda linker, names, env: register_state(
@@ -768,8 +753,12 @@ def execute(
     # clean exit code 130 (#599).  Pre-45 this needed a per-import
     # guard; see that handler for the full history.
     def host_sleep(_caller: wasmtime.Caller, ms: int) -> None:
-        if ms > 0:
-            time.sleep(ms / 1000.0)
+        # In steps: a `Nat` of milliseconds can be more than Python's clock
+        # counts, and `time.sleep` raises on a duration it cannot (#1502).
+        while ms > 0:
+            step = min(ms, SLEEP_STEP_MS)
+            time.sleep(step / 1000.0)
+            ms -= step
 
     sleep_type = wasmtime.FuncType(
         [wasmtime.ValType.i64()],

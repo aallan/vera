@@ -50,7 +50,7 @@ import pytest
 from tests.guard_emitter_scan import codegen_sources
 from tests import pipeline
 from tests.node_helpers import (
-    HAS_EXNREF, NEEDS_NODE_REASON, harness_command, needs_node,
+    HAS_EXNREF, NEEDS_NODE_REASON, harness_command, needs_node, run_harness,
 )
 from tests.test_browser import _run_node
 from vera.checker import typecheck_with_artifacts
@@ -1663,27 +1663,39 @@ def test_the_browser_names_an_exception_no_boundary_catches(
 
 
 @browser
-def test_the_browser_names_a_host_bindings_refusal(tmp_path: Path) -> None:
-    """A host binding that throws (here `random_int`'s, on bounds the wrong
-    way round) leaves `call()` as `host_error` with the binding's own
+def test_the_browser_names_a_host_bindings_refusal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A host binding that throws (here `random_bits`'s, over a random source
+    that fails) leaves `call()` as `host_error` with the binding's own
     message, as an exception a native binding raises does, not as the
     binding's bare `Error`."""
     result = _compile("""
 public fn main(@Unit -> @Unit)
   requires(true) ensures(true) effects(<IO, Random>)
 {
-  IO.print(int_to_string(Random.random_int(5, 1)))
+  IO.print(int_to_string(Random.random_int(1, 5)))
 }
 """)
+
+    def refuse() -> int:
+        raise OSError("no random source")
+
+    monkeypatch.setattr("vera.runtime.random.random_word", refuse)
     with pytest.raises(WasmTrapError) as native:
         execute(result, fn_name="main")
     wasm = tmp_path / "host.wasm"
     wasm.write_bytes(result.wasm_bytes)
-    assert _NODE is not None
-    out = _NODE(wasm, fn="main")
+    fault = tmp_path / "fault.mjs"
+    fault.write_text(
+        "globalThis.crypto.getRandomValues = () => {"
+        " throw new Error('no random source'); };\n", encoding="utf-8")
+    out = json.loads(run_harness(
+        wasm, "--fn", "main", flags=("--import", fault.as_uri())).stdout)
     assert native.value.kind == "host_error"
+    assert "no random source" in str(native.value)
     assert out["trapKind"] == "host_error", out
-    assert out["error"].startswith("random_int requires low <= high")
+    assert out["error"].startswith("no random source")
     assert out["fix"] == ""
 
 
