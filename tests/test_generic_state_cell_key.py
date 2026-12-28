@@ -138,6 +138,22 @@ def test_repro_one_generic_at_two_effect_rows_is_two_cells() -> None:
         ("apply_fn(@P.0, 0)", "apply_fn(@Q.0, 0)"))) == (None, "1,2,10,20,")
 
 
+def test_repro_one_generic_throws_at_a_type_and_at_its_refinement() -> None:
+    """Both handlers stand round each throw, so a clone serving both types
+    throws one of the two to the other's handler."""
+    pick = _fn("pick", "@Bool -> @Int", "<Exn<P>, Exn<Int>>",
+               "let @P = 41; let @Int = 51; "
+               "if @Bool.0 then { toss(@P.0) } else { toss(@Int.0) }")
+    caught = _fn(
+        "caught", "@Bool -> @Int", "pure",
+        "handle[Exn<Int>] { throw(@Int) -> { @Int.0 + 200 } } in { "
+        "handle[Exn<P>] { throw(@P) -> { @P.0 + 100 } } in { "
+        "pick(@Bool.0) } }")
+    assert _ran("type P = { @Int | @Int.0 > 0 };\n\n" + _TOSS + pick + caught
+                + _main("string_concat(int_to_string(caught(true)), "
+                        "int_to_string(caught(false)))")) == (None, "141251")
+
+
 @pytest.mark.parametrize("helper", ["", "forall<U> "])
 def test_repro_a_helpers_handler_is_of_the_enclosing_type(helper: str) -> None:
     """The cell is named in a `where` helper alone, plain or generic, and
