@@ -48,7 +48,6 @@ frame's pointer parameter, which is genuinely live for the frame.
 """
 from __future__ import annotations
 
-import functools
 import os
 import re
 import subprocess
@@ -64,6 +63,7 @@ from vera.wasm.helpers import GC_STACK_CHUNK
 
 from tests.codegen_helpers import _compile_ok, wat_fn_body
 from tests import shadow_roots
+from tests.kept import kept
 
 
 # Data-section padding: an unused function holding one string literal, which
@@ -121,7 +121,7 @@ def _run_in_subprocess(source: str, tmp_path: Path) -> tuple[int, str]:
 _CALL = 'string_length(string_concat(@String.0, "!"))'
 
 
-@functools.lru_cache(maxsize=None)
+@kept
 def _roots_per_frame(shape, k: int) -> int:
     """Shadow roots one recursive frame of `shape(k)` holds, read off the
     chain of chunks a run at `shadow_roots.DEPTH` frames links.

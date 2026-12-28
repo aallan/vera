@@ -15,13 +15,13 @@ negation of a `Nat` cannot leave the range, and a `Float64` negation is
 
 from __future__ import annotations
 
-import functools
 from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 
 from tests import pipeline
+from tests.kept import kept
 from vera.runtime.traps import WasmTrapError
 
 pytestmark = pytest.mark.matrix(decides=[
@@ -316,14 +316,14 @@ def _program(pos: str, form: str, neg: Callable[[str], str]) -> str:
     return _position(pos, _FORMS[form](neg)) + _IDENT
 
 
-@functools.cache
+@kept
 def _verified(source: str) -> tuple[bool, tuple[tuple[str, str], ...], str]:
     v = pipeline.verify(source)
     obligations = tuple(sorted((o.kind, o.status) for o in v.obligations)) if v.ok else ()
     return v.ok, obligations, repr(v.diagnostics)
 
 
-@functools.cache
+@kept
 def _compiled(source: str) -> pipeline.Compiled:
     return pipeline.compile(source)
 

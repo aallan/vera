@@ -36,8 +36,10 @@ from __future__ import annotations
 import functools
 import json
 import os
+import gc
 import random
 import subprocess
+import weakref
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -518,10 +520,11 @@ class _Runtime:
         engine, module = _harness_module()
         self.store = wasmtime.Store(engine)
         linker = wasmtime.Linker(engine)
-        self.trapped: list[int] = []
+        trapped: list[int] = []
+        self.trapped = trapped  # the callback holds the list, not the store
         linker.define_func(
             "vera", "trap", wasmtime.FuncType([wasmtime.ValType.i32()] * 3, []),
-            lambda code, _ptr, _len: self.trapped.append(code))
+            lambda code, _ptr, _len: trapped.append(code))
         e = linker.instantiate(self.store, module).exports(self.store)
         self.e = e
         self.mem = e["vera.memory"]
@@ -747,6 +750,14 @@ def test_repro_doubling_stops_short_of_the_request_limit() -> None:
     q = rt.extend(p, 8, k)
     assert not rt.trapped
     assert rt.capacity(q) == 8 + k and rt.used(q) == 8 + k
+
+
+def test_a_finished_runtime_frees_its_memory() -> None:
+    """A callback that refers to its own store is never freed: the store
+    holds it from outside Python, where the garbage collector cannot see."""
+    store = weakref.ref(_Runtime().store)
+    gc.collect()
+    assert store() is None
 
 
 def test_repro_an_extension_past_the_limit_traps() -> None:

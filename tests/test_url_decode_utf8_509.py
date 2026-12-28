@@ -31,13 +31,13 @@ runs on the native runtime, a WASI 0.2 component and the browser runtime
 
 from __future__ import annotations
 
-import functools
 import json
 from pathlib import Path
 
 import pytest
 
 from tests import pipeline
+from tests.kept import kept
 from tests.test_string_is_utf8_509 import (
     RUNTIMES,
     URL_BAD_ESCAPE,
@@ -193,7 +193,7 @@ def program(k: int) -> str:
             f"{{\n  IO.print(string_join([{calls}], \"\\n\"))\n}}\n")
 
 
-@functools.cache
+@kept
 def _compiled(k: int) -> CompileResult:
     compiled = pipeline.compile(program(k), file=f"url_decode_{k}.vera")
     assert compiled.ok, [d.description for d in compiled.diagnostics][:3]
@@ -265,7 +265,7 @@ def _cost_program(units: int) -> str:
             "    Err(@String) -> IO.print(@String.0)\n  }\n}\n")
 
 
-@functools.cache
+@kept
 def _work(units: int) -> dict[str, int]:
     with pytest.MonkeyPatch.context() as patch:
         patch.setenv("VERA_WORK_COUNTERS", "1")

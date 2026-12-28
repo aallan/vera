@@ -42,7 +42,6 @@ The instrument:
 
 from __future__ import annotations
 
-import functools
 import random
 import re
 
@@ -50,6 +49,7 @@ import pytest
 
 from tests import pipeline
 from tests.gc_cap_sequences import HEAP_EXHAUSTED, PAGE
+from tests.kept import kept
 from tests.test_checked_sizes_1502 import (
     ELEMENTS,
     _flatten_cell,
@@ -259,7 +259,7 @@ def _spell(ty: object) -> str:
     return ty.name
 
 
-@functools.cache
+@kept
 def _clause_holds(name: str, at: int, value: int) -> bool:
     """The built-in's declared clause, compiled and RUN at the call's
     arguments with *value* at *at*: the oracle's own reading of it."""
@@ -312,7 +312,7 @@ def test_the_matrix_reaches_every_size_domain() -> None:
 _SIZE = re.compile(r"i32\.const (\d+)\s+call \$alloc_n")
 
 
-@functools.cache
+@kept
 def laid_out_bytes(elem: str) -> int:
     """The bytes code generation lays one `elem` out in: the size a
     reversal of an `Array<elem>` hands `$alloc_n`, read off its module."""

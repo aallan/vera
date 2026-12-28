@@ -56,6 +56,7 @@ import vera
 
 from tests import json_spec_oracle as oracle
 from tests import pipeline
+from tests.kept import kept
 from tests.node_helpers import HAS_EXNREF, needs_node, run_harness
 
 pytestmark = pytest.mark.matrix(decides=[
@@ -480,7 +481,7 @@ def _decode(stdout: str, count: int) -> list[str]:
     return lines
 
 
-@functools.cache
+@kept
 def _driver_file(tmp: str) -> Path:
     path = Path(tmp) / "json_driver.vera"
     path.write_text(DRIVER, encoding="utf-8")
@@ -529,7 +530,7 @@ def _wasi(texts: tuple[str, ...], tmp: Path) -> list[str]:
     return _decode(pipeline.written_text(proc.stdout), len(texts))
 
 
-@functools.cache
+@kept
 def _outputs(tmp: str) -> dict[str, dict[str, str]]:
     names = sorted(_cells())
     texts = tuple(_cells()[n] for n in names)
@@ -901,7 +902,7 @@ public fn main(@Unit -> @Unit)
 """
 
 
-@functools.cache
+@kept
 def _work(shape: str, n: int) -> dict[str, int]:
     with pytest.MonkeyPatch.context() as patch:
         patch.setenv("VERA_WORK_COUNTERS", "1")

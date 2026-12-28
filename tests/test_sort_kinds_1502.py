@@ -26,7 +26,6 @@ verdict on the same program with the name changed.
 
 from __future__ import annotations
 
-import functools
 import re
 from pathlib import Path
 
@@ -34,6 +33,7 @@ import pytest
 import z3
 
 from tests import pipeline
+from tests.kept import kept
 from vera.environment import AdtInfo, ConstructorInfo, TypeEnv
 from vera.heap_layout import POINTER_BYTES, element_bytes, is_pair_name, length_limit
 from vera.smt import SmtContext
@@ -257,7 +257,7 @@ def _verdicts(source: str) -> list[tuple[str, str, str, str]]:
                   for o in verified.obligations)
 
 
-@functools.cache
+@kept
 def _renamed_verdicts(name: str, form: str, order: str) -> tuple:
     source = _program(name, form, order, NAMES[name])
     return tuple(_verdicts(re.sub(rf"\b{re.escape(name)}\b", RENAMED, source)))

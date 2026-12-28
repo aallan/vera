@@ -61,6 +61,7 @@ import pytest
 
 from tests import pipeline
 from tests import unicode_spec_oracle as oracle
+from tests.kept import kept
 from tests.node_helpers import needs_node
 from tests.test_builtin_names_509 import REMOVED
 from tests.test_html_in_module_1731 import _browser, _native, _stdin, _wasi
@@ -306,7 +307,7 @@ GROUPS = {
 CLUSTERS = 19
 
 
-@functools.cache
+@kept
 def _strings(group: str) -> tuple[str, ...]:
     if group.startswith("clusters "):
         letters = list(_cluster_letters().values())
@@ -318,7 +319,7 @@ def _strings(group: str) -> tuple[str, ...]:
 GROUP_NAMES = (*GROUPS, *(f"clusters {n}" for n in range(CLUSTERS)))
 
 
-@functools.cache
+@kept
 def _answers(host: str, tmp: str) -> dict[str, tuple[str, ...]]:
     """Every group's rows on *host*, from one run of the driver."""
     strings = [s for name in GROUP_NAMES for s in _strings(name)]
@@ -410,12 +411,12 @@ private fn row(@String -> @String)
                   for t in (t.replace("\r", "\\r").replace("\n", "\\n") for t in _BESIDE))) + _LOOP
 
 
-@functools.lru_cache(maxsize=None)
+@functools.cache  # kept-exempt: the values the cluster rules read, one member of each
 def _beside(value: str, a_member: str) -> tuple[str, ...]:
     return tuple(str(len(oracle.string_graphemes(t.replace("{}", a_member)))) for t in _BESIDE)
 
 
-@functools.cache
+@functools.cache  # kept-exempt: the values the cluster rules read, nineteen of them
 def _member(value: str) -> str:
     return _cluster_letters()[value]
 

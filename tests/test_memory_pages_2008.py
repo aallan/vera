@@ -46,6 +46,7 @@ from pathlib import Path
 import pytest
 
 from tests import pipeline
+from tests.kept import kept
 from tests.node_helpers import HAS_EXNREF, NEEDS_NODE_REASON, harness_command
 from vera.runtime.wasi_host import execute_wasi_p2
 
@@ -165,7 +166,7 @@ def _data_end(src: str) -> int:
     return compiled.generator.string_pool.heap_offset
 
 
-@functools.cache
+@kept
 def _rates(shape: str) -> tuple[int, int]:
     """The data a shape's program holds with no units, a 1-byte long literal
     and a 1-byte tail, and the bytes one unit adds: measured, not assumed."""
@@ -176,7 +177,7 @@ def _rates(shape: str) -> tuple[int, int]:
     return 2 * one - two, two - one
 
 
-@functools.cache
+@kept
 def calibrated(shape: str, data_end: int) -> tuple[str, str]:
     """The source of a *shape* program whose data ends at *data_end*
     exactly, and what it prints."""

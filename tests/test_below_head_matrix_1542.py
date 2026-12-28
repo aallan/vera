@@ -98,7 +98,6 @@ the cell.  An expected failure fails by its tracked outcome alone
 
 from __future__ import annotations
 
-import functools
 import itertools
 from dataclasses import dataclass
 from typing import Any
@@ -106,6 +105,7 @@ from typing import Any
 import pytest
 
 from tests import pipeline
+from tests.kept import kept
 
 pytestmark = pytest.mark.matrix(
     decides=["vera/carriers.py", "vera/verifier.py",
@@ -536,7 +536,7 @@ def _p4_tracked(cell: Cell, variant: str) -> frozenset[str]:
 # =====================================================================
 
 
-@functools.lru_cache(maxsize=None)
+@kept
 def _verify(source: str) -> pipeline.Verified:
     return pipeline.verify(source, file=FILE, reconcile=True)
 

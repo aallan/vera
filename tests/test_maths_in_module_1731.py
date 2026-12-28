@@ -51,6 +51,7 @@ import pytest
 
 from tests import maths_fdlibm_oracle as fdlibm
 from tests import pipeline
+from tests.kept import kept
 from tests.node_helpers import HAS_EXNREF, needs_node, run_harness
 from vera.runtime.wasi_host import execute_wasi_p2
 
@@ -445,7 +446,7 @@ def _read(stdout: str, count: int) -> list[int]:
 # ---------------------------------------------------------------------------
 
 
-@functools.cache
+@kept
 def _compiled(name: str):
     compiled = pipeline.compile(driver(name), file=f"maths_{name}.vera")
     assert compiled.ok, compiled
@@ -481,7 +482,7 @@ def oracle(name: str, case: tuple[int, ...]) -> int:
     return NAN_BITS if result != result else fdlibm.bits(result)
 
 
-@functools.cache
+@kept
 def _results(name: str, tmp: str) -> dict[str, list[int]]:
     cases = inputs(name)
     out = {"native": native(name, cases), "wasi": wasi(name, cases)}
@@ -590,7 +591,7 @@ def test_a_nan_argument_s_own_bits_reach_the_function(name: str) -> None:
 _PREC = 420  # digits: a reduction of 2^1024 by pi/2 keeps ~110 after it
 
 
-@functools.cache
+@kept
 def _pi(prec: int) -> Decimal:
     """Pi to *prec* digits (the `decimal` documentation's series)."""
     with localcontext() as ctx:
