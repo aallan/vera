@@ -139,7 +139,7 @@ The IO effect provides eleven host function bindings. Each is imported only when
 
 **Behaviour:**
 1. Read `len` bytes from linear memory starting at offset `ptr`.
-2. Write those bytes to standard output, unchanged (Chapter 9, Section 9.5.1). The host does not decode or encode them, and translates no line ending.
+2. Write those bytes to standard output, unchanged (Chapter 9, Section 9.5.1). The host does not decode or encode them, and translates no line ending. The one exception is a Python stream that takes text only (Section 12.6.4).
 
 The bytes are captured in a buffer so the caller can inspect them programmatically (e.g., in tests). The `ExecuteResult` returned by `execute()` includes a `stdout` field, the text of all the captured bytes (Section 12.6.4).
 

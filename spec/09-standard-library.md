@@ -423,7 +423,7 @@ public fn main(-> @Unit)
 }
 ```
 
-`print` and `stderr` write the bytes their string holds, all of them and nothing else, to standard output and to standard error. A `String` is well-formed UTF-8, so those bytes are its UTF-8 encoding, a U+FEFF or a zero byte included. A host moves them to the stream unchanged, on any platform or target: it neither decodes nor encodes them, and it translates no line ending, so `IO.print("a\n")` writes the two bytes `61 0A` on Windows as on Linux. Neither operation adds a line terminator.
+`print` and `stderr` write the bytes their string holds, all of them and nothing else, to standard output and to standard error. A `String` is well-formed UTF-8, so those bytes are its UTF-8 encoding, a U+FEFF or a zero byte included. A host moves them to the stream unchanged, on any platform or target: it neither decodes nor encodes them, and it translates no line ending, so `IO.print("a\n")` writes the two bytes `61 0A` on Windows as on Linux. The one exception is a Python stream that takes text only (Chapter 12, Section 12.6.4). Neither operation adds a line terminator.
 
 `read_bytes` and `write_bytes` move a file's bytes as they are: no byte is decoded, replaced or translated, a line ending included, on any platform. `read_bytes` is `Err` only for a file that cannot be opened or read, and an empty file is `Ok` of the empty array. They are the only file operations a host performs.
 
