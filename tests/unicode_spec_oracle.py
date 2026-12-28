@@ -57,7 +57,7 @@ _ASCII: dict[str, dict[str, str]] = {
 }
 
 
-@functools.cache
+@functools.cache  # kept-exempt: the properties of the Unicode tables
 def values(name: str) -> list[str]:
     """The value of the property *name* at every code point."""
     held = list(_tables()[name])
@@ -120,7 +120,6 @@ def string_is_lower(s: str) -> bool:
 _CASED_BEYOND = re.compile(r"[ib]*+[cb]")
 
 
-@functools.lru_cache(maxsize=None)
 def _letter(char: str) -> str:
     cased = values("Case")[ord(char)] != "None"
     ignorable = _has("Case_Ignorable", char)
@@ -197,7 +196,7 @@ class Kind(NamedTuple):
     pictograph: bool
 
 
-@functools.lru_cache(maxsize=None)
+@functools.cache  # kept-exempt: the values the cluster rules read, nineteen of them
 def _kind(value: str) -> Kind:
     cluster, conjunct, pictograph = value.split("/")
     return Kind(cluster, conjunct, pictograph == "Y")

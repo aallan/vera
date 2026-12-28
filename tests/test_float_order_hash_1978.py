@@ -61,6 +61,7 @@ from pathlib import Path
 import pytest
 
 from tests import pipeline
+from tests.kept import kept
 from tests.node_helpers import HAS_EXNREF, NEEDS_NODE_REASON, harness_command
 
 pytestmark = pytest.mark.matrix(decides=[
@@ -293,7 +294,7 @@ def _module() -> pipeline.Compiled:
     return compiled
 
 
-@functools.lru_cache(maxsize=None)
+@kept
 def _call(fn: str, *args: str) -> int:
     """*fn* run on the named values; a `Bool` is `0` or `1`."""
     value = pipeline.run(_module(), fn, [VALUES[a] for a in args]).value

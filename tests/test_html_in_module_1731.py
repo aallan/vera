@@ -75,6 +75,7 @@ import vera
 from tests import html_spec_oracle as oracle
 from tests import pipeline
 from tests.codegen_helpers import wat_fn_names
+from tests.kept import kept
 from tests.node_helpers import HAS_EXNREF, needs_node, run_harness
 
 pytestmark = pytest.mark.matrix(decides=[
@@ -1047,7 +1048,7 @@ def _lines(stdout: str, count: int) -> list[str]:
     return lines
 
 
-@functools.cache
+@kept
 def _compiled(source: str, name: str):
     compiled = pipeline.compile(source, file=name)
     assert compiled.ok, compiled
@@ -1099,7 +1100,7 @@ def _hosts(source: str, name: str, stdin: str, count: int, tmp: Path) -> dict[st
     return hosts
 
 
-@functools.cache
+@kept
 def _outputs(tmp: str) -> dict[str, dict[str, str]]:
     cells = _cells()
     names = sorted(cells)
@@ -1672,7 +1673,7 @@ _COST_SMALL = 25
 _COST_FACTOR = 8
 
 
-@functools.cache
+@kept
 def _counted(source: str, name: str):
     """*source* compiled once with the work counters in: they are a
     compile-time switch, so the environment holds only for the compile."""
@@ -1683,7 +1684,7 @@ def _counted(source: str, name: str):
     return compiled
 
 
-@functools.cache
+@kept
 def _work_of(source: str, name: str, stdin: str, expected: str) -> dict[str, int]:
     """The work counters of a run of *source* that prints *expected*."""
     ran = pipeline.run(_counted(source, name), stdin=stdin, budget_s=300).execution

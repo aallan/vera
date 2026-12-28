@@ -55,6 +55,7 @@ import pytest
 from tests import html_spec_oracle as oracle
 from tests import pipeline
 from tests.codegen_helpers import wat_fn_names
+from tests.kept import kept
 from tests.node_helpers import needs_node
 from tests.test_html_in_module_1731 import (
     _FUEL_FACTOR, _KILLER_SOURCE, _TERMINATORS, DRIVER, _browser, _compiled, _fuel_of,
@@ -653,7 +654,7 @@ def _line(document: str) -> str:
     return "p " + _x(document)
 
 
-@functools.cache
+@kept
 def _outputs(tmp: str) -> dict[str, dict[str, str]]:
     cells = _cells()
     names = sorted(cells)

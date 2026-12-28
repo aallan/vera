@@ -64,6 +64,7 @@ from tests import pipeline
 from tests import shadow_roots
 from tests.codegen_helpers import _compile_ok, exceptions_engine
 from tests.codegen_helpers import skip_map_inserts  # noqa: F401  (the fixture)
+from tests.kept import kept
 from vera.codegen.api import CompileResult
 
 pytestmark = pytest.mark.matrix(decides=["vera/codegen/contracts.py"])
@@ -304,13 +305,9 @@ def _run_counted(result: CompileResult, n: int) -> _Run:
     return _Run(value, None, count)
 
 
-_compiled: dict[str, CompileResult] = {}
-
-
+@kept
 def _compiled_once(source: str) -> CompileResult:
-    if source not in _compiled:
-        _compiled[source] = _compile_ok(source)
-    return _compiled[source]
+    return _compile_ok(source)
 
 
 # =====================================================================

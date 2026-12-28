@@ -58,6 +58,7 @@ from tests.corpus_helpers import parseable
 from tests.gc_cap_sequences import (
     HEAP_EXHAUSTED, PAGE, Harness, Outcome, Sequence, sequence,
 )
+from tests.kept import kept
 from tests.node_helpers import harness_command, needs_node
 from vera.codegen.assembly import GC_FREE_FRACTION
 from vera.heap_layout import HEAP_CEILING
@@ -158,7 +159,7 @@ def test_no_memory_grow_is_reachable_from_a_collection_in_the_corpus() -> None:
 # (b), (c), (d) over the sequences
 # ---------------------------------------------------------------------------
 
-@functools.cache
+@kept
 def _uncapped(case: tuple[int, bool]) -> Outcome:
     out = _harness().run(sequence(*case), None)
     assert out.completed and out.output == out.expected, case
@@ -292,7 +293,7 @@ public fn main(-> @Int)
 _REVIEW_VALUE = 131068 + 40000 + 16 * 8000
 
 
-@functools.cache
+@kept
 def _program(source: str):
     compiled = pipeline.compile(source, file="capped.vera")
     assert compiled.ok, compiled
@@ -428,7 +429,7 @@ _HOST_PROGRAMS = {"array_map": (_ARRAY_MAP, _ARRAY_MAP_VALUE),
                   "review": (_REVIEW_PROGRAM, _REVIEW_VALUE)}
 
 
-@functools.cache
+@kept
 def _native_pages(name: str) -> int:
     source, value = _HOST_PROGRAMS[name]
     got, pages = _native(_program(source), None)

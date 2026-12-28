@@ -27,7 +27,6 @@ hold it.
 
 from __future__ import annotations
 
-import functools
 import json
 import subprocess
 import sys
@@ -40,6 +39,7 @@ import pytest
 import z3
 
 from tests import pipeline
+from tests.kept import kept
 from tests.test_refutation_stands_2013 import FLOAT_REM
 from vera import smt
 from vera.crossing import CannotCarry, Crossing
@@ -183,7 +183,7 @@ def _shown(history: str, programs: dict[str, str]) -> dict[str, Any]:
     return shown
 
 
-@functools.lru_cache(maxsize=None)
+@kept
 def _all_shown(history: str) -> dict[str, Any]:
     """What every program shows after *history*, in one process."""
     return _shown(history, PROGRAMS)

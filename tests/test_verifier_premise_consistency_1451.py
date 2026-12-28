@@ -42,8 +42,9 @@ regression rather than against an injected `False`.
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from pathlib import Path
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 import pytest
 
@@ -3673,7 +3674,11 @@ def test_1451_every_corpus_quantified_premise_has_a_regime() -> None:
         *(root / "tests" / "conformance").glob("*.vera"),
         *(root / "examples").glob("*.vera"),
     )))
+    # One program's premise sets at a time: the corpus's together are over 2 GiB of
+    # Z3 terms.
     captured: list[tuple[str, str, list[object], object, bool]] = []
+    sets = seen_rank = seen_totality = 0
+    violations: list[tuple[str, str, str]] = []
     original = vmod.ContractVerifier._enforce_premise_consistency
 
     def capture(self, decl, smt, obl_start, contract, assumed):  # type: ignore[no-untyped-def]
@@ -3684,20 +3689,9 @@ def test_1451_every_corpus_quantified_premise_has_a_regime() -> None:
         ))
         return original(self, decl, smt, obl_start, contract, assumed)
 
-    vmod.ContractVerifier._enforce_premise_consistency = capture  # type: ignore[assignment]
-    try:
-        for path in programs:
-            try:
-                _verify_in_process(path)
-            except Exception:  # noqa: BLE001 — a negative fixture, skipped
-                continue
-    finally:
-        vmod.ContractVerifier._enforce_premise_consistency = original  # type: ignore[assignment]
-
-    assert len(captured) > 500, len(captured)
-    seen_rank = seen_totality = 0
-    violations: list[tuple[str, str, str]] = []
-    for file, fn_name, facts, registered, outside in captured:
+    def screen(file: str, fn_name: str, facts: list[object], registered: Callable[..., Any],
+               outside: bool) -> None:
+        nonlocal seen_rank, seen_totality
         rank_syms: set[str] = set()
         free_syms: set[str] = set()
         untagged = False
@@ -3718,12 +3712,26 @@ def test_1451_every_corpus_quantified_premise_has_a_regime() -> None:
             if not outside:
                 violations.append(
                     (Path(file).name, fn_name, "untagged premise read as inside"))
-            continue
+            return
         overlap = rank_syms & free_syms
         if overlap and not outside:
             violations.append(
                 (Path(file).name, fn_name, f"RANK symbol shared: {overlap}"))
 
+    vmod.ContractVerifier._enforce_premise_consistency = capture  # type: ignore[assignment]
+    try:
+        for path in programs:
+            try:
+                _verify_in_process(path)
+            except Exception:  # noqa: BLE001 — a negative fixture, its sets still read
+                pass
+            sets += len(captured)
+            while captured:
+                screen(*captured.pop())
+    finally:
+        vmod.ContractVerifier._enforce_premise_consistency = original  # type: ignore[assignment]
+
+    assert sets > 500, sets
     assert seen_rank > 0, "no RANK axiom screened; that branch is vacuous"
     assert seen_totality > 0, (
         "no TOTALITY axiom screened; the instantiation branch is vacuous")

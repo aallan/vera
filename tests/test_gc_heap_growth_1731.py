@@ -47,7 +47,6 @@ when memory runs out is.
 
 from __future__ import annotations
 
-import functools
 import os
 import threading
 
@@ -55,6 +54,7 @@ import pytest
 import wasmtime
 
 from tests import pipeline
+from tests.kept import kept
 from vera.codegen.assembly import header_size
 from vera.heap_layout import HEAP_CEILING
 from vera.runtime import runtime_export
@@ -405,7 +405,7 @@ def _instantiate(wat: str, store: wasmtime.Store, engine: wasmtime.Engine):
     return linker.instantiate(store, module).exports(store)
 
 
-@functools.cache
+@kept
 def _run(program: str, n: int, eager: bool = False) -> dict[str, int]:
     """Program *program* at size *n*: its work counters, the probe's
     counts, the memory's end and `$gc_heap_start`."""
