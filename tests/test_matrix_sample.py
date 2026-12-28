@@ -728,6 +728,7 @@ MARKED_FILES = (
     "test_goto_definition_binding.py",
     "test_handled_body_facts_2074.py",
     "test_handler_value_guards_1542.py",
+    "test_host_arguments_rooted_2100.py",
     "test_host_boundary_1502.py",
     "test_html_in_module_1731.py",
     "test_html_parse_in_module_1731.py",

@@ -3748,7 +3748,7 @@ class TestTypedArgParsingDirect:
         """execute(raw_args=["hello"]) correctly allocates a String into WASM memory."""
         from vera.codegen import execute
         # Use IO.print so we can verify the string bytes were written correctly:
-        # if _alloc_string_arg wrote the wrong bytes, IO.print would output
+        # if call_export wrote the wrong bytes, IO.print would output
         # garbage rather than the original text.
         source = """\
 public fn greet(@String -> @Unit)
