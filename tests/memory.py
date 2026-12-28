@@ -30,7 +30,8 @@ the budget is in :data:`EXEMPT`, with a budget of its own and the reason.
 **The table.**  The run's summary names the files that raised a process's peak
 the most, so every CI log says where the memory went.
 
-The peak is ``resource.getrusage``'s, which Windows does not have: there the
+The peak is the kernel's ``VmHWM`` on Linux and ``resource.getrusage``'s on
+macOS (:func:`peak_mib` says why they differ).  Windows has neither: there the
 garbage is collected in time, and no budget is held and no table printed.
 """
 
@@ -69,14 +70,38 @@ ROWS = 15
 
 _OUTPUT_KEY = "vera_memory_rises"
 
+#: Where Linux says what a process's own image has held.
+_STATUS_FILE = "/proc/self/status"
+
+
+def image_peak_mib(status: str) -> float | None:
+    """``VmHWM`` of a ``/proc/<pid>/status`` text, in MiB: the most resident
+    memory the process's own image has held at once."""
+    for line in status.splitlines():
+        name, _, value = line.partition(":")
+        if name == "VmHWM":
+            return int(value.split()[0]) / 1024
+    return None
+
 
 def peak_mib() -> float | None:
     """The most memory this process has held at once, in MiB, or `None` where
-    the platform does not say."""
+    the platform does not say.
+
+    On Linux it is the kernel's ``VmHWM``.  ``getrusage`` there gives a
+    process the peak of the image that started it as well as its own: a run
+    started by a larger process would read no rise at all, and every file
+    would pass its budget."""
+    if sys.platform == "linux":
+        try:
+            with open(_STATUS_FILE, encoding="utf-8") as status:
+                return image_peak_mib(status.read())
+        except OSError:
+            return None
     if resource is None:
         return None
     peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-    # Bytes on macOS, kibibytes on Linux.
+    # Bytes on macOS, kibibytes on the other platforms that have it.
     return peak / (1024 * 1024) if sys.platform == "darwin" else peak / 1024
 
 

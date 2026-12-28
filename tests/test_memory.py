@@ -14,6 +14,7 @@ the table of the files that used the most, and garbage collected in time.
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -78,8 +79,39 @@ def test_an_exempt_file_has_a_budget_of_its_own(
     assert rises.read("a")
 
 
+# A process whose own image has held 200 MiB.  The other two figures are what
+# a reader of the wrong line would give.
+_STATUS = "Name:\tpython\nVmPeak:\t 1024000 kB\nVmHWM:\t  204800 kB\nVmRSS:\t  102400 kB\n"
+
+
+def test_linux_s_peak_is_the_one_of_the_process_s_own_image() -> None:
+    assert memory.image_peak_mib(_STATUS) == 200.0
+    assert memory.image_peak_mib("Name:\tkthreadd\nState:\tS (sleeping)\n") is None
+
+
+def test_on_linux_the_peak_is_read_from_the_image_not_from_getrusage(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`getrusage` on Linux gives a process the peak of the image that started
+    it too.  This process's own `getrusage` figure is not 200 MiB."""
+    status = tmp_path / "status"
+    status.write_text(_STATUS, encoding="utf-8")
+    monkeypatch.setattr(memory.sys, "platform", "linux")
+    monkeypatch.setattr(memory, "_STATUS_FILE", str(status), raising=False)
+    assert memory.peak_mib() == 200.0
+    monkeypatch.setattr(memory, "_STATUS_FILE", str(tmp_path / "none"))
+    assert memory.peak_mib() is None
+
+
+def test_linux_and_macos_say_a_process_s_peak() -> None:
+    """A budget that reads no peak holds nothing, and says nothing of it."""
+    if sys.platform in ("linux", "darwin"):
+        peak = memory.peak_mib()
+        assert peak is not None and peak > 1
+
+
 def test_a_platform_that_gives_no_peak_holds_no_budget(
         monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(memory.sys, "platform", "win32")
     monkeypatch.setattr(memory, "resource", None)
     assert memory.peak_mib() is None
     rises = memory.Rises(0)
@@ -151,17 +183,39 @@ def test_runs(n):
 '''
 
 
-def _pytest(tmp_path: Path, source: str, *args: str) -> subprocess.CompletedProcess[str]:
+# A process that holds 512 MiB while it runs the command it is given.
+_LARGER = '''
+import json
+import subprocess
+import sys
+
+held = b"x" * (512 << 20)
+result = subprocess.run(
+    json.loads(sys.argv[1]), capture_output=True, text=True, encoding="utf-8", check=False)
+sys.stdout.write(result.stdout)
+sys.stderr.write(result.stderr)
+sys.exit(result.returncode if held else 2)
+'''
+
+
+def _command(tmp_path: Path, source: str, *args: str) -> list[str]:
     (tmp_path / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
     (tmp_path / "test_it.py").write_text(source, encoding="utf-8")
+    return [sys.executable, "-m", "pytest", "-q", "-p", "tests.memory", "-p", "no:cacheprovider",
+            "-c", str(tmp_path / "pytest.ini"), "--rootdir", str(tmp_path), *args]
+
+
+def _run(tmp_path: Path, command: list[str]) -> subprocess.CompletedProcess[str]:
     env = {**os.environ, "PYTHONPATH": str(ROOT)}
     env.pop("PYTEST_ADDOPTS", None)
     return subprocess.run(
-        [sys.executable, "-m", "pytest", "-q", "-p", "tests.memory", "-p", "no:cacheprovider",
-         "-c", str(tmp_path / "pytest.ini"), "--rootdir", str(tmp_path), *args],
-        cwd=tmp_path, env=env, capture_output=True, text=True,
+        command, cwd=tmp_path, env=env, capture_output=True, text=True,
         encoding="utf-8", check=False,
     )
+
+
+def _pytest(tmp_path: Path, source: str, *args: str) -> subprocess.CompletedProcess[str]:
+    return _run(tmp_path, _command(tmp_path, source, *args))
 
 
 @_needs_a_peak
@@ -177,6 +231,19 @@ def test_a_file_that_keeps_its_results_fails_by_name(tmp_path: Path, workers: st
     assert "1 error" in last and "skipped" in last, last
     table = result.stdout.partition("raised a process's peak memory the most")[2]
     assert "MiB  test_it.py" in table, result.stdout
+
+
+@_needs_a_peak
+def test_a_run_started_by_a_larger_process_is_read_by_its_own_peak(tmp_path: Path) -> None:
+    """The process that starts this run holds 512 MiB, more than the run ever
+    does.  Linux's `getrusage` gives the run that peak as its own, and by it
+    the twelve tests raise nothing: the file passes, whatever it keeps."""
+    (tmp_path / "larger.py").write_text(_LARGER, encoding="utf-8")
+    command = _command(tmp_path, _KEEPS, "--memory-budget=100", "-n", "0")
+    result = _run(tmp_path, [sys.executable, str(tmp_path / "larger.py"), json.dumps(command)])
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "test_it.py has raised this process's peak memory by 1" in result.stdout, result.stdout
+    assert "over the budget of 100 MiB" in result.stdout, result.stdout
 
 
 @_needs_a_peak
