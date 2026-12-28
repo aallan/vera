@@ -16279,6 +16279,8 @@ class ContractVerifier:
                 f"Value narrowing into a refined {site} in '{decl.name}' "
                 f"violates the refinement predicate `{pred_src}`: the value "
                 f"is {concrete_value}."
+                + ("" if refuted == "input"
+                   else " " + _no_input_text(refuted, "value"))
             )
         elif refuted != "input":
             description = (
@@ -16314,12 +16316,12 @@ class ContractVerifier:
                 )
             ),
             fix=(
-                f"Narrow a value the predicate admits — {concrete_value} does "
-                "not satisfy it — or widen the refinement so it does."
-                if concrete_value is not None else
                 _no_input_fix(
                     refuted, "value", "the value so that the predicate holds")
                 if refuted != "input" else
+                f"Narrow a value the predicate admits — {concrete_value} does "
+                "not satisfy it — or widen the refinement so it does."
+                if concrete_value is not None else
                 (f"Add a precondition under which the narrowed value "
                  f"satisfies the predicate: `requires({clause})`.  "
                  if clause is not None else

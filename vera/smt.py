@@ -4096,15 +4096,15 @@ class SmtContext:
 
         Spec §6.4.2 lists what is known, and anything else is not, whatever
         its term folds to: an `if` written as an argument, or a user
-        function's result, which is what its contract says and no more.  It
-        is not translated to find out."""
+        function's result, which is what its contract says and no more.  The
+        form is asked of first, so it is not translated to find out, and a
+        term the call's clause left for *node* is not read as its value."""
         if isinstance(node, ast.StringLit):
             return node.value
+        if not all(self._may_be_known(n) for n in fold.walk(node)):
+            return None
         if id(node) in arguments:
             term = arguments[id(node)]
-        elif (id(node) not in self._clause_arguments
-              and not all(self._may_be_known(n) for n in fold.walk(node))):
-            return None
         else:
             # What a call inside *node* owes is recorded where the walk
             # reaches it (`check_call_site`).

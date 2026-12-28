@@ -576,6 +576,49 @@ def test_repro_the_texts_of_a_call_no_input_makes_right() -> None:
     ]
 
 
+#: A literal its type's predicate is false of, by the type's base.  The
+#: predicate over `@Byte` is decided on the literal, and the others are asked
+#: of the solver.
+LITERALS = {
+    "Byte": ("@Byte.0 < 10", "200"),
+    "Int": ("@Int.0 > 0", "0 - 3"),
+    "Nat": ("@Nat.0 > 5", "3"),
+    "Bool": ("@Bool.0", "false"),
+    "String": ('string_contains(@String.0, "a")', '"b"'),
+    "Float64": ("@Float64.0 > 1.0", "0.5"),
+}
+
+
+@pytest.mark.parametrize("base", LITERALS)
+def test_repro_a_literal_in_dead_code_is_said_to_be_there(base: str) -> None:
+    """The text that names the literal said nothing of the code."""
+    predicate, value = LITERALS[base]
+    narrow = f"{{ let @Bad = {value}; 1 }}"
+    source = f"type Bad = {{ @{base} | {predicate} }};\n" + _fn(
+        'if string_upper("a") == "B" then ' + narrow + " else { 0 }")
+    (error,) = _errors(source)
+    assert error.error_code == "E505"
+    assert "No input makes this value right. " + NEVER_RUNS in (
+        error.description)
+    assert error.fix == (
+        "Delete the branch that holds this value, which never runs, or "
+        "correct the value so that the predicate holds.")
+
+
+def test_repro_a_decided_literal_s_text_follows_what_reaches_it() -> None:
+    small = "type Small = { @Byte | @Byte.0 < 10 };\n"
+    decided = "the value is 200."
+    (live,) = _errors(small + _fn("let @Small = 200; 1"))
+    assert live.description.endswith(decided)
+    assert live.fix.startswith("Narrow a value the predicate admits")
+    (assumed,) = _errors(small + _fn(
+        'let @String = string_upper("a"); assume(@String.0 == "B"); '
+        "let @Small = 200; 1"))
+    assert assumed.description.endswith(
+        decided + " No input makes this value right.")
+    assert "check each `assume` before it" in assumed.fix
+
+
 def test_repro_a_built_in_call_keeps_the_stricter_rule() -> None:
     """The guard is there, and the call is refused all the same, since it is
     wrong at the values it is given."""

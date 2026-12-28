@@ -303,16 +303,18 @@ def test_a_known_call_s_surroundings_keep_its_verdict(
 A, B = "a", "b"
 
 #: Claims over two texts of the given sizes, by the built-in each reads: a
-#: true one, and one that is false.
+#: true one, and one that is false.  A result is compared whole.  Whether a
+#: string the solver has no value of starts or ends with a text of 32,000
+#: characters takes it ten gibibytes, with a known value in sight or not.
 LONG: dict[str, tuple[str, str]] = {
-    "concat": ("string_starts_with(string_concat({a}, {b}), {a})",
-               "string_starts_with(string_concat({a}, {b}), {b})"),
+    "concat": ("string_concat({a}, {b}) == {ab}",
+               "string_concat({a}, {b}) == {ba}"),
     "concat_length": ("string_length(string_concat({a}, {b})) == {n}",
                       "string_length(string_concat({a}, {b})) == {n} + 1"),
     "replace": ("string_replace({a}, {b}, \"\") == {a}",
                 "string_replace({a}, {a}, {b}) == {a}"),
-    "reverse": ("string_ends_with(string_reverse(string_concat({a}, {b})), {a})",
-                "string_ends_with(string_reverse(string_concat({a}, {b})), {b})"),
+    "reverse": ("string_reverse(string_concat({a}, {b})) == {ba}",
+                "string_reverse(string_concat({a}, {b})) == {ab}"),
     "boundary": ("string_is_char_boundary(string_concat({a}, {b}), {n} - 1)",
                  "!string_is_char_boundary(string_concat({a}, {b}), {n} - 1)"),
 }
@@ -332,7 +334,9 @@ def test_a_long_argument_is_read_whole(
     evaluate._run.cache_clear()
     evaluate._module.cache_clear()
     first, second = sizes
-    texts = {"a": f'"{A * first}"', "b": f'"{B * second}"', "n": first + second}
+    texts = {"a": f'"{A * first}"', "b": f'"{B * second}"', "n": first + second,
+             "ab": f'"{A * first}{B * second}"',
+             "ba": f'"{B * second}{A * first}"'}
     source = "".join(
         f"public fn {name}(@Unit -> @Bool) requires(true) ensures(true) "
         f"effects(pure) {{ assert({form.format(**texts)}); true }}\n"
@@ -534,6 +538,67 @@ def test_repro_an_argument_the_spec_does_not_list_is_not_known(
         + _one(f'nat_to_string({argument}) == "42"', ensures="@Bool.result"))
     assert ("ensures", "tier3", "E522") in _rows(source)
     assert pipeline.run(source, "f", []).value == 1
+
+
+@pytest.mark.parametrize("call", [
+    'string_slice("é x", 1, @Nat.0)',
+    'string_slice("é x", @Nat.0, 1)',
+    'string_slice(string_lower("É x"), 1, @Nat.0)',
+    'string_pad_start(nat_to_string(@Nat.0), 4294967298, '
+    'nat_to_string(@Nat.0))',
+])
+def test_repro_a_clause_with_a_part_that_has_no_term_is_checked_at_run_time(
+    call: str,
+) -> None:
+    """Spec §6.4.2: the part the verifier can state is false of every input,
+    and the other has no term, so no question is asked of the whole."""
+    source = _one(call, "Nat", "String")
+    assert [r for r in _rows(source) if r[0] == "call_pre"] == [
+        ("call_pre", "tier3", "E532")]
+    assert pipeline.run(source, "f", [0]).trap is not None
+
+
+#: Forms of an argument spec §6.4.2 does not list, each 65 when it runs.
+UNLISTED = {
+    "if": "if true then { 65 } else { 66 }",
+    "block": "{ let @Nat = 65; @Nat.0 }",
+    "match": "match Some(65) { Some(@Nat) -> @Nat.0, None -> 66 }",
+    "under_an_operator": "1 + (if true then { 64 } else { 66 })",
+    "user_call": "pick(65)",
+}
+#: Each way the verifier comes to an argument: of a call with no declared
+#: clause; of a call whose clause has been read over it; of the library
+#: function that clause calls; and of a call that is itself an argument.
+#: Each claim holds when it runs, and the last member is its row.
+WAYS = {
+    "no_clause": ('nat_to_string({}) == "65"', ("ensures", "tier3", "E522")),
+    "clause": ('string_from_char_code({}) == "A"',
+               ("ensures", "tier3", "E522")),
+    "clause_refuted": ('!(string_from_char_code({}) == "B")',
+                       ("ensures", "tier3", "E522")),
+    "in_the_clause": ('string_length(string_slice("é x", 0, {})) == 4',
+                      ("call_pre", "tier3", "E532")),
+    "nested": ('string_length(string_from_char_code({})) == 1',
+               ("ensures", "tier3", "E522")),
+}
+
+
+@pytest.mark.parametrize("way", WAYS)
+@pytest.mark.parametrize("form", UNLISTED)
+def test_repro_an_argument_is_known_by_its_form_however_it_is_read(
+    form: str, way: str,
+) -> None:
+    """The clause's check translates the argument, and a term it left behind
+    was taken for a known value whatever expression it was the term of."""
+    claim, row = WAYS[way]
+    source = (
+        "private fn pick(@Nat -> @Nat) requires(true) "
+        "ensures(@Nat.result == @Nat.0) effects(pure) { @Nat.0 }\n"
+        + _one(claim.format(UNLISTED[form]), ensures="@Bool.result"))
+    assert row in _rows(source)
+    assert pipeline.run(source, "f", []).value == 1
+    listed = _rows(_one(claim.format("65"), ensures="@Bool.result"))
+    assert {status for _, status, _ in listed} == {"verified"}
 
 
 def test_repro_two_calls_that_differ_in_an_argument_are_two_values() -> None:
