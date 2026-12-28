@@ -83,12 +83,13 @@ def _clear_prelude_caches() -> None:
 
 def _declaration_span(text: str, name: str) -> tuple[int, int]:
     """Where the library function *name*'s declaration is in *text*: from
-    its first line to the blank line after it (or the end of the file)."""
+    its first line to the end of its body, its `where` helpers included."""
     found = re.search(
         rf"^private (?:forall<[^>]*> )?fn {name}\(", text, re.MULTILINE)
     assert found, name
-    end = text.find("\n\n", found.start())
-    return found.start(), len(text) if end < 0 else end + 1
+    # The next declaration, or the comment over it, begins in column 0.
+    end = re.compile(r"\n\n(?=\S)").search(text, found.start())
+    return found.start(), end.start() + 1 if end else len(text)
 
 
 def _file_declaring(name: str) -> Path:

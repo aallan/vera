@@ -543,7 +543,10 @@ def test_repro_final_sigma_of_every_letter_that_is_both() -> None:
     assert got == list(map(oracle.string_lower, texts))
     known = [(t, g) for t, g in zip(texts, got, strict=True)
              if all(unicodedata.category(c) != "Cn" for c in t)]
-    assert len(known) > 1000
+    # The floor is the count for the oldest Unicode data a supported Python
+    # has: 14.0 in Python 3.11 assigns 205 of the 330, in four positions.
+    # Python 3.12 has 15.0, which assigns 267.
+    assert len(known) >= 205 * len(_AROUND)
     assert [(t, g) for t, g in known if t.lower() != g] == []
 
 

@@ -23,6 +23,7 @@ from vera.obligations.table import REASON_NESTED_REFINEMENT, Row
 from vera.prelude import library_operations
 from vera.skip import CodegenInvariantError, CodegenSkip
 from vera.slots import bare_call_denotes_user_fn
+from vera.trap_registry import EXIT_SIGNAL, exit_instructions
 from vera.wasm.helpers import (
     WasmSlotEnv,
     bind_slot_value_from_stack,
@@ -57,7 +58,7 @@ class CallsMixin:
     - ``CallsContainersMixin``  (calls_containers.py) — Map/Set
     - ``CallsEncodingMixin``    (calls_encoding.py)   — Base64/URL
     - ``CallsHandlersMixin``    (calls_handlers.py)   — Show/Hash/handle
-    - ``CallsMarkupMixin``      (calls_markup.py)     — HTML/Regex/async
+    - ``CallsMarkupMixin``      (calls_markup.py)     — async/await
     - ``CallsMathMixin``        (calls_math.py)
     - ``CallsParsingMixin``     (calls_parsing.py)
     - ``CallsStringsMixin``     (calls_strings.py)
@@ -366,8 +367,6 @@ class CallsMixin:
             return emit(call, env)
         if binding is Binding.NONE:
             return emit()
-        if binding is Binding.NAMED:
-            return emit(call.name, *call.args, env)
         raise AssertionError(f"{call.name}: no argument convention {binding}")
 
     #: The prefix of the names a domain call's evaluated arguments are bound
@@ -626,6 +625,9 @@ class CallsMixin:
             instructions.append(f"call ${symbol(definition)}")
         elif call.qualifier == "IO":
             self._host_imports_used.add(call.name)
+            if call.name == EXIT_SIGNAL:
+                instructions.extend(exit_instructions())
+                return instructions
             instructions.append(f"call $vera.{call.name}")
             row = host_import(call.name)
             if row is not None and row.byte_result:
@@ -634,9 +636,6 @@ class CallsMixin:
                 instructions.append(f"call ${HOST_BYTE_RESULT}")
         else:
             instructions.append(f"call $vera.{call.name}")
-        # IO.exit never returns — add unreachable to satisfy WASM validation
-        if call.qualifier == "IO" and call.name == "exit":
-            instructions.append("unreachable")
         return instructions
 
     def _resolve_generic_call(self, call: ast.FnCall) -> str | None:

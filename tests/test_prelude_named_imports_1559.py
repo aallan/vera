@@ -38,7 +38,7 @@ import pytest
 from vera import ast
 from vera.checker.core import TypeChecker
 from vera.environment import TypeEnv
-from vera.prelude import inject_prelude, prelude_adt_names
+from vera.prelude import in_library_namespace, inject_prelude, prelude_adt_names
 from vera.types import PRIMITIVES
 from tests import pipeline
 
@@ -61,7 +61,11 @@ _NAMES = _names()
 # The prelude injects these only when the entry program uses them: the names
 # #1559 was about.  A module's declaration of any prelude name is refused at
 # check since #1469 (E158), and the matrix runs its renamed control for these.
-_DEMAND_INJECTED = sorted(prelude_adt_names() - _always_injected())
+# A data type the library declares for its own use is not among them: its
+# name is in the reserved namespace, which E154 refuses for every name.
+_DEMAND_INJECTED = sorted(
+    name for name in prelude_adt_names() - _always_injected()
+    if not in_library_namespace(name))
 
 _HDR = "  requires(true)\n  ensures(true)\n  effects(pure)\n"
 

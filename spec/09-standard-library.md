@@ -58,7 +58,7 @@ Every Vera program implicitly has access to a **standard prelude** that provides
 
 In addition, Option/Result combinators (`option_unwrap_or`, `option_map`, `option_and_then`, `result_unwrap_or`, `result_map`) and array operations (`array_slice`, `array_map`, `array_filter`, `array_fold`) are automatically available.
 
-The prelude's declarations are Vera source shipped with the compiler, one file per group in the package's `library/` directory (`core`, `option`, `result`, `array`, `string`, `unicode`, `io`, `math`, `json`, `html`, `markdown`, `decimal`, `request`, `response`), each in canonical form (Chapter 1, Section 1.8).  The `Json`, `HtmlNode`, `Decimal`, `Request` and `Response` files are part of a program only when it, or a module it imports, names their types, constructors or functions, and the `markdown`, `math` and `unicode` files only when one of them names their functions (`MdBlock` and `MdInline` are built-in types); the rest are part of every program.
+The prelude's declarations are Vera source shipped with the compiler, one file per group in the package's `library/` directory (`core`, `option`, `result`, `array`, `string`, `unicode`, `io`, `math`, `json`, `html`, `markdown`, `decimal`, `regex`, `request`, `response`, `serve`), each in canonical form (Chapter 1, Section 1.8).  The `Json`, `HtmlNode`, `Decimal`, `Request` and `Response` files are part of a program only when it, or a module it imports, names their types, constructors or functions, the `serve` file only when both `Request` and `Response` are, and the `markdown`, `math`, `regex` and `unicode` files only when one of them names their functions (`MdBlock` and `MdInline` are built-in types); the rest are part of every program.
 
 An operation of the `IO` effect may be defined in the library rather than by a host: the function `io_op` in `io.vera` is the definition of the operation `IO.op`.  Its declaration is where the operation's signature is written; a qualified call `IO.op(...)` is a call of it, reached as a call of any library function is; and it is not a built-in a program calls by its own name (a call `io_op(...)` is refused as a call of an unknown function, E200, and a declaration of that name as a redefinition, E151).  `IO.read_file` and `IO.write_file` are defined so (Section 9.5.1).
 
@@ -68,7 +68,7 @@ Each library function is declared `private` in its file: a program calls one fro
 
 A library function may declare `where` helpers (Chapter 5, Sections 5.6.2 and 5.8).  A helper is local to the function that declares it, and it is checked and compiled with that function.  It is verified with the library's bodies, against its own contracts, as the next paragraph says.  A program's module holds a helper exactly when it holds the helper's function.  A helper's name is not reserved: a program may declare a function or a helper of the same name, and a call of it by name from a program is refused as a call of an unknown function (E200).  A check that fails in a helper's body is reported as a check in its function's body is: at the program's call that reached the library, naming the library function.  `json_parse` and `json_stringify` are written so (Section 9.7.1).
 
-A top-level library function whose name begins with `vera_` is in the library's reserved namespace (§8.4.1): it is the library's own, shared by its built-ins where a `where` helper would serve one function only, and it is not a built-in. It is reached, compiled for each generic instance a reached body needs, and verified with the library's bodies against its own contract, as any library function is, and a library body calling one reads it through its signature, so its `requires` is an obligation at each library call. A program can neither declare such a name nor call it (**E154**, whether or not the library declares it); `vera builtins` does not list one. A check that fails in its body is placed as one in any library body is, at the program's call that reached the library. A contract check names the function whose contract failed by its signature and the clause, as every contract check does (Chapter 11, Section 11.8.5). Any other check says `(in the library)` where a check in a built-in's body names the built-in, and names no function: its message is interned once, in the one compiled function every built-in that reaches it shares, so it cannot name the built-in the program called. `vera_json_cell` in `json.vera`, the three-element cell of the work stack `json_parse` and `json_stringify` each keep on the heap, is one.
+A top-level library function whose name begins with `vera_` is in the library's reserved namespace (§8.4.1): it is the library's own, shared by its built-ins where a `where` helper would serve one function only, and it is not a built-in. It is reached, compiled for each generic instance a reached body needs, and verified with the library's bodies against its own contract, as any library function is, and a library body calling one reads it through its signature, so its `requires` is an obligation at each library call. A program can neither declare such a name nor call it (**E154**, whether or not the library declares it); `vera builtins` does not list one. A check that fails in its body is placed as one in any library body is, at the program's call that reached the library. A contract check names the function whose contract failed by its signature and the clause, as every contract check does (Chapter 11, Section 11.8.5). Any other check says `(in the library)` where a check in a built-in's body names the built-in, and names no function: its message is interned once, in the one compiled function every built-in that reaches it shares, so it cannot name the built-in the program called. `vera_json_cell` in `json.vera`, the three-element cell of the work stack `json_parse` and `json_stringify` each keep on the heap, is one.  `vera_request` and `vera_response` in `serve.vera` are two that a host calls and no library function does, so a module holds them for its handler (Section 9.5.6).
 
 The library's bodies are verified once, against their own contracts, as a program of their own; a program's verification covers the program's own declarations and reads a library function only through its signature, whose `requires` is an obligation at each call the program writes (Chapter 6, Section 6.4.2).  A failure inside a library function is never reported at a line of the library's source: it is reported at the program's call that reached the library, naming the check that failed and the library function it failed in, or, in a function in the library's reserved namespace, what the paragraph above says (Section 0.5.1).
 
@@ -695,11 +695,34 @@ a `Request` or `Response` of its own: the prelude's names are reserved
 (§8.4.1), so `vera check` refuses such a declaration (E158) before either
 surface validates the handler, and a `Request` the handler names is the
 prelude's.  This matters because the host marshals raw bytes through those
-layouts (it builds the `Request` in guest memory and decodes the
-returned pointer as a `Response`), and a wrong type there is not a
+layouts (it passes the pointer `vera_request` returns to `handle`, and
+the pointer `handle` returns to `vera_response`), and a wrong type there is not a
 type error but a read at an address that was never a `Response`.
 
-**Execution model.**  `vera serve prog.vera [--port N]` hosts the accept loop: each incoming request is marshalled into a `Request` value, the handler is called on a **fresh module instance** (per-request isolation: `State<T>` mutations cannot leak between requests), and the returned `Response` becomes the HTTP response.  Because the loop lives in the host, handlers are ordinary total functions with no `Diverge`, and every contract on the handler (or its helpers) is an ordinary Tier-1/Tier-3 obligation.  A runtime contract violation (or any trap) inside a handler answers **500** with the trap diagnostic in a JSON body; the connection is always answered.
+**Execution model.**  `vera serve prog.vera [--port N]` hosts the accept loop: each incoming request is made a `Request` value, the handler is called on a **fresh module instance** (per-request isolation: `State<T>` mutations cannot leak between requests), and the returned `Response` becomes the HTTP response.  Because the loop lives in the host, handlers are ordinary total functions with no `Diverge`, and every contract on the handler (or its helpers) is an ordinary Tier-1/Tier-3 obligation.  A runtime contract violation (or any trap) inside a handler answers **500** with the trap diagnostic in a JSON body; the connection is always answered.
+
+**Requests and responses.**  A request reaches the handler as it was sent, or it is refused and the handler is not called; a response is written as the handler returned it, or the answer is a 500.
+
+The rules for what a `Request` holds and for which `Response` can be written are two functions of the library, in `serve.vera`, in its reserved namespace (§9.1.2).  A module whose public `handle` takes a `Request` and returns a `Response` holds both and exports them, and each host makes the same three calls:
+
+1. `vera_request` takes the bytes the host read: the method, the path, the header names and values, and the body.  It returns the `Request`, or the reason for a **400**.  It states what bytes a method, a target, a name and a value can hold, the UTF-8 rule, the lower case of a name and the joining of repeated names.  A host passes the names and values in pairs, which is its `requires`: a name without its value is a trap.
+2. `handle` takes that `Request`.
+3. `vera_response` takes the `Response` and whether the request was a `HEAD`.  It returns the headers to write, or the reason for a **500**.  It states the rules for responses below.
+
+A host states none of these again.  Reading the request off the wire is the host's: its lines, its framing and the limit on its body.  The names and numbers these rules read are ASCII, as HTTP's are, so they use no Unicode table.
+
+- **Text.**  The path, each header value and the body are the bytes sent, read as UTF-8.  Bytes that are not UTF-8 are refused with **400**, since a `String` cannot hold them (§2.2).
+- **Headers.**  A name is a token (RFC 9110 §5.1) and arrives in lower case, and the whitespace round a value is not part of it (RFC 9112 §5.1).  The values of a repeated name are joined in the order received (RFC 9110 §5.2), at the name's first position, by `", "`, or by `"; "` for `Cookie`, as RFC 9113 §8.2.3 joins cookie fields.  `vera serve` answers **400** to a line that is not a name, a colon and a value, which whitespace before the colon also makes it (RFC 9112 §5.1), a line that starts with whitespace, folded values included (RFC 9112 §5.2), a control character other than a tab in a value (RFC 9110 §5.5), a header section that ends before its empty line (RFC 9112 §8), a second `Host`, and an HTTP/1.1 request with none (RFC 9112 §3.2).
+- **Bodies.**  A body has a `Content-Length` or is `chunked`, which `vera serve` decodes, dropping the trailer section (RFC 9112 §7.1).  It answers **413** to a body over 64 MiB (67,108,864 bytes), **501** to another coding under `chunked` (RFC 9112 §6.1), and **400** to a `Content-Length` that is not one decimal number (RFC 9112 §6.3), a `Transfer-Encoding` beside a `Content-Length` or in HTTP/1.0 (RFC 9112 §6.1), and a body that is malformed or ends early.
+- **Responses.**  Header values and the body are written as UTF-8.  A response that cannot be written as returned is a **500**, as a trap is, with `trap_kind` `"bad_response"`:
+  - a status that is not 200 to 599 (RFC 9110 §15), since a 1xx is not a final answer;
+  - a header name that is not a token, a control character other than a tab in a header value, or a `Transfer-Encoding`, since a value built from what a client sent could otherwise end the header and write the rest of the response;
+  - a body with a 204, a 205 or a 304, which have none (RFC 9110 §6.4.1, §15.3.6);
+  - a `Content-Length` of the handler's own that is not the body's length, or any with a 204, or two whose names differ in case (RFC 9110 §8.6).  Any other header whose name is there twice, in two cases, is written twice.
+
+  The answer to a `HEAD` has the headers alone, with the `Content-Length` of the body the handler returned (RFC 9110 §9.3.2).  Where that body is empty, the handler may give a `HEAD` response the `Content-Length` a `GET` would have, and so it may a 304.
+
+Section 13.7 states where a WASI component's host answers otherwise.
 
 ![The vera serve request lifecycle: the host owns the accept loop, marshals each request into a Request value, calls the contract-checked handler on a fresh module instance, and turns the returned Response into the HTTP response; traps answer 500 with the diagnostic.](../assets/diagrams/httpserver-lifecycle.svg)
 
@@ -2017,9 +2040,94 @@ This function is pure. It performs no effects. It pairs with the `Inference.embe
 
 ### 9.6.20 Regular Expressions
 
-Four pure functions for pattern matching on strings using regular expressions. All accept patterns in standard regex syntax and return `Result` types to safely handle invalid patterns. A pattern or a replacement the runtime's engine will not take is an `Err` too, never a trap: a malformed one, and on the Python runtime a repetition count past its engine's bound (`a{4294967296}`), a pattern nested past its parser's depth, and a replacement naming a group the pattern does not define (`\g<foo>`, whether or not the pattern matches). Any other failure of the host on its input is an `Err` naming the function (Chapter 12, Section 12.7.4).
+Four pure functions match a pattern against a string. The pattern language is the one this section states: it is regular, it is read over code points, a match costs time linear in the input for a fixed pattern, and a pattern outside it is refused with an `Err` this section states.
 
-#### regex\_match
+#### Characters and positions
+
+The input, the pattern and the replacement are each a sequence of Unicode scalar values (*code points*), as every `String` is (Chapter 2, Section 2.2). A *position* is a boundary between two code points, or the start or the end of the string; positions are reported as byte offsets, as `string_index_of` reports them (Section 9.6.13).
+
+#### The pattern language
+
+```ebnf
+pattern     = branch ("|" branch)*
+branch      = piece+
+piece       = atom quantifier?
+atom        = LITERAL | "\" META | "." | class | shorthand
+            | "^" | "$" | "\b" | "\B" | "(" pattern ")"
+quantifier  = "*" | "+" | "?"
+            | "{" COUNT "}" | "{" COUNT ",}" | "{" COUNT "," COUNT "}"
+shorthand   = "\d" | "\D" | "\w" | "\W" | "\s" | "\S"
+class       = "[" "^"? class_item+ "]"
+class_item  = class_char ("-" class_char)? | shorthand
+class_char  = CLASS_LITERAL | "\" CLASS_META
+```
+
+- `META` is one of the fourteen characters `\` `.` `^` `$` `|` `?` `*` `+` `(` `)` `[` `]` `{` `}`; `LITERAL` is any code point that is not one of them.
+- `CLASS_META` is one of the five characters `\` `]` `[` `^` `-`; `CLASS_LITERAL` is any code point that is not one of them.
+- `COUNT` is a decimal numeral of the digits `0`–`9` with no leading zero (`0` itself is written `0`).
+
+Each construct has one spelling, so the grammar also refuses the spellings it does not list:
+
+- A metacharacter that stands for itself is escaped, and only a metacharacter is escaped: outside a class the fourteen `META` characters, inside a class the five `CLASS_META` characters. Outside a class that includes a `]`, `{` or `}` that could only stand for itself. Inside a class it includes a `-`, `^` or `[` wherever it stands, the first and the last place included: `[\w.\-]` and not `[\w.-]`. `.`, `*`, `$`, `{` or `}` inside a class needs no escape and takes none.
+- A character a Vera string can hold is written as itself. A line feed in a pattern is the line feed the string literal `"\n"` puts there; the pattern language has no `\n`, `\t`, `\x`, `\u` or `\N` escapes of its own.
+- A repetition with a short form is written in it: `?` and not `{0,1}`, `*` and not `{0,}`, `+` and not `{1,}`, and `x` and not `x{1}`. `{n,n}` is written `{n}`. `{0}` and `{0,0}`, which match nothing, are refused.
+- A pattern and each side of `|` hold at least one piece, and a group holds a pattern: the empty pattern, `a|`, `|a` and `()` are refused.
+- A quantifier follows an atom that is not an assertion: `^*`, `\b+` and `a**` are refused.
+
+The only group is the capturing group `( )`. There are no non-capturing, named or atomic groups, no lookahead or lookbehind, no backreferences, no lazy or possessive quantifiers, no flags and no Unicode property classes; each is refused with the sentence in the table of refusals below.
+
+#### What each construct matches
+
+A pattern *matches a span* of the input: a pair of positions, from one to another at or after it.
+
+- A `LITERAL`, or `\` and a `META` character, matches one code point equal to that character. Matching is exact: there is no case folding, and `a` matches only U+0061.
+- `.` matches one code point other than U+000A LINE FEED.
+- A class matches one code point that is in the union of its items, or, after `^`, one code point that is not. A `class_char` is one code point; `x-y` is every code point whose scalar value lies between those of `x` and `y`, both included.
+- The shorthands name their own sets, which are these and no others:
+  - `\d` is the ten code points U+0030 to U+0039 (`0`–`9`).
+  - `\w` is the sixty-three *word* code points: U+0030 to U+0039, U+0041 to U+005A (`A`–`Z`), U+0061 to U+007A (`a`–`z`) and U+005F (`_`).
+  - `\s` is the six code points U+0009 (tab), U+000A (line feed), U+000B (line tabulation), U+000C (form feed), U+000D (carriage return) and U+0020 (space).
+  - `\D`, `\W` and `\S` are every code point outside the set of their lower-case letter. Inside a class a shorthand contributes its set.
+- `^` matches the empty span at the start of the input and nowhere else. `$` matches the empty span at the end of the input and nowhere else, so `a$` does not match `"a\n"`.
+- `\b` matches the empty span at a position where exactly one of the code point before it and the code point after it is a word code point; the start and the end of the input count as having a non-word code point beyond them. `\B` matches the empty span at every other position.
+- `xy` matches a span when `x` matches a first part of it and `y` the rest. `x|y` matches a span when `x` or `y` does.
+- `x*` matches zero or more copies of `x` in sequence, `x+` one or more, `x?` zero or one, `x{n}` exactly `n`, `x{n,}` `n` or more, and `x{n,m}` from `n` to `m`.
+- `(x)` matches what `x` matches, and *captures*: groups are numbered from 1 in the order their `(` appears in the pattern.
+
+Every assertion reads the input around its position, whatever position a search starts from: `^` matches only at position 0, and `\b` reads the code point before the position.
+
+#### Which match is chosen
+
+Matching is **leftmost-first**. Of all the spans the pattern matches, the one chosen starts at the smallest position; of the ways the pattern matches a span starting there, the one chosen is the first in the pattern's *preference order*:
+
+- In `x|y`, every way `x` matches comes before every way `y` matches.
+- In `xy`, ways are ordered by `x`'s way first and, for the same way of `x`, by `y`'s.
+- Repetition is greedy: more copies come before fewer. `x*` is ordered as `(x x*)|` with nothing after the bar, `x+` as `x x*`, `x?` as `x|` with nothing after the bar, `x{n}` as `n` copies of `x`, `x{n,}` as `n` copies followed by `x*`, and `x{n,m}` as `n` copies followed by `m − n` nested optional copies, `(x(x(...)?)?)?`.
+- A copy of `x` beyond the ones a repetition requires that matches the empty span is not a way of matching. So `(a*)*` against `"b"` matches the empty span at position 0 with group 1 unset; `(a?|b)+` against `"b"` matches `"b"`, its first copy matching the empty span by `a?` and its second matching `b`; and `(a|b?){1,2}` against `"a"` matches `"a"` with group 1 `"a"`, since a second copy matching the empty span by `b?` is not a way. No pattern has infinitely many ways to match a span.
+
+The chosen way gives each group its *value*: the span its last copy matched, or no value when the chosen way passes through the group no times. Group 0 is the whole span.
+
+The definition states the result and does not prescribe a search. For an input of `n` bytes and a pattern whose counted repetitions, written out, have size `s`, matching takes time at most proportional to `(n + 1) × s × (d + 1)`, times the logarithm of `s × (d + 1)`, where `d` is the depth to which repetitions whose `x` can match the empty span are nested in the pattern (0 when there are none). Its working memory is proportional to `s × (d + 1)`.
+
+Two functions need more than that:
+
+- `regex_find_all` also holds the spans it has found so far, which are never more than `n + 1`. They can be more than it reports: over a run of `a` with a `b` after it, `a*b|a` finds each `a` alone until the `b` makes the whole input one span.
+- `regex_replace` also reads its replacement once, whether or not the pattern matches, and builds its result. For a replacement of `r` bytes and a result of `t` bytes, this adds time and memory proportional to `n + r + t`. When the pattern matches, `t` is the length of the input outside the chosen span plus the length of the expanded replacement, in which each `\` and digit counts the whole of its group's value. So `t` can grow as the product of `n` and `r`.
+
+The text that `regex_find` and `regex_find_all` return is at most `n` bytes.
+
+For a fixed pattern the time matching takes is linear in the input. The bound is a product: a match can begin at every position, so a character of the input costs what the ways open at it cost. Over a run of letters `[a-z]+@` has two ways open at each, and `[a-z]{1,64}@` has 65. A pattern of `k` letters `a` has up to `k` open over a run of `a`, so a pattern as long as its input can take time proportional to the square of its length. Over a million letters `a`, on an Apple M4 Pro, the reference implementation's native target takes 0.6 s of processor time for `^(a+)+$` with a `b` after them, and 11 s for `[a-z]{1,64}@`.
+
+#### Limits
+
+Two limits bound how far a counted repetition writes its pattern out; a pattern that breaks one is refused before any input is read:
+
+- A `COUNT` is at most 1000.
+- A counted repetition's *weight* is its larger count, or its only count for `{n}` and `{n,}`; `*`, `+` and `?` weigh 1. The product of the weights of the repetitions around any atom, its own included, is at most 1000, so `(a{100}){10}` is accepted and `(a{100}){11}` is refused.
+
+These bound `s` above by 1000 times the pattern's length. Nothing else in a pattern or an input is limited: groups nest to any depth, and an input of any length is read, while the module has memory for them.
+
+#### The functions
 
 <!-- vera:skip-parse category="FRAGMENT" reason="regex_match signature (no body)" -->
 ```
@@ -2029,15 +2137,7 @@ public fn regex_match(@String, @String -> @Result<Bool, String>)
   effects(pure)
 ```
 
-Tests whether the input string (first argument) contains a substring matching the regex pattern (second argument). Returns `Ok(true)` if a match is found, `Ok(false)` otherwise, or `Err(msg)` if the pattern is invalid.
-
-<!-- vera:skip-parse category="FRAGMENT" reason="let statements outside a function body, with their results in comments" -->
-```vera
-let @Result<Bool, String> = regex_match("hello123", "\\d+");
--- Ok(true) — digits found
-```
-
-#### regex\_find
+`Ok(true)` when the pattern (second argument) matches a span of the input (first argument), anywhere in it, and `Ok(false)` otherwise.
 
 <!-- vera:skip-parse category="FRAGMENT" reason="regex_find signature (no body)" -->
 ```
@@ -2047,15 +2147,7 @@ public fn regex_find(@String, @String -> @Result<Option<String>, String>)
   effects(pure)
 ```
 
-Returns the first substring of the input that matches the pattern. Returns `Ok(Some(match))` if found, `Ok(None)` if not found, or `Err(msg)` for invalid patterns.
-
-<!-- vera:skip-parse category="FRAGMENT" reason="let statements outside a function body, with their results in comments" -->
-```vera
-let @Result<Option<String>, String> = regex_find("abc123def", "\\d+");
--- Ok(Some("123"))
-```
-
-#### regex\_find\_all
+`Ok(Some(s))`, `s` being the text of the chosen span, or `Ok(None)` when the pattern matches nowhere.
 
 <!-- vera:skip-parse category="FRAGMENT" reason="regex_find_all signature (no body)" -->
 ```
@@ -2065,15 +2157,7 @@ public fn regex_find_all(@String, @String -> @Result<Array<String>, String>)
   effects(pure)
 ```
 
-Returns all non-overlapping substrings of the input that match the pattern. Always returns full match strings (group 0), even when the pattern contains capture groups. Returns `Ok([])` (empty array) if no matches are found, or `Err(msg)` for invalid patterns.
-
-<!-- vera:skip-parse category="FRAGMENT" reason="let statements outside a function body, with their results in comments" -->
-```vera
-let @Result<Array<String>, String> = regex_find_all("a1b2c3", "\\d");
--- Ok(["1", "2", "3"])
-```
-
-#### regex\_replace
+The text of each successive match, group 0, in order. A *search from* position `p` finds the chosen span among the spans that start at `p` or after it. The first search is from position 0. After a search finds the span from `s` to `e`, the next search is from `e` when the span is not empty, and from the position one code point after `e` when it is empty (the searching ends when `e` is the end of the input). A span is reported unless it is empty and starts where the span the previous search found ends. The searching also ends when a search finds no span. So `regex_find_all("aaa", "a*")` is `Ok(["aaa"])`, `regex_find_all("abc", "x*")` is four empty strings, `regex_find_all("baaa", "a*")` is `Ok(["", "aaa"])`, and an empty match advances by one code point, never by part of one.
 
 <!-- vera:skip-parse category="FRAGMENT" reason="regex_replace signature (no body)" -->
 ```
@@ -2083,15 +2167,64 @@ public fn regex_replace(@String, @String, @String -> @Result<String, String>)
   effects(pure)
 ```
 
-Replaces the **first** occurrence of the pattern in the input string with the replacement string (third argument). Returns the modified string, or the original string unchanged if no match is found. Returns `Err(msg)` for invalid patterns.
+The input with its chosen span (the first match only) replaced by the replacement (third argument) expanded for that match, or the input unchanged when the pattern matches nowhere. The replacement's language is:
+
+```ebnf
+replacement = (R_LITERAL | "\\" | "\" DIGIT)*
+```
+
+`R_LITERAL` is any code point but `\`, and stands for itself; `\\` stands for one backslash; `\` and a digit `d` stands for group `d`'s value, `\0` for the whole span. A group with no value stands for the empty string. One digit is read, so `\10` is group 1 followed by `0`. A `$` is an ordinary character. The replacement is checked against the pattern whether or not the pattern matches the input.
+
+#### Refusals
+
+A call is checked in this order: the pattern, then the replacement. Each is read from left to right, and the refusal reported is the first the reading meets; a construct that is not closed is met where the reading reaches the end. Where one place in the reading meets two rows of the table, the higher row is reported, and where it meets one row at two bytes, the later byte is: of two groups that are not closed, the one opened last. `<n>` is the byte offset of the construct's first character, or, for an empty alternative, the offset at which its first piece would stand (1 in `()`, 2 in `a|`). `<c>` is the character, and `<q>` the quantifier or the counted form as written, whatever its digits; each is written into the sentence as it appears in the pattern.
+
+| Pattern or replacement | `Err` |
+|---|---|
+| `(?`, whatever follows it, or nothing | `invalid regex: "(?" at byte <n> begins a group extension; the only group is "( )"` |
+| `\` at the end of the pattern | `invalid regex: "\" at byte <n> ends the pattern` |
+| `[` with no `]` | `invalid regex: "[" at byte <n> is not closed` |
+| `(` with no `)` | `invalid regex: "(" at byte <n> is not closed` |
+| `)` with no `(` | `invalid regex: ")" at byte <n> closes no group` |
+| `[]` or `[^]` | `invalid regex: empty class at byte <n>` |
+| an empty pattern, an empty side of `\|`, or `()` | `invalid regex: empty alternative at byte <n>` |
+| a quantifier with nothing before it | `invalid regex: "<q>" at byte <n> has nothing to repeat` |
+| a quantifier after a quantifier | `invalid regex: "<q>" at byte <n> repeats a repetition; there are no lazy or possessive quantifiers` |
+| a quantifier after `^`, `$`, `\b` or `\B` | `invalid regex: "<q>" at byte <n> repeats an assertion` |
+| `{` not followed by one of the three counted forms | `invalid regex: "{" at byte <n> begins no repetition; write "\{" for the character` |
+| a `COUNT` with a leading zero | `invalid regex: count "<q>" at byte <n> has a leading zero` |
+| a `COUNT` above 1000 | `invalid regex: count "<q>" at byte <n> is larger than 1000` |
+| `{n,m}` with `m` less than `n` | `invalid regex: "<q>" at byte <n> has its larger count first` |
+| `{0}` or `{0,0}` | `invalid regex: "<q>" at byte <n> matches nothing` |
+| `{1}` or `{1,1}` | `invalid regex: "<q>" at byte <n> repeats once: write the atom alone` |
+| `{0,1}`, `{0,}`, `{1,}` or `{n,n}` | `invalid regex: "<q>" at byte <n> is written "<short form>"`, the short form being `?`, `*`, `+` or `{n}` |
+| nested repetitions weighing more than 1000, met at the quantifier that passes the limit; `<n>` is the first byte of the atom repeated most, the leftmost of equals (1 in `(a{100}){11}`) | `invalid regex: the repetitions around byte <n> repeat more than 1000 times together` |
+| `\` and a digit `1`–`9` | `invalid regex: "\<c>" at byte <n> is a backreference, which a regular pattern cannot have` |
+| `\` and an ASCII letter or `0` that is no escape where it stands (`\n`, `\p`, `\A`, `\x`, `[\b]`) | `invalid regex: "\<c>" at byte <n> is not an escape this pattern language has` |
+| `\` and any other character that needs no escape where it stands (`\-`, `[\.]`, `\é`) | `invalid regex: "\<c>" at byte <n> escapes a character that needs no escape here: write "<c>"` |
+| a shorthand as either end of a range, `[\d-z]` or `[a-\d]` | `invalid regex: "<c>" at byte <n> is a set and cannot end a range`, `<c>` being the shorthand |
+| `x-y` with `y` before `x` | `invalid regex: range "<x>-<y>" at byte <n> runs backwards` |
+| `[`, `^` (not first) or `-` (not between two `class_char`) unescaped inside a class | `invalid regex: "<c>" at byte <n> inside a class stands for itself only when escaped: write "\<c>"` |
+| `]` or `}` unescaped outside a class | `invalid regex: "<c>" at byte <n> stands for itself only when escaped: write "\<c>"` |
+| `\` at the end of a replacement | `invalid replacement: "\" at byte <n> ends the replacement` |
+| `\` in a replacement followed by neither `\` nor a digit | `invalid replacement: "\<c>" at byte <n> is not "\\" or a group number` |
+| `\` and a digit in a replacement naming a group the pattern lacks | `invalid replacement: "\<c>" at byte <n> names group <c>, which the pattern does not have` |
+
+Each sentence is the whole `Err` string, and the four functions return no other `Err`. A call that needs more memory than the module can allocate stops the program as `heap_exhausted` (Chapter 12, Section 12.5.2), as any allocation does.
 
 <!-- vera:skip-parse category="FRAGMENT" reason="let statements outside a function body, with their results in comments" -->
 ```vera
-let @Result<String, String> = regex_replace("hello world", "world", "vera");
--- Ok("hello vera")
+let @Result<Bool, String> = regex_match("hello123", "\\d+");
+-- Ok(true)
+let @Result<Option<String>, String> = regex_find("abc123def", "\\d+");
+-- Ok(Some("123"))
+let @Result<Array<String>, String> = regex_find_all("a1b2c3", "\\d");
+-- Ok(["1", "2", "3"])
+let @Result<String, String> = regex_replace("2024-01-15", "(\\d+)-(\\d+)-(\\d+)", "\\3/\\2/\\1");
+-- Ok("15/01/2024")
+let @Result<Bool, String> = regex_match("a", "(?i)a");
+-- Err("invalid regex: \"(?\" at byte 0 begins a group extension; the only group is \"( )\"")
 ```
-
-**Implementation note:** These functions are implemented as host imports. They delegate to the runtime's native regex engine (Python's `re` module for wasmtime, JavaScript's `RegExp` for the browser runtime). This avoids embedding a regex engine in WASM while providing access to mature, well-tested implementations.
 
 ### 9.6.21 Array Utilities
 
@@ -2795,13 +2928,13 @@ public data MdBlock {
 
 <!-- vera:skip-parse category="FRAGMENT" reason="md_parse signature (no body)" -->
 ```
-public fn md_parse(@String -> @Result<MdBlock, String>)
+public fn md_parse(@String -> @MdBlock)
   requires(true)
   ensures(true)
   effects(pure)
 ```
 
-Parses a Markdown string into an `MdDocument`. Returns `Err` if parsing fails. This is pure. It transforms one value to another with no side effects.
+Parses a Markdown string into an `MdDocument`. Every string is a document: a line no other construct claims is a paragraph's, so no input is refused and the result is the block itself, not a `Result`. This is pure. It transforms one value to another with no side effects.
 
 **Nesting** is bounded only by the heap, in `md_parse`, `md_render` and the three accessors below alike. A document of any depth that fits in memory parses, renders and answers each accessor, and one that does not stops the program with `heap_exhausted` (Chapter 12, Section 12.5.2); each function keeps the containers and spans still open in a list on the heap, so depth costs no call stack.
 
@@ -2821,17 +2954,19 @@ Trimming, wherever these rules call for it, removes *whitespace* from both ends,
 |---|---|---|
 | 1 | blank line, skipped | the whole line is *whitespace* |
 | 2 | `MdHeading` | `^(#{1,6})ws+(any*?)(?:ws+#+ws*)?$` ; level is the run of `#`, content is group 2 trimmed |
-| 3 | `MdCodeBlock` | ``^(`{3,}\|~{3,})ws*(any*?)$`` ; it closes on `^<same char>{n,}ws*$` for the opener's length `n`, or at the end of input |
+| 3 | `MdCodeBlock` | ``^(`{3,}\|~{3,})ws*(any*?)$`` ; it closes on `^<same char>{n,}ws*$` for the opener's length `n`, or at the end of input. An opener of backticks holds no other backtick: ```` ```a``b``` ```` is a paragraph holding a code span |
 | 4 | `MdThematicBreak` | `^(?:---+\|\*\*\*+\|___+)ws*$` ; three or more of one character, with no interior *whitespace*, so `* * *` is a list, not a break |
 | 5 | `MdBlockQuote` | `^>ws?(any*)` ; a following line with no marker continues the quote unless it opens a block (2, 3, 4, 5, 7 or 8) |
-| 6 | `MdTable` | `^\|(any+)\|?ws*$` on the line AND `^\|[ws:]*-[-ws:\|]*\|?ws*$` on the next; body rows continue while the row pattern matches. A row without that separator line beneath it is not a table |
+| 6 | `MdTable` | `^\|(any+)\|?ws*$` on the line AND `^\|[ws:]*-[-ws:\|]*\|?ws*$` on the next; body rows continue while the row pattern matches. A row without that separator line beneath it is not a table. A row is cut into cells at every `\|` with no `\` before it, and `\` before a `\|` writes the `\|` in the cell |
 | 7 | `MdList` (unordered) | `^[-*+]ws+(any*)` ; `-`, `*` and `+` are the same marker |
 | 8 | `MdList` (ordered) | `^(digit+)[.)]ws+(any*)` ; `.` and `)` are the same marker |
 | 9 | `MdParagraph` | anything else, taking lines until a blank one or one matching 2, 3, 4, 5, 7 or 8 |
 
 Rule 9's stopping set is exactly the patterns of the constructs that claim a line, which is what makes the walk terminate: a line no construct claims is a line the paragraph takes. (Rule 6 is absent from it because a table needs its second line, so its first line alone belongs to the paragraph.)
 
-**A list item's continuation loses a fixed width.** A line under an item, indented by at least the marker's width (two spaces unordered, three ordered), belongs to that item with exactly that many characters removed, not with all its leading whitespace removed. The excess is what distinguishes a third nesting level from a second: under `- a`, the line `  - b` is an item of a nested list and `    - c` is an item nested inside *that*.
+**A list item's continuation loses its marker's width.** A line under an item, indented by at least the width of the item's own marker and one space (two unordered, three for `1.`, four for `10.`), belongs to that item with exactly that many characters removed, not with all its leading whitespace removed. The excess is what distinguishes a third nesting level from a second: under `- a`, the line `  - b` is an item of a nested list and `    - c` is an item nested inside *that*.
+
+**A blank line does not close an item** while the next non-blank line is indented by at least that width. `- a`, blank, `  b` is one item holding two paragraphs. A blank line inside an item loses the same number of leading spaces, or as many as it has. An item whose first line has no text after its marker ends at a blank line straight after it.
 
 **A blank line does not close a list** while the next non-blank line is another item of the same kind. `- a`, blank, `- b` is one list of two items.
 
@@ -2851,24 +2986,18 @@ public fn md_render(@MdBlock -> @String)
   effects(pure)
 ```
 
-Renders an `MdBlock` to a canonical Markdown string. Always succeeds. For every block the subset can write back, the round-trip property `md_parse(md_render(b)) == Ok(b)` MUST hold: rendering then re-parsing preserves structure. Two families are outside it, both because the subset has no text for them: the two code-span shapes named below, and a container with nothing in it to write (an `MdList` with no items or an `MdTable` with no rows renders to no lines, so it re-parses to no block). (An empty `MdBlockQuote` and an empty list *item* are inside the property: each has a form, given below.) Every runtime produces the same string (§12.9.3).
+Renders an `MdBlock` to a canonical Markdown string. Always succeeds. For every block the subset can write back, the round-trip property `md_parse(md_render(b)) == b` MUST hold: rendering then re-parsing preserves structure. Four shapes are outside it, each because the subset has no text for it: text that is itself markup, such as `MdText("# a")` or a text holding a line feed, which reads back as that markup because the subset has no escape for it outside a table cell; an empty code span, whose rendering reads back as literal text; a container with nothing in it to write (an `MdList` with no items or an `MdTable` with no rows renders to no lines, so it re-parses to no block); and two lists of one kind side by side, which read back as one list because a blank line does not close a list and the markers of a kind are one marker. (An empty `MdBlockQuote` and an empty list *item* are inside the property: each has a form, given below.) Every runtime produces the same string (§12.9.3).
 
-Four rules carry that property. The first two follow from the ADT having no line-break node (see the design note above); the last two from a container needing to be readable back as one block:
+Six rules carry that property. The first two follow from the ADT having no line-break node (see the design note above); the rest from each block and cell needing to be readable back as itself:
 
 - **A paragraph is one line.** Its inline content is rendered without internal newlines. A parser collapses a paragraph's soft line breaks to spaces on the way in, so nothing survives to be re-emitted.
-- **A container prefixes every line of every child.** A block quote writes `>` and a space before each rendered line, and a bare `>` for a blank one; a list item writes its marker before the first line and an equal-width indent before the rest. Prefixing only a child's first line would leave a fenced block's body, or a nested block's continuation, outside its container, and the next `md_parse` would read it as a sibling.
-- **A container separates its children.** A block quote writes a bare `>` between adjacent children, as a document writes a blank line between its own. Without it two quoted paragraphs render as two adjacent quoted lines, which re-parse as one paragraph. An empty child still occupies its line: a `MdBlockQuote` with no children renders `>`, and a list item with no blocks renders its marker followed by a space, which is what the item patterns read back; a bare `-` is a paragraph. Rendering either as nothing deletes it, and in an ordered list renumbers every item after it. A container with nothing to render at all (a list with no items, a table with no rows) contributes no lines **and** no separator, because a separator standing for an absent block is a blank line the next parse cannot attribute to anything.
+- **A container prefixes every line of every child.** A block quote writes `>` and a space before each rendered line, and a bare `>` for a blank one; a list item writes its marker before the first line and an equal-width indent before the rest, and nothing before a blank one. Prefixing only a child's first line would leave a fenced block's body, or a nested block's continuation, outside its container, and the next `md_parse` would read it as a sibling.
+- **A container separates its children.** A block quote writes a bare `>` between adjacent children, as a document and a list item write a blank line between theirs. Without it two quoted paragraphs render as two adjacent quoted lines, which re-parse as one paragraph. An empty child still occupies its line: a `MdBlockQuote` with no children renders `>`, and a list item with no blocks renders its marker followed by a space, which is what the item patterns read back; a bare `-` is a paragraph. Rendering either as nothing deletes it, and in an ordered list renumbers every item after it. A container with nothing to render at all (a list with no items, a table with no rows) contributes no lines **and** no separator, because a separator standing for an absent block is a blank line the next parse cannot attribute to anything.
 - **A code span is fenced longer than its content.** The fence is one backtick more than the longest backtick run inside the span, with a single padding space on each side when the content itself starts or ends with a backtick, or when it both starts and ends with a space; a parser strips one such pair, so the pad is what it removes instead of the content's own spaces. A fixed-width fence terminates on a run inside the content.
+- **A code block is fenced longer than its content.** The fence is three backticks, or one more than the longest backtick run inside the code when that is more. When the language tag holds a backtick, which an opener of backticks cannot, the fence is of `~` by the same rule, with a space before the tag.
+- **A cell's `|` is escaped.** Each `|` in a cell's text is written `\|`.
 
-Together these MUST make `md_render` a fixed point: re-parsing and re-rendering its output returns the same bytes. A block with no text renders to no lines, which re-renders to no lines. Five shapes of a block a program builds are outside the fixed point, because these rules give each a rendering that reads back as another block, which renders to other bytes; every runtime renders each the same way:
-
-- a paragraph that opens with a code span needing three or more backticks, whose line is a fenced-code-block opener: `MdParagraph([MdCode("a``b")])` renders ```` ```a``b``` ````, which reads back as a code block with that line's rest as its language and renders again with a blank body line and a closing fence;
-- a code block whose code holds a line of three or more backticks, which closes the three-backtick fence written around it;
-- a list item holding two paragraphs: the second is written under the first with no separator, and reads back as the first's continuation;
-- an item of an ordered list from the tenth on whose block runs over two lines: its marker and space are four characters wide, and the continuation loses three;
-- a table cell holding `|`, which is written as it is and splits the cell.
-
-Two code-span shapes are outside the **round-trip** property. They are the two that property defers to above, and they are lost identically on every runtime rather than differently, because the subset has no escape syntax to write them another way: a span needing three or more backticks, at the start of a line, where that run is a fenced-code-block opener (the first of the five shapes outside the fixed point, above); and an empty span, whose rendering reads back as literal text and renders again to the same bytes.
+Together these MUST make `md_render` a fixed point: re-parsing and re-rendering its output returns the same bytes. A block with no text renders to no lines, which re-renders to no lines, and an empty code span renders to the same bytes again. Two of the four shapes above are outside it too: two lists of one kind side by side, which read back as one list and render with no blank line between the items the two met at; and text that is itself markup, where the block it reads back as has another canonical form, as `MdText("+ a")` reads back as a list and renders as `- a`.
 
 The rules are visible from a value a program builds, which is where they
 bite: a parser cannot produce an empty list item or a space-bounded code
