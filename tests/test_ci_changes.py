@@ -20,6 +20,7 @@ code, over the tracked tree and a scratch repository.
 from __future__ import annotations
 
 import importlib.util
+import itertools
 import os
 import re
 import shlex
@@ -500,10 +501,10 @@ class TestTheWorkflow:
         default that runs a changed matrix whole from VERA_MATRIX_CHANGED;
         an explicit `--matrix=sample` would sample it.  Elsewhere it takes
         `--matrix=full`."""
-        (step,) = [s for s in _workflow()["jobs"]["test"]["steps"]
-                   if str(s.get("run", "")).startswith("pytest")]
         cell = {"matrix.shard": 2, "matrix.shards": 4}
-        for event, context in EVENTS.items():
+        for job_id, (event, context) in itertools.product(("test", "test-macos"), EVENTS.items()):
+            (step,) = [s for s in _workflow()["jobs"][job_id]["steps"]
+                       if str(s.get("run", "")).startswith("pytest")]
             command = render(str(step["run"]), {**context, **cell}, step.get("env"))
             pull_request = context["github.event_name"] == "pull_request"
             want = ["pytest", "-v", "-n", "auto", "--shard=2/4"] + ([] if pull_request else ["--matrix=full"])

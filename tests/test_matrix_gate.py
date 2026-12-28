@@ -150,7 +150,7 @@ RERUN = "gh run view 33709478610 --attempt 2 --json jobs"
 PULL_REQUEST = "gh run view 38236511836 --json jobs"
 
 #: The recorded runs ran each image and Python version in one job, whose name
-#: carried no part; ci.yml names such a job `part 1/1` now.  Until #1656 the
+#: carried no part; under ci.yml's names such a job is `part 1/1`.  Until #1656 the
 #: Linux 3.12 cell's name also carried ` + coverage`.  This is the one edit
 #: made to a recording before a script reads it.
 _AS_RECORDED = re.compile(r"((?:CI / )?(?:test|watch) \([a-z][^,()]*, [^,()]+)\)(?: \+ coverage)?")
@@ -203,8 +203,7 @@ def _called(listing: dict[str, Any], caller: str = "CI") -> dict[str, Any]:
 #: The watched images' cells as a nightly run lists them, each green.
 WATCHED_CELLS = (
     *(f"watch ({image}, 3.12, part {part}/4)"
-      for image in ("ubuntu-latest", "windows-latest", "ubuntu-26.04") for part in (1, 2, 3, 4)),
-    "watch (macos-latest, 3.12, part 1/1)",
+      for image in ("ubuntu-latest", "windows-latest", "macos-latest", "ubuntu-26.04") for part in (1, 2, 3, 4)),
 )
 
 
@@ -336,7 +335,8 @@ class TestTheListing:
         which is no cell's; read where the matrix ran, it fails."""
         jobs = _jobs(_recorded(PULL_REQUEST))
         assert "test (${{ matrix.os }}, ${{ matrix.python-version }})" in [job.name for job in jobs]
-        assert not mg.CELL.fullmatch(str(_ci_jobs()["test"]["name"]))
+        for job_id in FULL_MATRIX:
+            assert not mg.CELL.fullmatch(str(_ci_jobs()[job_id]["name"]))
         assert mg.blocking_cells(jobs) == []
         assert not mg.judge(jobs, int(CELLS)).passed
         assert not mg.judge(jobs, 1).passed
@@ -445,7 +445,7 @@ class TestTheWatchedCells:
         """`failure` is what a run that ran its tests and found one red
         concludes; any other conclusion is the run's page to show."""
         listing = _watching(_recorded(NIGHTLY))
-        listing = _with(listing, {"CI / watch (macos-latest, 3.12, part 1/1)": conclusion})
+        listing = _with(listing, {"CI / watch (macos-latest, 3.12, part 1/4)": conclusion})
         assert mg.failed_watched(_jobs(listing)) == ()
 
     def test_an_unreadable_listing_names_no_watched_cell(self) -> None:
@@ -458,10 +458,10 @@ class TestTheWatchedCells:
 
 
 def _night(**changes: str) -> dict[str, Any]:
-    """A listing of the cells ci.yml's `test` matrix runs, each green but the
+    """A listing of the cells ci.yml's full matrix runs, each green but the
     ones `changes` gives a conclusion, `gone` for a cell the listing lacks."""
     jobs = []
-    names = list(_cell_names("test"))
+    names = list(_full_names())
     assert set(changes) <= set(names), sorted(set(changes) - set(names))
     for name in names:
         conclusion = changes.get(name, "success")
@@ -477,7 +477,7 @@ class TestTheParts:
     every part of every one: one part missing, cancelled or failed is a part
     of the suite that did not pass there."""
 
-    SIZE = 34
+    SIZE = 52
     PART = "test (windows-2025-vs2026, 3.11, part 3/4)"
 
     def test_every_part_green_passes(self) -> None:
@@ -488,7 +488,7 @@ class TestTheParts:
     def test_a_missing_part_fails_and_is_named(self) -> None:
         verdict = _judge(_night(**{self.PART: "gone"}), self.SIZE)
         assert not verdict.passed
-        assert "33 cells" in verdict.why and "runs 34" in verdict.why, verdict.why
+        assert "51 cells" in verdict.why and "runs 52" in verdict.why, verdict.why
         assert "test (windows-2025-vs2026, 3.11) has parts 1/4, 2/4, 4/4" in verdict.why, verdict.why
 
     @pytest.mark.parametrize("conclusion", ["cancelled", "failure", "skipped", "timed_out", ""])
@@ -515,6 +515,15 @@ class TestTheParts:
         assert not verdict.passed
         assert "test (windows-2025-vs2026, 3.11) has parts " in verdict.why, verdict.why
 
+    @pytest.mark.parametrize("conclusion", ["gone", "cancelled", "failure"])
+    def test_a_macos_part_is_a_part(self, conclusion: str) -> None:
+        """The macOS cells are another job's, under the same names, and the
+        gate reads them as it reads any."""
+        name = "test (macos-26, 3.11, part 2/4)"
+        verdict = _judge(_night(**{name: conclusion}), self.SIZE)
+        assert not verdict.passed
+        assert ("test (macos-26, 3.11) has parts 1/4, 3/4, 4/4" if conclusion == "gone" else name) in verdict.why
+
     @pytest.mark.parametrize("part", [1, 2, 3, 4])
     def test_every_part_of_the_advisory_cell_is_advisory(self, part: int) -> None:
         name = f"test (ubuntu-24.04-arm, 3.12, part {part}/4)"
@@ -527,7 +536,7 @@ class TestTheParts:
         matrix, in one listing: no shard is read as a part, and no name is
         both, since the shards' names are required checks."""
         shards = list(_cell_names("shard"))
-        assert not set(shards) & set(_cell_names("test"))
+        assert not set(shards) & set(_full_names())
         red = [{"name": name, "status": "completed", "conclusion": "failure"} for name in shards]
         verdict = _judge({"jobs": _night()["jobs"] + red}, self.SIZE)
         assert verdict.passed, verdict.why
@@ -675,6 +684,33 @@ class TestADroppedCell:
         assert mg.LAST_ATTEMPT == rerun.LAST_ATTEMPT
 
 
+@pytest.mark.parametrize(
+    ("plan", "release", "linux", "macos"), list(itertools.product(RESULTS, RELEASES, RESULTS, RESULTS)),
+)
+def test_the_two_jobs_results_are_one_matrix_s(plan: str, release: str, linux: str, macos: str) -> None:
+    """The full matrix is two jobs, and the gate passes on their results only
+    where both passed, or both were skipped and the version stays: one job
+    skipped beside one that ran is a condition gone wrong."""
+    passed, why = mg.decide(plan, release, mg.one_result(linux, macos))
+    assert passed is (linux == macos and (plan, release, linux) in PASSING), why
+    assert mg.one_result(linux, macos) == mg.one_result(macos, linux)
+
+
+@pytest.mark.parametrize("unread", ["", "<unset>", "neutral"])
+def test_a_job_s_result_it_cannot_read_is_not_lost_beside_the_other(unread: str) -> None:
+    for results in ((unread, "success"), ("success", unread), (unread, "failure"), ("skipped", unread)):
+        assert not mg.decide("success", "false", mg.one_result(*results))[0], results
+
+
+@pytest.mark.parametrize("red", ["failure", "cancelled"])
+@pytest.mark.parametrize("other", ["success", "skipped", "abandoned"])
+def test_a_red_job_s_result_is_the_matrix_s(red: str, other: str) -> None:
+    """Whatever the other job did, a dropped cell included: the verdict says
+    a cell failed, and the listing, read for these results, says which."""
+    assert mg.one_result(red, other) == mg.one_result(other, red) == red
+    assert red in mg._RAN
+
+
 class TestReadingGh:
     def test_it_asks_gh_for_the_jobs_of_one_attempt(self) -> None:
         assert mg.gh_command("33709478610", "2") == [
@@ -684,6 +720,14 @@ class TestReadingGh:
     @pytest.mark.parametrize("size", ["1", "13", "100"])
     def test_it_reads_the_matrix_size(self, size: str) -> None:
         assert mg.matrix_size(size) == int(size)
+
+    def test_it_adds_the_two_jobs_sizes(self) -> None:
+        assert mg.matrix_size("28+24") == 52
+
+    @pytest.mark.parametrize("size", ["28+", "+24", "+", "28+0", "28 24", "28++24"])
+    def test_a_job_that_states_no_size_is_a_listing_error(self, size: str) -> None:
+        with pytest.raises(mg.ListingError):
+            mg.matrix_size(size)
 
     def test_it_reads_gh_json(self) -> None:
         jobs = _jobs(_recorded(FAILED_CELL))
@@ -736,11 +780,13 @@ def _serve(
 def _environment(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, plan: str, release: str, matrix: str,
     run_id: str | None = "33709478610", attempt: str | None = "2", cells: str | None = CELLS,
+    macos: str | None = None,
 ) -> Path:
     output = tmp_path / "github_output"
     output.write_text("", encoding="utf-8")
     for name, value in {
-        "PLAN_RESULT": plan, "RELEASE": release, "TEST_RESULT": matrix, "MATRIX_CELLS": cells,
+        "PLAN_RESULT": plan, "RELEASE": release, "TEST_RESULT": matrix, "MACOS_RESULT": macos or matrix,
+        "MATRIX_CELLS": cells,
         "GITHUB_RUN_ID": run_id, "GITHUB_RUN_ATTEMPT": attempt, "GITHUB_OUTPUT": str(output),
     }.items():
         if value is None:
@@ -912,9 +958,20 @@ def test_the_command_reads_its_environment(
 
 
 def test_an_absent_variable_fails(monkeypatch: pytest.MonkeyPatch) -> None:
-    for name in ("PLAN_RESULT", "RELEASE", "TEST_RESULT"):
+    for name in ("PLAN_RESULT", "RELEASE", "TEST_RESULT", "MACOS_RESULT"):
         monkeypatch.delenv(name, raising=False)
     assert mg.main() == 1
+
+
+@pytest.mark.parametrize("macos", ["failure", "cancelled", "skipped", "abandoned"])
+def test_the_command_reads_the_macos_job_s_result(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path, macos: str,
+) -> None:
+    """The other job's green result, and a green listing, do not pass it."""
+    _environment(monkeypatch, tmp_path, "success", "true", "success", macos=macos)
+    _serve(monkeypatch, {RERUN: _recorded(RERUN)})
+    assert mg.main() == 1
+    assert macos in capsys.readouterr().out
 
 
 # ---------------------------------------------------------------------------
@@ -932,12 +989,25 @@ def _cell_names(job_name: str) -> dict[str, dict[str, object]]:
     return {render(str(job["name"]), cell): cell for cell in _matrix_cells(job)}
 
 
+#: The jobs whose cells are the full matrix, the macOS cells in one of their
+#: own.
+FULL_MATRIX = ("test", "test-macos")
+
+
+def _full_names() -> dict[str, dict[str, object]]:
+    """The name of each cell of the full matrix, with the cell; no name is
+    in both jobs."""
+    names = [_cell_names(job_id) for job_id in FULL_MATRIX]
+    assert not set(names[0]) & set(names[1])
+    return {**names[0], **names[1]}
+
+
 class TestTheWorkflow:
     def test_every_cell_of_the_matrix_is_a_cell_the_gate_reads(self) -> None:
         """Six image and Python version pairs of Linux and Windows on x86-64
-        and the one on aarch64 in four parts, and the six of macOS in one."""
-        names = _cell_names("test")
-        assert len(names) == 7 * 4 + 6, sorted(names)
+        and the one on aarch64, and the six of macOS, each in four parts."""
+        names = _full_names()
+        assert len(names) == (7 + 6) * 4, sorted(names)
         for name in names:
             assert mg.CELL.fullmatch(name), name
 
@@ -945,14 +1015,14 @@ class TestTheWorkflow:
         """A cell the gate lets fail is one the job lets fail: a cell
         `ADVISORY` named that ci.yml made blocking would pass the gate red,
         and one ci.yml made advisory but `ADVISORY` missed would fail it."""
-        job = _ci_jobs()["test"]
+        jobs = _ci_jobs()
         advisory = {
-            name for name, cell in _cell_names("test").items()
-            if evaluate(str(job["continue-on-error"]), cell)
+            name for job_id in FULL_MATRIX for name, cell in _cell_names(job_id).items()
+            if evaluate(str(jobs[job_id].get("continue-on-error", "false")), cell)
         }
         assert advisory == {f"test (ubuntu-24.04-arm, 3.12, part {part}/4)" for part in (1, 2, 3, 4)}
         assert {mg.whole(name) for name in advisory} == mg.ADVISORY
-        blocking = _cell_names("test").keys() - advisory
+        blocking = _full_names().keys() - advisory
         assert not {mg.whole(name) for name in blocking} & mg.ADVISORY
 
     def test_no_shard_is_a_cell(self) -> None:
@@ -967,7 +1037,7 @@ class TestTheWorkflow:
         names the images the full matrix tests, Ubuntu 24.04 on x86_64 and
         aarch64 and Windows Server 2025 among them.  The floating labels are
         the watch job's, on the nightly run alone."""
-        runners = {str(cell["matrix.os"]) for cell in _cell_names("test").values()}
+        runners = {str(cell["matrix.os"]) for cell in _full_names().values()}
         assert runners == {"ubuntu-24.04", "ubuntu-24.04-arm", "macos-15", "macos-26", "windows-2025-vs2026"}, runners
         for runner in runners:
             assert "latest" not in runner, runner
@@ -987,7 +1057,7 @@ class TestTheWorkflow:
         cells and the failed watched cells, as two outputs."""
         job = _ci_jobs()["matrix-gate"]
         needs = job["needs"]
-        assert {"plan", "test", "watch"} <= set([needs] if isinstance(needs, str) else needs), needs
+        assert {"plan", "test", "test-macos", "watch"} <= set([needs] if isinstance(needs, str) else needs), needs
         assert str(job["if"]).replace("${{", "").replace("}}", "").strip() == "always()", job["if"]
         assert job["permissions"] == {"actions": "read", "contents": "read"}
         steps = [step for step in job["steps"] if "scripts/matrix_gate.py" in str(step.get("run", ""))]
@@ -996,7 +1066,8 @@ class TestTheWorkflow:
             "PLAN_RESULT": "${{ needs.plan.result }}",
             "RELEASE": "${{ needs.plan.outputs.release }}",
             "TEST_RESULT": "${{ needs.test.result }}",
-            "MATRIX_CELLS": "${{ needs.test.outputs.cells }}",
+            "MACOS_RESULT": "${{ needs.test-macos.result }}",
+            "MATRIX_CELLS": "${{ needs.test.outputs.cells }}+${{ needs.test-macos.outputs.cells }}",
             "GH_TOKEN": "${{ github.token }}",
             "GH_REPO": "${{ github.repository }}",
         }
@@ -1005,10 +1076,11 @@ class TestTheWorkflow:
         }
 
     def test_the_matrix_states_its_size(self) -> None:
-        """Every cell sets the `test` job's `cells` output to the matrix's
-        size, `strategy.job-total`, so whichever cell sets it last, it is
-        the number of cells the gate holds the listing to: the 34 the
-        workflow's matrix runs, each part of an image and Python version
-        one of them."""
-        assert _ci_jobs()["test"]["outputs"] == {"cells": "${{ strategy.job-total }}"}
-        assert len(_matrix_cells(_ci_jobs()["test"])) == len(_cell_names("test")) == 34
+        """Every cell sets its job's `cells` output to that job's size,
+        `strategy.job-total`, so whichever cell sets it last, the two are
+        the number of cells the gate holds the listing to, each part of an
+        image and Python version one of them."""
+        jobs = _ci_jobs()
+        for job_id, size in (("test", 28), ("test-macos", 24)):
+            assert jobs[job_id]["outputs"] == {"cells": "${{ strategy.job-total }}"}
+            assert len(_matrix_cells(jobs[job_id])) == len(_cell_names(job_id)) == size

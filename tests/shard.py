@@ -2,8 +2,8 @@
 
 The pull-request lane runs the suite in shards, six on Linux and six on
 Windows (the ``shard`` job in .github/workflows/ci.yml), and the full
-matrix runs each Linux and Windows image and Python version in parts (the
-``test`` and ``watch`` jobs), so the shards have to be the suite between
+matrix runs each image and Python version in parts (the ``test``,
+``test-macos`` and ``watch`` jobs), so the shards have to be the suite between
 them.  A test belongs to shard
 ``int(sha256(node id)) mod N + 1``: a function of its node id alone, so over
 one collection every test lands in exactly one shard, and in the same shard

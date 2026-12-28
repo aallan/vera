@@ -2,17 +2,19 @@
 """The matrix gate: whether the full test matrix ran where it had to, and passed.
 
 ci.yml's ``matrix-gate`` job runs on every run once the ``plan`` job and the
-``test`` matrix are done, whatever their outcome, and is the required check
+full matrix, the ``test`` and ``test-macos`` jobs, are done, whatever their outcome, and is the required check
 that makes the full OS x Python matrix mandatory on a pull request that
 raises ``[project].version`` and absent from every other: the matrix's own
 cells are not required checks, since they report nothing on a pull request
-that keeps the version.  The job hands this script three values:
+that keeps the version.  The job hands this script four values:
 
 - ``PLAN_RESULT``: the plan job's result, ``needs.plan.result``;
 - ``RELEASE``: the plan job's answer to "does this change raise the
   version?", ``true`` or ``false``, and empty on the nightly run, where the
   step that answers does not run;
-- ``TEST_RESULT``: the matrix's result, ``needs.test.result``.
+- ``TEST_RESULT`` and ``MACOS_RESULT``: the results of the matrix's two jobs,
+  ``needs.test.result`` and ``needs.test-macos.result``, which
+  :func:`one_result` reads as one matrix's.
 
 The gate passes when the plan succeeded and either every cell of the matrix
 passed, or the version stays (``RELEASE`` is ``false``) and the matrix was
@@ -29,8 +31,8 @@ passes, the new attempt's result reads ``success`` while the other cell is
 still failed.  So wherever the matrix ran, the gate also lists the run's
 jobs, ``gh run view $GITHUB_RUN_ID --attempt $GITHUB_RUN_ATTEMPT --json
 jobs`` with the job's ``GH_TOKEN``, and passes only when that listing holds
-as many cells as the matrix runs, ``MATRIX_CELLS`` (the ``test`` job's
-``cells`` output, ``strategy.job-total``), and every one of them, the
+as many cells as the matrix runs, ``MATRIX_CELLS`` (the two jobs' ``cells``
+outputs, each its ``strategy.job-total``, as ``28+24``), and every one of them, the
 advisory cells apart, concluded ``success``.  Each image and Python version
 runs in parts, each part a cell whose name says which it is and of how many,
 ``test (<os>, <python>, part K/N)``, and the listing must hold parts 1 to N
@@ -91,8 +93,8 @@ _RAN = frozenset({"success", "failure", "cancelled", "abandoned"})
 #: ``LAST_ATTEMPT``, which tests/test_matrix_gate.py holds this equal to.
 LAST_ATTEMPT = 3
 
-#: A cell of the full matrix as ci.yml names it: the ``test`` job's name,
-#: ``test (<os>, <python>, part K/N)``.  A shard of a pull request's suite,
+#: A cell of the full matrix as ci.yml names it: the ``test`` and
+#: ``test-macos`` jobs' name, ``test (<os>, <python>, part K/N)``.  A shard of a pull request's suite,
 #: ``test (<os>, 3.12, shard K/N)``, is no cell.
 CELL = re.compile(r"test \([^,()]+, [^,()]+, part [1-9][0-9]*/[1-9][0-9]*\)")
 
@@ -148,6 +150,23 @@ class ListingError(Exception):
     """The run's job listing could not be read."""
 
 
+def one_result(*results: str) -> str:
+    """The full matrix's result, from the results of the jobs it is split
+    into: theirs where they agree, and otherwise the worst of them, so the
+    matrix passes, or is skipped, only where every job does.  A result
+    `decide` cannot read stays one, and a job skipped beside one that passed
+    makes one, since the jobs run on the same condition."""
+    for result in results:
+        if result not in _RESULTS:
+            return result
+    if len(set(results)) == 1:
+        return results[0]
+    for worst in ("failure", "cancelled", "abandoned"):
+        if worst in results:
+            return worst
+    return "success beside skipped"
+
+
 def decide(plan: str, release: str, matrix: str) -> tuple[bool, str]:
     """Whether the gate passes, and why, from the plan job's result, its
     release answer and the matrix's result."""
@@ -184,13 +203,14 @@ def gh_command(run_id: str, attempt: str) -> list[str]:
 
 
 def matrix_size(text: str) -> int:
-    """The number of cells the matrix runs, as the `test` job's `cells`
-    output states it, or ListingError."""
-    if not _NUMBER.fullmatch(text):
+    """The number of cells the matrix runs, the sum of its jobs' `cells`
+    outputs as ci.yml writes them, `28+24`, or ListingError."""
+    sizes = text.split("+")
+    if not all(_NUMBER.fullmatch(size) for size in sizes):
         raise ListingError(
-            f"the matrix's size {text!r}, the test job's `cells` output, is not a number of cells"
+            f"the matrix's size {text!r}, its jobs' `cells` outputs, is not a number of cells"
         )
-    return int(text)
+    return sum(map(int, sizes))
 
 
 def parse_jobs(text: str) -> list[Job]:
@@ -365,8 +385,8 @@ def gate(
     plan: str, release: str, matrix: str, size: str, listing: Callable[[], Sequence[Job]],
 ) -> Verdict:
     """`decide`'s verdict and, wherever the matrix ran, the listing's too:
-    the gate passes only when both do.  `size` is the matrix's size as the
-    `test` job states it, and it and `listing` are read only there, as are
+    the gate passes only when both do.  `size` is the matrix's size as its
+    jobs state it, and it and `listing` are read only there, as are
     the watched cells that failed, which the verdict does not read."""
     passed, why = decide(plan, release, matrix)
     if plan != "success" or matrix not in _RAN:
@@ -403,7 +423,7 @@ def main(list_jobs: Callable[[str, str], Sequence[Job]] | None = None) -> int:
     verdict = gate(
         env.get("PLAN_RESULT", "<unset>"),
         env.get("RELEASE", "<unset>"),
-        env.get("TEST_RESULT", "<unset>"),
+        one_result(env.get("TEST_RESULT", "<unset>"), env.get("MACOS_RESULT", "<unset>")),
         env.get("MATRIX_CELLS", ""),
         lambda: read(env.get("GITHUB_RUN_ID", ""), env.get("GITHUB_RUN_ATTEMPT", "")),
     )

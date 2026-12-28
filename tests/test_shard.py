@@ -316,7 +316,7 @@ class TestTheWiring:
             assert f"--shard={cell['shard']}/{cell['shards']}" in shlex.split(command), (cell, command)
         assert (runs[0].get("env") or {}).get("VERA_MATRIX_CHANGED") == "${{ needs.plan.outputs.changed }}"
 
-    @pytest.mark.parametrize("job_id", ["test", "watch"])
+    @pytest.mark.parametrize("job_id", ["test", "test-macos", "watch"])
     def test_every_cell_of_the_full_matrix_runs_its_whole_suite(self, job_id: str) -> None:
         """Each image and Python version of the full matrix and of the
         watched images runs parts 1 to N of one N, each once, and part K
@@ -336,10 +336,10 @@ class TestTheWiring:
             assert args[0] == "pytest" and f"--shard={k}/{n}" in args, args
             assert _narrowing(args[1:]) == [], args
             name = render(str(job["name"]), cell)
-            assert name == f"{job_id} ({cell['matrix.os']}, {cell['matrix.python-version']}, part {k}/{n})"
+            kind = "watch" if job_id == "watch" else "test"
+            assert name == f"{kind} ({cell['matrix.os']}, {cell['matrix.python-version']}, part {k}/{n})"
         for pair, numbers in parts.items():
-            count = 1 if pair[0].startswith("macos") else FULL_PARTS
-            assert sorted(numbers) == [(k, count) for k in range(1, count + 1)], (pair, numbers)
+            assert sorted(numbers) == [(k, FULL_PARTS) for k in range(1, FULL_PARTS + 1)], (pair, numbers)
 
     def test_the_parts_divide_the_repository_s_collection(self) -> None:
         whole = self._collect()
@@ -403,8 +403,7 @@ class TestTheWiring:
 # slowest cell sets the length of a run that runs the matrices in full.
 LANE_COUNTS = {"ubuntu-24.04": 6, "windows-2025-vs2026": 6}
 
-# The parts each Linux and Windows cell of the full matrix, and of the watched
-# images, runs in: every matrix cell of the suite takes one runner over six
-# hours, at which GitHub stops a job.  A macOS cell runs whole (ci.yml's
-# `test` job says why).
+# The parts each image and Python version of the full matrix, and each watched
+# image, runs in: every matrix cell of the suite takes one slow runner over
+# six hours, at which GitHub stops a job.
 FULL_PARTS = 4

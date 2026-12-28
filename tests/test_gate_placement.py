@@ -504,8 +504,8 @@ def _invokes(steps: list[dict[str, Any]], *command: str) -> list[dict[str, Any]]
 # file this pull request changes belong to the VS Code extension, which no
 # filtered job reads?", `true` or `false` on a pull request and empty on
 # every other event, where its step does not run.
-# `needs.test.result` is the full matrix's result as a run in which every
-# gate holds sees it: `success` where the matrix runs, `skipped` where it
+# `needs.test.result` and `needs.test-macos.result` are the results of the
+# full matrix's two jobs as a run in which every gate holds sees them: `success` where the matrix runs, `skipped` where it
 # stands down.  `needs.matrix-gate.outputs.failed` is the cells matrix-gate
 # read as failed from the run's job listing, `watched` the watched cells
 # it read as failed, and `dropped` the cells it read as never started, on
@@ -526,6 +526,7 @@ _NIGHTLY = {
     "needs.plan.outputs.changed": "",
     "needs.plan.outputs.inert": "",
     "needs.test.result": "success",
+    "needs.test-macos.result": "success",
 }
 _PULL_REQUEST = {
     **_WORKFLOW,
@@ -541,11 +542,13 @@ EVENTS = {
         **_PULL_REQUEST,
         "needs.plan.outputs.release": "false",
         "needs.test.result": "skipped",
+        "needs.test-macos.result": "skipped",
     },
     "pull request that raises the version": {
         **_PULL_REQUEST,
         "needs.plan.outputs.release": "true",
         "needs.test.result": "success",
+        "needs.test-macos.result": "success",
     },
     INERT_EVENT: {
         **_PULL_REQUEST,
@@ -553,6 +556,7 @@ EVENTS = {
         "needs.plan.outputs.changed": "",
         "needs.plan.outputs.inert": "true",
         "needs.test.result": "skipped",
+        "needs.test-macos.result": "skipped",
     },
     "push of a merge into main": {
         **_WORKFLOW,
@@ -564,6 +568,7 @@ EVENTS = {
         "needs.plan.outputs.changed": "",
         "needs.plan.outputs.inert": "",
         "needs.test.result": "skipped",
+        "needs.test-macos.result": "skipped",
     },
     "push of a release merge into main": {
         **_WORKFLOW,
@@ -575,6 +580,7 @@ EVENTS = {
         "needs.plan.outputs.changed": "",
         "needs.plan.outputs.inert": "",
         "needs.test.result": "success",
+        "needs.test-macos.result": "success",
     },
     "nightly schedule": {**_NIGHTLY, "github.event_name": "schedule"},
     "nightly dispatch": {**_NIGHTLY, "github.event_name": "workflow_dispatch"},

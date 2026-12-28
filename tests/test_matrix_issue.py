@@ -125,6 +125,7 @@ def _file(
     tmp_path: Path, *, open_items: list[dict[str, Any]] | None = None, labels: tuple[str, ...] = ("bug", "ci"),
     ref: str = "refs/heads/main", event: str = "push", workflow: str = "CI",
     failed: str | None = _FAILED, watched: str | None = None, test_result: str = "failure",
+    macos_result: str = "success",
     dropped: str | None = None,
     records: dict[str, str] | None = None, images: Path | None = None,
 ) -> list[dict[str, Any]]:
@@ -140,7 +141,7 @@ def _file(
         for name, text in records.items():
             (images / name).write_text(text, encoding="utf-8")
     env = {
-        "FAILED": failed, "WATCHED": watched, "DROPPED": dropped, "TEST_RESULT": test_result,
+        "FAILED": failed, "WATCHED": watched, "DROPPED": dropped, "TEST_RESULTS": f"{test_result} {macos_result}",
         "IMAGES": None if images is None else str(images),
     }
     (tmp_path / "case.json").write_text(json.dumps({
@@ -306,6 +307,14 @@ class TestTheScript:
         assert "The run's page lists the failed cells." in body
         assert "Failed watched cells, which block nothing: `watch (macos-latest, 3.12, part 1/1)`." in body
 
+    def test_a_failed_macos_job_the_gate_named_no_cell_of_leads(self, tmp_path: Path) -> None:
+        """The full matrix is two jobs: the macOS one's failure is the
+        matrix's, beside a watched cell that failed too."""
+        calls = _file(tmp_path, event="schedule", workflow="Nightly matrix", failed=None, test_result="success",
+                      macos_result="failure", watched='["watch (macos-latest, 3.12, part 1/4)"]')
+        body = _named(calls, "create")[0]["body"]
+        assert body.startswith("The full test matrix failed"), body
+
     def test_a_night_still_red_after_its_last_rerun_files_and_says_the_cell_never_started(
         self, tmp_path: Path,
     ) -> None:
@@ -327,13 +336,14 @@ class TestTheScript:
 
 @pytest.mark.parametrize("event", ["push", "schedule", "pull_request", "workflow_dispatch"])
 @pytest.mark.parametrize("result", ["success", "failure", "cancelled", "skipped", "abandoned"])
+@pytest.mark.parametrize("job_id", ["test", "test-macos"])
 @pytest.mark.parametrize("failed", ["", '["test (macos-15, 3.11, part 1/1)"]'])
 @pytest.mark.parametrize("watched", ["", '["watch (ubuntu-latest, 3.12, part 1/4)"]'])
 @pytest.mark.parametrize("dropped", ["", '["test (macos-15, 3.12, part 1/1)"]'])
 def test_it_files_where_a_cell_failed_on_a_push_or_nightly_run(
-    event: str, result: str, failed: str, watched: str, dropped: str,
+    event: str, result: str, job_id: str, failed: str, watched: str, dropped: str,
 ) -> None:
-    """A failed matrix files, and so does a failed cell the gate read where
+    """A failed matrix, either of its two jobs, files, and so does a failed cell the gate read where
     the matrix's result is `success`: one of two failed cells re-run on its
     own (#1659), and a failed watched cell.  The nightly run is a call of
     ci.yml, whose event is its caller's: the schedule's files, and a
@@ -347,7 +357,8 @@ def test_it_files_where_a_cell_failed_on_a_push_or_nightly_run(
 
     job = _job()
     files = bool(evaluate(str(job["if"]), {
-        "github.event_name": event, "needs.test.result": result,
+        "github.event_name": event,
+        "needs.test.result": "success", "needs.test-macos.result": "success", f"needs.{job_id}.result": result,
         "needs.matrix-gate.outputs.failed": failed, "needs.matrix-gate.outputs.watched": watched,
         "needs.matrix-gate.outputs.dropped": dropped,
     }))
@@ -363,13 +374,13 @@ def test_the_failed_cells_are_the_gate_s() -> None:
     fetches with the run's own token, failing soft."""
     job = _job()
     needs = job["needs"]
-    assert {"test", "matrix-gate"} <= set([needs] if isinstance(needs, str) else needs), needs
+    assert {"test", "test-macos", "matrix-gate"} <= set([needs] if isinstance(needs, str) else needs), needs
     assert job["permissions"] == {"issues": "write"}
     assert _step()["env"] == {
         "FAILED": "${{ needs.matrix-gate.outputs.failed }}",
         "WATCHED": "${{ needs.matrix-gate.outputs.watched }}",
         "DROPPED": "${{ needs.matrix-gate.outputs.dropped }}",
-        "TEST_RESULT": "${{ needs.test.result }}",
+        "TEST_RESULTS": "${{ needs.test.result }} ${{ needs.test-macos.result }}",
         "IMAGES": "${{ runner.temp }}/runner-image",
     }
     assert "listJobsForWorkflowRun" not in _script()
@@ -384,7 +395,9 @@ def test_the_failed_cells_are_the_gate_s() -> None:
 @needs_node
 @pytest.mark.skipif(os.name == "nt" or shutil.which("bash") is None,
                     reason="the step is a bash script; the runners run it under bash")
-@pytest.mark.parametrize(("job_id", "os_label"), [("test", "windows-2025-vs2026"), ("watch", "ubuntu-latest")])
+@pytest.mark.parametrize(("job_id", "os_label"), [
+    ("test", "windows-2025-vs2026"), ("test-macos", "macos-26"), ("watch", "ubuntu-latest"),
+])
 def test_the_record_a_cell_keeps_is_the_one_the_issue_reads(tmp_path: Path, job_id: str, os_label: str) -> None:
     """The record is a contract between two steps: a cell's first step
     writes it, and matrix-issue's script reads it.  The step runs here as
@@ -393,9 +406,11 @@ def test_the_record_a_cell_keeps_is_the_one_the_issue_reads(tmp_path: Path, job_
     cell's image, which the job's summary shows too."""
     from tests.test_gate_placement import render
 
-    step = yaml.safe_load(CI.read_text(encoding="utf-8"))["jobs"][job_id]["steps"][0]
+    job = yaml.safe_load(CI.read_text(encoding="utf-8"))["jobs"][job_id]
+    step = job["steps"][0]
     assert step["name"] == "Record the runner image" and step["shell"] == "bash"
-    cell = {"github.job": job_id, "matrix.os": os_label, "matrix.python-version": "3.12",
+    kind = "watch" if job_id == "watch" else "test"
+    cell = {"github.job": job_id, "env.KIND": job.get("env", {}).get("KIND"), "matrix.os": os_label, "matrix.python-version": "3.12",
             "matrix.shard": 3, "matrix.shards": 4}
     temp = tmp_path / "runner-temp"
     temp.mkdir()
@@ -411,13 +426,12 @@ def test_the_record_a_cell_keeps_is_the_one_the_issue_reads(tmp_path: Path, job_
     assert proc.returncode == 0, proc.stderr
     assert "Runner image: image26 20261026.7" in proc.stdout
     assert summary.read_text(encoding="utf-8") == "Runner image: image26 20261026.7\n"
-    name = f"{job_id} ({os_label}, 3.12, part 3/4)"
+    name = f"{kind} ({os_label}, 3.12, part 3/4)"
     issue = tmp_path / "issue"
     issue.mkdir()
-    kind = "failed" if job_id == "test" else "watched"
     calls = _file(issue, event="schedule", workflow="Nightly matrix", test_result="success",
-                  failed=json.dumps([name]) if kind == "failed" else None,
-                  watched=json.dumps([name]) if kind == "watched" else None,
+                  failed=json.dumps([name]) if kind == "test" else None,
+                  watched=json.dumps([name]) if kind == "watch" else None,
                   images=temp / "runner-image")
     body = _named(calls, "create")[0]["body"]
     assert f"`{name}` on image26 20261026.7" in body, body

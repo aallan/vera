@@ -40,6 +40,7 @@ import pytest
 import yaml
 
 from tests.test_gate_placement import EVENTS, _matrix_cells, evaluate, render
+from tests.test_matrix_gate import FULL_MATRIX
 
 ROOT = Path(__file__).resolve().parent.parent
 WORKFLOWS = ROOT / ".github" / "workflows"
@@ -180,14 +181,15 @@ def test_the_nightly_run_has_a_concurrency_group_of_its_own() -> None:
 
 
 def test_the_full_matrix_runs_nightly_and_where_the_version_rises() -> None:
-    """The test job runs on the nightly run, scheduled or dispatched, and on
-    a pull request or push that raises [project].version, and nowhere
-    else."""
-    job = _load(CI)["jobs"]["test"]
-    running = {event for event in EVENTS if _runs(job, event)}
-    assert running == {
-        "pull request that raises the version", "push of a release merge into main", *NIGHTLY_EVENTS,
-    }, running
+    """The full matrix's jobs run on the nightly run, scheduled or
+    dispatched, and on a pull request or push that raises
+    [project].version, and nowhere else."""
+    for job_id in FULL_MATRIX:
+        job = _load(CI)["jobs"][job_id]
+        running = {event for event in EVENTS if _runs(job, event)}
+        assert running == {
+            "pull request that raises the version", "push of a release merge into main", *NIGHTLY_EVENTS,
+        }, (job_id, running)
 
 
 def test_a_failed_cell_files_on_the_scheduled_nightly_and_the_push_run() -> None:
@@ -295,14 +297,20 @@ def test_the_watched_labels_appear_in_no_other_job() -> None:
                 assert label not in text, (path.name, job_id, label)
 
 
-def test_the_watch_cells_run_what_the_test_cells_run() -> None:
-    """The same steps (the image record among them), runner, permissions
-    and dependency as the full matrix's, so a watched cell's red is the
-    image's, not a step of its own."""
+def test_the_cells_steps_and_parts_are_stated_once() -> None:
+    """The macOS and the watched cells' steps and parts are the test job's
+    own, by alias, not copies that agree: the loader gives an alias the very
+    object its anchor names.  Runner, permissions and dependency are the
+    same, so a cell's red is its image's."""
     jobs = _load(CI)["jobs"]
-    assert jobs["watch"]["steps"] == jobs["test"]["steps"]
-    for key in ("runs-on", "permissions", "needs"):
-        assert jobs["watch"][key] == jobs["test"][key], key
+    for job_id in ("test-macos", "watch"):
+        assert jobs[job_id]["steps"] is jobs["test"]["steps"], job_id
+        for key in ("shard", "shards"):
+            assert jobs[job_id]["strategy"]["matrix"][key] is jobs["test"]["strategy"]["matrix"][key], (job_id, key)
+        for key in ("runs-on", "permissions", "needs"):
+            assert jobs[job_id][key] == jobs["test"][key], (job_id, key)
+    assert jobs["test-macos"]["if"] == jobs["test"]["if"]
+    assert jobs["test-macos"]["name"] == jobs["test"]["name"]
 
 
 def test_every_cell_records_the_image_it_ran_on() -> None:
@@ -319,25 +327,30 @@ def test_every_cell_records_the_image_it_ran_on() -> None:
     assert keep["uses"].startswith("actions/upload-artifact@")
     assert keep["with"]["overwrite"] is True
     assert keep["continue-on-error"] is True
-    assert {"test", "watch"} <= set(jobs["matrix-gate"]["needs"])
+    assert {*FULL_MATRIX, "watch"} <= set(jobs["matrix-gate"]["needs"])
 
 
 def test_no_two_cells_keep_a_record_under_one_name() -> None:
     """The records are artifacts of one run, uploaded with `overwrite`, and
     matrix-issue downloads them into one folder: two parts of an image and
     Python version sharing an artifact's name, or a file's, would leave one
-    record for both, and an issue naming the wrong build.  Each name is one
+    record for both, and an issue naming the wrong build.  The name follows
+    the cell's own, whichever job runs the cell.  Each name is one
     upload-artifact and Windows accept, and the pattern matrix-issue fetches."""
     jobs = _load(CI)["jobs"]
     artifacts, files, cells = [], [], []
-    for job_id in ("test", "watch"):
+    for job_id in (*FULL_MATRIX, "watch"):
         record, keep = jobs[job_id]["steps"][:2]
         for cell in _matrix_cells(jobs[job_id]):
-            context = {"github.job": job_id, **cell}
+            context = {"github.job": job_id, "env.KIND": jobs[job_id].get("env", {}).get("KIND"), **cell}
+            kind = "watch" if job_id == "watch" else "test"
+            expected = (f"runner-image-{kind}-{cell['matrix.os']}-{cell['matrix.python-version']}"
+                        f"-{cell['matrix.shard']}-of-{cell['matrix.shards']}")
+            assert render(str(keep["with"]["name"]), context) == expected, job_id
             artifacts.append(render(str(keep["with"]["name"]), context))
             files.append(render(str(record["env"]["RECORD"]), context))
             cells.append((render(str(record["env"]["CELL"]), context), render(str(jobs[job_id]["name"]), context)))
-    assert len(set(artifacts)) == len(artifacts) == 34 + 13, sorted(artifacts)
+    assert len(set(artifacts)) == len(artifacts) == 28 + 24 + 16, sorted(artifacts)
     assert len(set(files)) == len(files), sorted(files)
     for name in [*artifacts, *files]:
         assert re.fullmatch(r"[\w.-]+", name), name
@@ -345,20 +358,9 @@ def test_no_two_cells_keep_a_record_under_one_name() -> None:
     assert all(recorded == listed for recorded, listed in cells), cells
 
 
-def test_the_two_matrices_run_their_parts_alike() -> None:
-    """The full matrix and the watched images each state how many parts an
-    image and Python version runs in; the suite and the runners are the same,
-    so the numbers are too."""
-    counts = {
-        job_id: {(_is_macos(cell), cell["matrix.shards"]) for cell in _matrix_cells(_load(CI)["jobs"][job_id])}
-        for job_id in ("test", "watch")
-    }
-    assert counts["test"] == counts["watch"] and len(counts["test"]) == 2, counts
-
-
 def test_the_full_matrix_is_the_platforms_the_readme_supports() -> None:
     """README § Supported platforms names each image and its Python versions
-    for a reader; the `test` job's matrix is what runs."""
+    for a reader; the full matrix's two jobs are what runs."""
     section = (ROOT / "README.md").read_text(encoding="utf-8").split("Supported platforms\n", 1)[1]
     bullets = [line for line in section.split("These are the supported images", 1)[0].splitlines()
                if line.startswith("- ")]
@@ -373,17 +375,9 @@ def test_the_full_matrix_is_the_platforms_the_readme_supports() -> None:
             found.add("ubuntu-24.04-arm" if "aarch64" in line else "ubuntu-24.04")
         assert found, line
         named |= {(image, python) for image in found for python in re.findall(r"\b3\.\d+\b", line)}
-    cells = {(cell["matrix.os"], cell["matrix.python-version"]) for cell in _matrix_cells(_load(CI)["jobs"]["test"])}
+    cells = {(cell["matrix.os"], cell["matrix.python-version"])
+             for job_id in FULL_MATRIX for cell in _matrix_cells(_load(CI)["jobs"][job_id])}
     assert cells == named, cells ^ named
-
-
-def test_the_watched_images_leave_runners_to_the_cells_that_gate() -> None:
-    """The account runs about twenty jobs at once, and the nightly run starts
-    more: the watched images, which block nothing, take three runners at a
-    time, and no limit holds back a cell the gate reads."""
-    jobs = _load(CI)["jobs"]
-    assert jobs["watch"]["strategy"]["max-parallel"] == 3
-    assert "max-parallel" not in jobs["test"]["strategy"]
 
 
 # ---------------------------------------------------------------------------
@@ -400,57 +394,46 @@ def test_the_watched_images_leave_runners_to_the_cells_that_gate() -> None:
 #: attempts", and matrix-gate failed on a cell that never ran.
 MACOS_RUNNERS = 5
 
+#: How many cells of the full matrix's macOS job, and how many watched cells,
+#: any of which may be macOS ones, run at once.
+MACOS_TESTED, WATCHED_AT_ONCE = 3, 2
+
 
 def _is_macos(cell: dict[str, object]) -> bool:
     return str(cell["matrix.os"]).startswith("macos")
 
 
-def _test_groups(run: str) -> dict[str, list[dict[str, object]]]:
-    """The full matrix's cells by the concurrency group each runs in, in the
-    run numbered *run*."""
-    job = _load(CI)["jobs"]["test"]
-    assert "concurrency" in job, "each cell of the full matrix takes its runner as the run starts"
-    groups: dict[str, list[dict[str, object]]] = {}
-    for cell in _matrix_cells(job):
-        group = render(str(job["concurrency"]["group"]), {"github.run_id": run, **cell})
-        groups.setdefault(group, []).append(cell)
-    return groups
-
-
-def test_the_full_matrix_asks_for_no_more_macos_runners_than_run_at_once() -> None:
-    """A concurrency group runs one job and holds one more back inside the
-    workflow, where no queue drops it.  Every macOS cell of the full matrix
-    is in a group of macOS cells, and the groups, with the watched macOS
-    cells that take a runner each beside them, are no more than the
-    runners."""
+def test_the_macos_cells_are_in_the_job_that_holds_them_back() -> None:
+    """Every macOS cell of the full matrix is in the job whose
+    `max-parallel` limits it, and no other cell is, so no Linux or Windows
+    cell waits behind a macOS runner."""
     jobs = _load(CI)["jobs"]
-    macos = [cells for cells in _test_groups("1").values() if any(map(_is_macos, cells))]
-    assert macos and all(_is_macos(cell) for cells in macos for cell in cells)
-    watched = [cell for cell in _matrix_cells(jobs["watch"]) if _is_macos(cell)]
-    assert watched and "concurrency" not in jobs["watch"]
-    assert len(macos) + len(watched) <= MACOS_RUNNERS, (len(macos), len(watched))
+    assert not any(map(_is_macos, _matrix_cells(jobs["test"])))
+    macos = _matrix_cells(jobs["test-macos"])
+    assert len(macos) == 24 and all(map(_is_macos, macos))
+    assert jobs["test-macos"]["strategy"]["max-parallel"] == MACOS_TESTED
 
 
-def test_no_group_of_the_full_matrix_holds_a_third_cell() -> None:
-    """A group keeps one job waiting: a third arrival takes the place of the
-    one already waiting, which is cancelled, and matrix-gate fails on a
-    cancelled cell.  A running cell is never cancelled for a later one."""
-    job = _load(CI)["jobs"]["test"]
-    groups = _test_groups("1")
-    assert max(len(cells) for cells in groups.values()) <= 2, groups
-    assert job["concurrency"]["cancel-in-progress"] is False
+def test_a_run_asks_for_no_more_macos_runners_than_run_at_once() -> None:
+    """`max-parallel` holds a job's other cells back inside the workflow.
+    The watched cells that run together may all be macOS ones, so the two
+    limits between them are no more than the runners."""
+    jobs = _load(CI)["jobs"]
+    limits = [jobs[job_id]["strategy"]["max-parallel"] for job_id in jobs
+              if "strategy" in jobs[job_id] and any(_is_macos(cell) for cell in _matrix_cells(jobs[job_id])
+                                                    if "matrix.os" in cell)]
+    assert limits == [MACOS_TESTED, WATCHED_AT_ONCE]
+    assert sum(limits) <= MACOS_RUNNERS
 
 
-def test_only_the_macos_cells_of_the_full_matrix_wait() -> None:
-    """A cell of any other system is alone in its group, so it starts with
-    the run as it did, every cell is in a group, and two runs share none: a
-    cell waits for a cell of its own run alone."""
-    groups = _test_groups("1")
-    for cells in groups.values():
-        if not _is_macos(cells[0]):
-            assert len(cells) == 1, cells
-    assert sum(map(len, groups.values())) == len(_matrix_cells(_load(CI)["jobs"]["test"]))
-    assert not set(groups) & set(_test_groups("2"))
+def test_no_cell_waits_in_a_concurrency_group() -> None:
+    """A group keeps one job waiting and cancels it for a third arrival, and
+    matrix-gate fails on a cancelled cell: no job that runs in parts has one.
+    A Linux or Windows cell of the full matrix has no limit at all."""
+    jobs = _load(CI)["jobs"]
+    for job_id in (*FULL_MATRIX, "watch"):
+        assert "concurrency" not in jobs[job_id], job_id
+    assert "max-parallel" not in jobs["test"]["strategy"]
 
 
 # ---------------------------------------------------------------------------

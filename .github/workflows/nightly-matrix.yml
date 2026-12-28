@@ -3,13 +3,13 @@ name: Nightly matrix
 # The full OS x Python matrix once a day, on main as it stands, with the
 # watched images beside it (README § Supported platforms).  A pull request
 # runs the full matrix only when it raises [project].version, and so does
-# the push event its merge produces on main (ci.yml's test job), so this is
+# the push event its merge produces on main (ci.yml's test and test-macos jobs), so this is
 # what runs every cell every day.
 #
 # Its one job calls ci.yml with `nightly: true`, so the matrix has one
-# definition: the test and watch matrices, matrix-gate and matrix-issue run
-# from ci.yml's own jobs, beside every other job of ci.yml's but the shards
-# and coverage, which run on a pull request and a push alone.  It is a
+# definition: the test, test-macos and watch matrices, matrix-gate and
+# matrix-issue run from ci.yml's own jobs, beside every other job of ci.yml's but
+# the shards and coverage, which run on a pull request and a push alone.  It is a
 # workflow of its own because release.yml starts on the completion of CI's
 # runs: a called workflow's jobs run inside its caller's run, which carries
 # the caller's name and event, so a run of this workflow is no run of CI,
