@@ -60,12 +60,12 @@ row feeds, and after an `if` or a `match`.
 
 from __future__ import annotations
 
-import functools
 from dataclasses import dataclass, replace
 
 import pytest
 
 from tests import pipeline
+from tests.kept import kept
 
 pytestmark = pytest.mark.matrix(decides=["vera/smt.py", "vera/verifier.py"])
 
@@ -455,7 +455,7 @@ def _run_at_eight(program: str) -> pipeline.Ran:
     return ran
 
 
-@functools.cache
+@kept
 def _row_alone_signature(kind: str, position: str) -> tuple[str, str, str] | None:
     """Where the row itself stops the run at 8: the cell's program with the
     fact replaced by `0`."""

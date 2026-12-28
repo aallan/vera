@@ -23,13 +23,13 @@ sees.
 """
 from __future__ import annotations
 
-import functools
 
 import pytest
 import wasmtime
 
 from tests import pipeline
 from tests.codegen_helpers import _compile_ok
+from tests.kept import kept
 from tests.test_alloc_split_merge_2016 import _EXPORTS, _fenced, _Heap, _span, _usable
 
 #: No word of a block the tests write: neither an address nor zero.
@@ -164,7 +164,7 @@ public fn nine(@Int -> @String)
 """
 
 
-@functools.cache
+@kept
 def _module(source: str) -> tuple[wasmtime.Engine, wasmtime.Module]:
     wat = (_compile_ok(source).wat or "").rstrip()
     assert wat.endswith(")")

@@ -49,6 +49,7 @@ from wasmtime import _bindings as ffi
 from wasmtime.component import Component
 
 from tests import pipeline
+from tests.kept import kept
 from vera.codegen import CompileResult
 from vera.codegen.wasi import emit_wasi_component
 from vera.runtime.wasi_host import execute_wasi_p2
@@ -222,7 +223,7 @@ COUNTS = (0, 1, 2, 27, 28, 29, 31, 32, 33, 70)
 CELLS = {**SHAPES, **{f"closures_{n}": _many(n) for n in COUNTS}}
 
 
-@functools.cache
+@kept
 def _compiled(source: str) -> CompileResult:
     result = pipeline.compile(source, file="one_table.vera").result
     assert result.ok, result.diagnostics

@@ -39,6 +39,7 @@ import pytest
 
 from tests import pipeline
 from tests.corpus_helpers import UNPARSED, parses
+from tests.kept import kept
 from tests.verifier_helpers import ALL_EXAMPLES, EXAMPLES_DIR
 from vera.cli import cmd_verify
 from vera.obligations.core import ProofObligation
@@ -72,15 +73,12 @@ def _load_gate() -> ModuleType:
 
 GATE = _load_gate()
 PROGRAMS = GATE.corpus()
-_RUNS: dict[str, ReconcileRun] = {}
 
 
+@kept
 def _run(path: Path) -> ReconcileRun:
-    """One program through the pipeline, once per session."""
-    key = str(path)
-    if key not in _RUNS:
-        _RUNS[key] = reconcile_file(path)
-    return _RUNS[key]
+    """One program through the pipeline, kept for the tests that read it."""
+    return reconcile_file(path)
 
 
 def _keys(program: object, run: ReconcileRun) -> set[tuple[str, str, str, str]]:

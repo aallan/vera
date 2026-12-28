@@ -53,6 +53,7 @@ import pytest
 
 from tests import pipeline
 from tests import regex_spec_oracle as oracle
+from tests.kept import kept
 from tests.node_helpers import needs_node
 from tests.test_html_in_module_1731 import _hosts, _native, _stdin
 from tests.test_library_where_helpers_1731 import (
@@ -425,7 +426,7 @@ def _cells() -> dict[str, list[Call]]:
     return cells
 
 
-@functools.cache
+@kept
 def _outputs(tmp: str) -> dict[str, list[list[str]]]:
     calls = [call for calls in _cells().values() for call in calls]
     hosts = _hosts(DRIVER, "regex_driver.vera", _stdin([_line(c) for c in calls]), len(calls), Path(tmp))

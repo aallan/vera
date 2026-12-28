@@ -50,6 +50,7 @@ from pathlib import Path
 import pytest
 
 from tests import pipeline
+from tests.kept import kept
 from tests.node_helpers import harness_command, needs_node
 from vera.builtins import BUILTINS
 from vera.codegen import CompileResult
@@ -221,7 +222,7 @@ def _string_axes(params: tuple[Type, ...]) -> list[list[Arg]]:
     return axes
 
 
-@functools.cache
+@kept
 def cells(name: str) -> tuple[Cell, ...]:
     """Every call of *name* the instrument makes, in order."""
     params = BUILTINS[name].signature.params
@@ -414,7 +415,7 @@ def _parsed_helpers(calls: str) -> str:
 CHUNK = 60
 
 
-@functools.cache
+@kept
 def _run_cells(name: str, part: str) -> tuple[int, ...]:
     """The indices of *name*'s cells its declared `requires` admits: those
     no undecided rule touches (*part* ``"decided"``), or those whose result
@@ -455,7 +456,7 @@ def program(name: str, part: str, chunk: int) -> str:
                       *fns, main])
 
 
-@functools.cache
+@kept
 def _compiled(name: str, part: str, chunk: int) -> CompileResult:
     compiled = pipeline.compile(program(name, part, chunk),
                                 file=f"utf8_{name}_{part}_{chunk}.vera")

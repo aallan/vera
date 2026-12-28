@@ -22,7 +22,6 @@ orders against its control, the same expression with no sibling.
 from __future__ import annotations
 
 import ast as pyast
-import functools
 import re
 from collections import Counter
 from collections.abc import Callable
@@ -32,6 +31,7 @@ from typing import NamedTuple
 import pytest
 
 from tests import pipeline
+from tests.kept import kept
 from vera import ast as vast
 from vera import fold
 from vera import types as types_mod
@@ -709,7 +709,7 @@ def test_a_branch_is_judged_as_the_same_value_outside_one(
 _OPEN_GENERICS = frozenset({"head_ord", "empty_ord", "first", "idg", "pick"})
 
 
-@functools.cache
+@kept
 def _instances(source: str) -> frozenset[tuple[str, tuple[str, ...]]]:
     checked = pipeline.check(source)
     assert checked.ok, [e.format() for e in checked.errors]
@@ -855,7 +855,7 @@ TARGET_FORMS: dict[str, tuple[str, str, str]] = {
 }
 
 
-@functools.cache
+@kept
 def _verified(source: str) -> tuple[tuple[str, ...], tuple[tuple[str, str], ...]]:
     """The verdict and every obligation (kind, status) `vera verify` reports."""
     result = pipeline.verify(source)

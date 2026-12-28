@@ -41,7 +41,6 @@ not follow.
 from __future__ import annotations
 
 import dataclasses
-import functools
 import json
 import math
 import re
@@ -54,6 +53,7 @@ from pathlib import Path
 import pytest
 
 from tests import pipeline
+from tests.kept import kept
 from tests.node_helpers import harness_command, needs_node
 from tests.test_builtin_preconditions_1978 import (
     _float_lit,
@@ -242,7 +242,7 @@ def _thin(name: str, used: set[int],
     return kept
 
 
-@functools.cache
+@kept
 def tuples(name: str) -> list[tuple[object, ...]]:
     _holds, used = _read(name)
     types = _param_types(name)
@@ -444,7 +444,7 @@ def _call(name: str, args: list[str]) -> str:
 _CHUNK = 40
 
 
-@functools.cache
+@kept
 def _literal_route(name: str, chunk: int) -> tuple[dict[str, list[str]], pipeline.Compiled]:
     types = _param_types(name)
     cells = tuples(name)[chunk * _CHUNK:(chunk + 1) * _CHUNK]
@@ -531,7 +531,7 @@ def _param_args(name: str, a: tuple[object, ...]) -> list[object]:
     return out
 
 
-@functools.cache
+@kept
 def _param_route(name: str) -> tuple[list[str], pipeline.Compiled]:
     fn_types, args = _param_signature(name)
     src = (_pick_fn() + "\n"

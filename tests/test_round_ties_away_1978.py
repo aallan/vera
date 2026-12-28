@@ -46,6 +46,7 @@ from pathlib import Path
 import pytest
 
 from tests import pipeline
+from tests.kept import kept
 from tests.node_helpers import harness_command, needs_node as _needs_node
 
 pytestmark = pytest.mark.matrix(decides=[
@@ -375,7 +376,7 @@ def _browser_program(values: list[float]) -> str:
     return "\n".join(lines)
 
 
-@functools.cache
+@kept
 def _browser_outputs(tmp: Path) -> tuple[list[str], list[str]]:
     """The converting cells in one program, run under both runtimes."""
     values = [x for x in _FLOATS.values() if round_oracle(x) is not None]
@@ -486,7 +487,7 @@ def _decimal_program(cells: list[tuple[str, int]]) -> str:
     return "\n".join(lines)
 
 
-@functools.cache
+@kept
 def _decimal_outputs(tmp: Path, browser: bool) -> list[str]:
     compiled = pipeline.compile(_decimal_program(_DECIMALS), file="decimal_round.vera")
     assert compiled.ok, compiled.diagnostics

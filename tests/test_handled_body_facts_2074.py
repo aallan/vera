@@ -41,7 +41,6 @@ the points are read off.
 from __future__ import annotations
 
 import ast as pyast
-import functools
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -50,6 +49,7 @@ import pytest
 import z3
 
 from tests import pipeline
+from tests.kept import kept
 from tests.test_per_point_facts_matrix_1925 import (
     _PRELUDE,
     SOURCES as _SOURCES_1925,
@@ -758,7 +758,7 @@ def _stop(program: str) -> tuple[str, str, str] | None:
             str(ran.trap))
 
 
-@functools.cache
+@kept
 def _reader_alone(way: str, reader: str) -> tuple[str, str, str] | None:
     """Where the reader itself stops the run at 8: the cell with no fact."""
     program, _ = _program(Source("0"), WAYS[way], READERS[reader])

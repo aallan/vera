@@ -32,7 +32,6 @@ No cell allocates more than a few bytes: every true result is tiny or past
 
 from __future__ import annotations
 
-import functools
 import json
 import os
 import subprocess
@@ -44,6 +43,7 @@ from pathlib import Path
 import pytest
 
 from tests import pipeline
+from tests.kept import kept
 from tests.node_helpers import harness_command, needs_node as _needs_node
 from vera.builtins import BUILTINS
 from vera.types import PrimitiveType
@@ -394,7 +394,7 @@ def _literal_program(shape: Shape) -> str:
         for i, m in enumerate(MAGNITUDES))
 
 
-@functools.cache
+@kept
 def _literal_route(name: str) -> tuple[dict[str, list[str]], list[str], pipeline.Compiled]:
     """The `call_pre` records of each function, every error code, and the
     module, for one shape's literal calls."""
@@ -471,7 +471,7 @@ def _eager(on: bool) -> Iterator[None]:
             os.environ["VERA_EAGER_GC"] = saved
 
 
-@functools.cache
+@kept
 def _param_module(eager: bool) -> pipeline.Compiled:
     with _eager(eager):
         compiled = pipeline.compile(_PARAM_SRC, file="size_param.vera")
@@ -491,7 +491,7 @@ def test_a_parameter_call_natively(shape: Shape, m: int, eager: bool) -> None:
 
 
 
-@functools.cache
+@kept
 def _param_wasm(eager: bool, tmp: Path) -> Path:
     wasm = tmp / f"size_param_{'eager' if eager else 'ordinary'}.wasm"
     wasm.write_bytes(_param_module(eager).wasm_bytes)
