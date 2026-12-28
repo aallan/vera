@@ -50,6 +50,16 @@ from vera.wasm.helpers import (
 _STATE_OP_NAMES = frozenset({"get", "put"})
 
 
+def _block_result(width: str | None) -> str:
+    """The result annotation of a block that leaves a value of *width*: a
+    pair (`String`, `Array<T>`) is two `i32`s in WAT, and a block that leaves
+    none, for a `Unit` or for a value no path completes (#1276), has no
+    annotation."""
+    if width is None:
+        return ""
+    return f" (result {'i32 i32' if width == 'i32_pair' else width})"
+
+
 class _ShowHashUnsupported(Exception):
     """Internal signal: a field is not showable/hashable here (#911).
 
@@ -1433,10 +1443,32 @@ class CallsHandlersMixin:
         """Translate handle[State<T>](@T = init) { ... } in { body }.
 
         Compiles by:
-        1. Evaluating init_expr and calling state_put_T to set initial state
+        1. Evaluating init_expr, pushing the handler's own cell with
+           state_push_T and storing the value in it with state_put_T
         2. Temporarily injecting get/put effect ops for the body
         3. Compiling the body with these ops active
         4. Restoring the previous effect ops
+        5. Popping the cell with state_pop_T on each way out of the body
+
+        The handler owns its cell on every way out, so no other handler and
+        no host removes it (#2096):
+
+          block $done (result T)
+            block $unwind (result exnref)
+              try_table (result T) (catch_all_ref $unwind)
+                <body>
+              end
+              call $vera.state_pop_T
+              br $done
+            end
+            call $vera.state_pop_T
+            throw_ref
+          end
+
+        An exception is the one way out of the body but its end.
+        ``throw_ref`` throws the caught exception on, unchanged, to the
+        handler it was bound for.  A trap is no exception, and ends the
+        program.
         """
         assert isinstance(expr.effect, ast.EffectRef)  # noqa: S101
         type_arg = expr.effect.type_args[0]  # type: ignore[index]
@@ -1703,13 +1735,26 @@ class CallsHandlersMixin:
         if body_instrs is None:
             return None
 
-        instructions.extend(body_instrs)
-
-        # 6. Pop the state cell (restores outer handler's value).
-        # pop is stack-neutral so the body's return value is already on the
-        # WASM value stack and is unaffected.
-        instructions.append(f"call {pop_import}")
-
+        # 6. Pop the state cell on each way out of the body.  The pop is
+        #    stack-neutral, so the body's value, or the exception, stays on
+        #    the WASM value stack below it.
+        hid = self._next_handle_id
+        self._next_handle_id += 1
+        done_label = f"$hd_{hid}"
+        unwind_label = f"$hu_{hid}"
+        result_spec = _block_result(self._expr_width(expr))
+        instructions.append(f"block {done_label}{result_spec}")
+        instructions.append(f"  block {unwind_label} (result exnref)")
+        instructions.append(
+            f"    try_table{result_spec} (catch_all_ref {unwind_label})")
+        instructions.extend(f"      {i}" for i in body_instrs)
+        instructions.append("    end")
+        instructions.append(f"    call {pop_import}")
+        instructions.append(f"    br {done_label}")
+        instructions.append("  end")
+        instructions.append(f"  call {pop_import}")
+        instructions.append("  throw_ref")
+        instructions.append("end")
         return instructions
 
     def _reject_unaddressable_clause_op(self, call: ast.FnCall) -> None:
@@ -2407,7 +2452,6 @@ class CallsHandlersMixin:
                 "an Exn<E> handler whose payload type the check did not "
                 "resolve reached code generation", expr)
         payload_wt = self._width_of(payload_type) or "i32"
-        is_pair = payload_wt == "i32_pair"
 
         # Unique label ids for nested handlers
         hid = self._next_handle_id
@@ -2526,20 +2570,8 @@ class CallsHandlersMixin:
         handler_instrs = binder_guard + handler_instrs
 
         # Assemble the try_table structure.
-        # i32_pair (String, Array<T>) must expand to "i32 i32" in WAT result
-        # annotations; "i32_pair" is an internal representation, not valid WAT.
-        if result_wt == "i32_pair":
-            result_spec = " (result i32 i32)"
-        elif result_wt:
-            result_spec = f" (result {result_wt})"
-        else:
-            # Unit, or (#1276) a handler no path completes — both leave the
-            # block result-less; only the second gets the `unreachable` tail.
-            result_spec = ""
-        if is_pair:
-            thrown_spec = " (result i32 i32)"
-        else:
-            thrown_spec = f" (result {payload_wt})" if payload_wt else ""
+        result_spec = _block_result(result_wt)
+        thrown_spec = _block_result(payload_wt)
 
         instructions: list[str] = []
         instructions.append(f"block {done_label}{result_spec}")

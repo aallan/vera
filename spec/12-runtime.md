@@ -73,7 +73,7 @@ When the program uses IO operations that return strings or ADTs (`IO.read_line`,
 
 Wherever the module exports `"vera.alloc"`, it also exports `$alloc_n`, as `"vera.alloc_n"`, with the signature `(i64, i32) -> (i32)`: *count* elements of *size* bytes, the product formed in 64 bits, and a request of 2^31 bytes or more refused as `heap_exhausted` by `$alloc`, as a request that large made to `"vera.alloc"` is (Section 12.5.2). A WASI 0.2 component's adapter (Chapter 13) imports it, as `env.alloc_n`, and sizes every block of several cells it allocates through it (the `args` list, the `read_bytes` buffer, a served request's headers and body); a block of one fixed or host-given size it allocates through `alloc`. The Python host and the browser runtime call `"vera.alloc"` alone. They form any product in arithmetic that does not wrap (Python's integers; JavaScript numbers, exact below 2^53), and each passes a size of 2^32 or more as 2^32 − 1 through one function (`_call_alloc`, and the browser runtime's `alloc`), so `$alloc` refuses it rather than receive its remainder modulo 2^32. The two exports are therefore two entries to one decision: neither the hosts nor `$alloc_n` decide what fits, and `$alloc`'s refusal of a request of 2^31 bytes or more is the one place it is decided.
 
-The fire-and-forget operations (`IO.print`, `IO.exit`, `IO.sleep`, `IO.time`, `IO.stderr`) do not allocate: `vera.print`, `vera.stderr`, and `vera.sleep` take only primitive parameters and return nothing; `vera.time` returns an `i64` scalar; `vera.exit` traps without returning. Modules that use only these operations do not need `$alloc` exported.
+The fire-and-forget operations (`IO.print`, `IO.exit`, `IO.sleep`, `IO.time`, `IO.stderr`) do not allocate: `vera.print`, `vera.stderr`, and `vera.sleep` take only primitive parameters and return nothing; `vera.time` returns an `i64` scalar; `vera.exit` takes an `i64` and returns nothing. Modules that use only these operations do not need `$alloc` exported.
 
 For the memory layout, see Section 12.5.
 
@@ -192,10 +192,9 @@ No import. `IO.write_file(p, s)` is the library function `io_write_file`, compil
 - `code` (i64): the exit code.
 
 **Behaviour:**
-1. Record the exit code.
-2. Raise an exception to halt WASM execution.
+1. Record the exit code for later reporting, and return.
 
-The `execute()` function catches this exception and returns an `ExecuteResult` with `exit_code` set to the provided value. The CLI uses this as the process exit code. The WASM instruction sequence for `IO.exit` includes `unreachable` after the call, since the function never returns.
+As with `contract_fail`, the WASM code always follows a `call $vera.exit` with `unreachable`, which ends the program: a trap passes every exception clause of the module, so no handler intercepts an exit (Chapter 11, Section 11.8.5). A host that has recorded an exit code reads the trap that follows as that exit and reports no failure. `execute()` returns an `ExecuteResult` with `exit_code` set to the recorded value, and the CLI uses it as the process exit code.
 
 #### 12.4.1.7 IO.get\_env
 
@@ -618,6 +617,7 @@ WASM traps are unrecoverable runtime errors. The following conditions cause trap
 | Float-to-integer truncation of NaN, an infinity or a value past its range | `i64.trunc_f64_s`, etc. | None in a compiled program: every conversion is checked before it truncates (Chapter 11, Section 11.8.5), and `float_to_string` truncates nothing (Chapter 9, Section 9.6.11) | `float_conversion` |
 | A failed runtime check | `unreachable`, after a `vera.contract_fail` or `vera.trap` call | A contract (a built-in's declared precondition included), arithmetic overflow (`abs(-2^63)` included), a `@Nat` narrowing, `@Nat` subtraction, an `assert`, an array or `string_char_code` index, a `Float64` to `Int` conversion, heap exhaustion, an exception leaving an entry point (Chapter 11, Section 11.8.5) | The kind the call names (Sections 12.4.3, 12.4.6) |
 | An exception leaving an export no boundary wraps | `throw` | A module not compiled from Vera; every Vera entry point declaring `Exn<T>` has a boundary | `uncaught_exception` |
+| The end of a program that called `IO.exit` | `unreachable`, after a `vera.exit` call | `IO.exit` | None: the host reports the exit code (Section 12.4.1.6) |
 | A runtime-internal stop | `unreachable`, with no call before it | A WASI host I/O failure, or a runtime tripwire (the shadow stack's chain ending before the chunk `$gc_sp` is in, which no push builds) | `unreachable` |
 | Out-of-bounds memory access | `i64.load`, etc. | Invalid pointer dereference by a runtime helper | `out_of_bounds` |
 | Call stack exhaustion | (none) | Recursion deeper than the engine's stack | `stack_exhausted` |
@@ -699,7 +699,7 @@ The browser runtime provides browser-appropriate implementations of IO operation
 | `IO.read_key_byte` (and `IO.read_char`) | The next byte of the given input, `Err("EOF")` once it is spent; with no input given, returns `Result.Err`, since reading a key needs JSPI suspend/resume and the browser runtime does not implement it | Unix TTY: cbreak entered with `TCSANOW`, one `os.read` of one byte, the mode restored in a `finally`. cbreak, not raw, so `ISIG` stays on and Ctrl-C still raises `SIGINT` (exit 130) instead of arriving as a byte; Ctrl-D (`\x04`) reaches the read as a literal in cbreak and is the end of input. Windows console: `msvcrt.getwch()`, the key's UTF-8 bytes returned one per call, its other bytes held until they are. Redirected or piped stdin (either platform): one byte, where a `\x04` in the stream is an ordinary byte and only an empty read is the end of input |
 | `IO.read_bytes`, `IO.write_bytes` | Return `Result.Err("File I/O not available in browser")`, and so do `IO.read_file` and `IO.write_file`, which the module defines over them | Read and write the filesystem |
 | `IO.args` | Returns configurable array (default empty) | Returns CLI arguments |
-| `IO.exit` | Throws `VeraExit` error with exit code | Raises `_VeraExit` exception |
+| `IO.exit` | Records the exit code, read with `getExitCode()`; `call()` returns `undefined` | Records the exit code, reported as `ExecuteResult.exit_code` |
 | `IO.get_env` | Returns `Option.None` (configurable map) | Reads from `os.environ` |
 | `IO.sleep` | Busy-waits on `performance.now()` (main-thread blocking) | `time.sleep(ms / 1000.0)` |
 | `IO.time` | `Date.now()` as BigInt | `int(time.time() * 1000)` |

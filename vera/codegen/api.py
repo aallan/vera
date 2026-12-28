@@ -232,14 +232,6 @@ class ExecuteResult:
     work: dict[str, int] = field(default_factory=dict)
 
 
-class _VeraExit(Exception):
-    """Sentinel exception raised by IO.exit to abort WASM execution."""
-
-    def __init__(self, code: int) -> None:
-        self.code = code
-        super().__init__(f"IO.exit({code})")
-
-
 def compile(
     typed: TypedProgram,
     source: str = "",
@@ -652,8 +644,8 @@ def execute(
     # CHANNEL.  Its callbacks write into state that *becomes the return
     # value*: output_buf/stderr_buf -> ExecuteResult.stdout/stderr,
     # last_violation -> _classify_trap's diagnostic, tee_stdout -> the
-    # live-streaming decision; it also shares the _VeraExit Ctrl-C
-    # exception with execute()'s exit handling.  Extracting IO would not
+    # live-streaming decision, exit_codes -> ExecuteResult.exit_code.
+    # Extracting IO would not
     # REDUCE coupling the way the twelve adapters did -- it would only
     # relocate a naturally-cohesive unit across a file boundary behind a
     # 7-field context object.  Cohesion wins over uniform "every effect in
@@ -749,8 +741,13 @@ def execute(
     own["args"] = (args_type, host_args)
 
     # Host function: vera.exit(code: i64) -> ()
+    # It records the code and returns, as `host_trap` does: the module's own
+    # `unreachable` ends the program (`exit_instructions` in
+    # vera/trap_registry.py).
+    exit_codes: list[int] = []
+
     def host_exit(_caller: wasmtime.Caller, code: int) -> None:
-        raise _VeraExit(code)
+        exit_codes.append(code)
 
     exit_type = wasmtime.FuncType(
         [wasmtime.ValType.i64()],
@@ -767,7 +764,7 @@ def execute(
     # re-raises it at the `func(store, ...)` call site in `execute()`,
     # where the single `except KeyboardInterrupt` handler maps it to a
     # clean exit code 130 (#599).  Pre-45 this needed a per-import
-    # `_VeraExit(130)` launder; see that handler for the full history.
+    # guard; see that handler for the full history.
     def host_sleep(_caller: wasmtime.Caller, ms: int) -> None:
         if ms > 0:
             time.sleep(ms / 1000.0)
@@ -1246,6 +1243,25 @@ def execute(
     http_response: dict[str, object] | None = None
     http_bad_request: str | None = None
     http_bad_response: str | None = None
+
+    def _ended(*, exit_code: int) -> ExecuteResult:
+        """The result of a program that ended without returning and without
+        failing: everything it wrote, its state, and its exit code.  The
+        host stores' sizes are read here too (#573), so a test can see what
+        was reclaimed before the program ended."""
+        return ExecuteResult(
+            value=None,
+            stdout=_stdout_text(),
+            stderr=_stderr_text(),
+            state={k: v[-1] for k, v in state_store.items()},
+            exit_code=exit_code,
+            host_store_sizes={
+                k: len(v) for k, v in _host_store_refs.items()
+            },
+            peak_heap_bytes=_peak_heap_bytes(),
+            work=_work_counts(),
+        )
+
     try:
         try:
             if http_request is None:
@@ -1282,25 +1298,6 @@ def execute(
             # in the exit-130 handler below.
             if _async_executor is not None:
                 _async_executor.shutdown(wait=True, cancel_futures=True)
-    except _VeraExit as exit_exc:
-        # IO.exit(code) — return captured output with exit code.
-        # #573: include host_store_sizes here too so the field is
-        # always populated, mirroring the normal-completion path
-        # below.  Programs that exit via IO.exit can still observe
-        # host-store population (e.g. for tests verifying that
-        # reclamation happened before exit).
-        return ExecuteResult(
-            value=None,
-            stdout=_stdout_text(),
-            stderr=_stderr_text(),
-            state={k: v[-1] for k, v in state_store.items()},
-            exit_code=exit_exc.code,
-            host_store_sizes={
-                k: len(v) for k, v in _host_store_refs.items()
-            },
-            peak_heap_bytes=_peak_heap_bytes(),
-            work=_work_counts(),
-        )
     except KeyboardInterrupt:
         # Ctrl-C arriving while a host import is on the stack (e.g.
         # ``IO.sleep``'s ``time.sleep`` or ``IO.read_char``'s blocking
@@ -1312,10 +1309,10 @@ def execute(
         # rather than escaping the process or arriving wrapped in a
         # ``Trap``.  Map it to the conventional SIGINT exit code (130
         # = 128 + signal-2), preserving captured stdout/stderr/state
-        # exactly as the ``IO.exit`` path above does.
+        # exactly as an ``IO.exit`` does.
         #
         # #599: this single handler replaces four per-host-import
-        # ``except KeyboardInterrupt: raise _VeraExit(130)`` guards
+        # ``except KeyboardInterrupt`` guards
         # (one in ``host_sleep``, three across the platform branches of
         # the host that then served ``IO.read_char``, whose blocking read
         # is now ``IO.read_key_byte``'s).  Those guards existed because the
@@ -1323,43 +1320,15 @@ def execute(
         # raw ``KeyboardInterrupt`` (a ``BaseException``) escaped into
         # Rust with an undefined ABI return value and aborted with a
         # libmalloc SIGABRT (#595).  ``KeyboardInterrupt`` had to be
-        # laundered into ``_VeraExit`` (an ``Exception``) to be caught.
+        # laundered into an ``Exception`` to be caught.
         # wasmtime-py 45.0.0 ([bytecodealliance/wasmtime-py#337],
         # `except Exception` → `except BaseException`) makes the raw
         # propagation safe, so the mapping moves to one place.
-        return ExecuteResult(
-            value=None,
-            stdout=_stdout_text(),
-            stderr=_stderr_text(),
-            state={k: v[-1] for k, v in state_store.items()},
-            exit_code=130,
-            host_store_sizes={
-                k: len(v) for k, v in _host_store_refs.items()
-            },
-            peak_heap_bytes=_peak_heap_bytes(),
-            work=_work_counts(),
-        )
+        return _ended(exit_code=130)
     except Exception as exc:
-        # _VeraExit may be wrapped by wasmtime in a Trap/WasmtimeError.
-        # Check the exception chain for our sentinel.
-        cause: BaseException | None = exc
-        while cause is not None:
-            if isinstance(cause, _VeraExit):
-                return ExecuteResult(
-                    value=None,
-                    stdout=_stdout_text(),
-                    stderr=_stderr_text(),
-                    state={k: v[-1] for k, v in state_store.items()},
-                    exit_code=cause.code,
-                    host_store_sizes={
-                        k: len(v) for k, v in _host_store_refs.items()
-                    },
-                    peak_heap_bytes=_peak_heap_bytes(),
-                    work=_work_counts(),
-                )
-            cause = cause.__cause__ or cause.__context__
-            if cause is exc:
-                break  # avoid infinite loop
+        # The trap that follows a recorded exit code is that exit.
+        if exit_codes:
+            return _ended(exit_code=exit_codes[-1])
 
         # Convert wasmtime traps to a WasmTrapError carrying:
         #   * the captured stdout/stderr, so the CLI can surface output

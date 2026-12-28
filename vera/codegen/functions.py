@@ -173,8 +173,9 @@ class FunctionCompilationMixin:
         An entry point whose effect row declares ``Exn<T>`` can let an
         exception leave it, and the engine then reports only that one was
         thrown.  So *decl* is exported through this wrapper instead of
-        directly: it calls *decl*, catches every tag the row declares (and
-        any other), and signals ``uncaught_exception`` with a message
+        directly: it calls *decl*, catches every tag the row declares, and
+        no other exception (:func:`~vera.trap_registry.exit_instructions`
+        states why), and signals ``uncaught_exception`` with a message
         naming the exception's type and — for an `Int`, `Nat`, `Byte`,
         `Bool` or `String` payload — the value thrown.  The message is built
         in scratch that belongs to no heap object, so no allocation runs on
@@ -219,18 +220,14 @@ class FunctionCompilationMixin:
                  f"    {_EXN_BOUNDARY_LOCALS}"]
         # Each catch lands after its own block's `end` with the payload on
         # the stack; its report leaves the message in $xb_at / $xb_total and
-        # branches to the one signal below.  `catch_all` (an exception of a
-        # type the row does not declare, which a checked program never
-        # throws here) lands after $xb_any with a message of its own.
-        any_ptr, any_len = self.string_pool.intern(
-            f"An exception escaped `{name}`: no `handle[Exn<T>]` caught it "
-            "before the call returned.")
-        body: list[str] = ["block $xb_signal", "block $xb_any"]
+        # branches to the one signal below.  An exception the row does not
+        # declare is not the boundary's to name, so it goes on to the host.
+        body: list[str] = ["block $xb_signal"]
         for i, (_tag, params, _family, _base) in enumerate(tags):
             body.append(f"block $xb_{i} (result {' '.join(params)})")
         catches = " ".join(
             f"(catch {tag} $xb_{i})" for i, (tag, *_rest) in enumerate(tags))
-        body.append(f"try_table {result_spec} {catches} (catch_all $xb_any)"
+        body.append(f"try_table {result_spec} {catches}"
                     .replace("  ", " "))
         body.extend(f"  local.get {k}" for k in range(n_params))
         body.append(f"  call ${symbol(name)}")
@@ -240,8 +237,7 @@ class FunctionCompilationMixin:
             body.append("end")
             body.extend(self._exn_boundary_report(name, *tags[i][1:]))
             body.append("br $xb_signal")
-        body += ["end", f"i32.const {any_ptr}", "local.set $xb_at",
-                 f"i32.const {any_len}", "local.set $xb_total", "end"]
+        body.append("end")
         body.extend(signal_instructions(
             "uncaught_exception",
             operands=("local.get $xb_at", "local.get $xb_total")))
