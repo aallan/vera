@@ -3725,8 +3725,10 @@ class SmtContext:
         self, callee_info: Any, call_node: ast.FnCall | ast.ModuleCall,
         facts: list[z3.ExprRef],
     ) -> bool:
-        """Whether stating *facts* of a call that never returns would leave
-        the function no run at all, so that they are not stated (#2083).
+        """Whether stating *facts*, everything the callee promises of a run
+        past the call, would leave the function no run at all, so that none
+        of them is stated (#2083).  Asked once of them all: asked of some, it
+        would let those be stated and make the answer turn on their order.
 
         Each is held under the branches around the call (`_guard_fact`).
         Where a run can avoid the call by one of those, the facts say that it
@@ -5121,18 +5123,18 @@ class SmtContext:
         assumed in, owned by the narrowings the result is made from, and a
         proof that needs one is disclosed rather than proved.
 
-        A fact that would leave the function no run is not stated
-        (`_would_contradict`): the call never returns."""
+        Whether they are stated is asked once, of all of them together, when
+        each is known (`_would_contradict`): a call no run gets past states
+        none, in whatever order its callee writes them.  Until then a later
+        one is translated with the earlier ones as premises, and what its
+        translation learns, such as the `ensures` of a call written in it,
+        holds under them (`_supposing`)."""
         if self._call_result_note_hook is not None:
             self._call_result_note_hook(call_node, ret_var, self)
         owners = self.narrowed_ids_in(ret_var)
         held = owners if owners & self._unestablished_ids else None
 
-        stated: list[z3.ExprRef] = []
-
-        def contradicts(fact: z3.ExprRef) -> bool:
-            stated.append(self._guard_fact(fact))
-            return self._would_contradict(callee_info, call_node, stated)
+        promised: list[z3.ExprRef] = []
 
         def take(fact: z3.ExprRef) -> None:
             # What the callee promises of the result is not stated whole
@@ -5144,10 +5146,10 @@ class SmtContext:
                 self.withhold_narrowed([self._guard_fact(fact)], held)
                 if self._narrowed_withheld_hook is not None:
                     self._narrowed_withheld_hook()
-            elif not contradicts(fact):
-                self.assume(self._guard_fact(fact))
+            else:
+                promised.append(self._guard_fact(fact))
 
-        # Assume callee postconditions about the return variable
+        # Read the callee postconditions about the return variable
         saved_result = self._result_var
         self._result_var = ret_var
         for contract in callee_info.contracts:
@@ -5157,14 +5159,15 @@ class SmtContext:
                 continue
             # #1208: the postcondition is the CALLEE's expression too — same
             # namespace as the precondition above and the stack it reads.
-            with self._callee_contract_scope(callee_info, call):
+            with (self._callee_contract_scope(callee_info, call),
+                  self._supposing(promised)):
                 z3_post = self.translate_expr(contract.expr, callee_env)
             if z3_post is not None:
                 take(z3_post)
         self._result_var = saved_result
 
-        # #746: a refined return type is an implicit postcondition — assume
-        # its predicate on the fresh call result so a caller can rely on a
+        # #746: a refined return type is an implicit postcondition — promise
+        # its predicate of the fresh call result so a caller can rely on a
         # verified refined return (the producing function discharges the
         # predicate at its return position).  Only the 5 statically-modelled
         # primitive bases (Int/Nat/Bool/Float64/String) have a substitutable
@@ -5195,7 +5198,8 @@ class SmtContext:
             # no term for states its translatable part, the rest standing in;
             # the result is then a value whose type is not fully stated, and
             # no refutation rests on it (R4; #1470 at a refined return).
-            with self._callee_contract_scope(callee_info, call):
+            with (self._callee_contract_scope(callee_info, call),
+                  self._supposing(promised)):
                 facts = self._type_facts(ret_var, callee_info.return_type)
             for fact in facts:
                 take(fact)
@@ -5214,19 +5218,41 @@ class SmtContext:
         # result at every position, its range and a `Nat` inside it (#1963),
         # through the same gate; assumed here, each is stamped at the call's
         # exit, so no row at or before the call reads it (#1925).
+        kept_from = len(self._narrowed_facts)
         if self._call_result_facts_hook is not None:
             withheld_from = len(self._tainted_facts)
-            kept_from = len(self._narrowed_facts)
-            for fact in self._call_result_facts_hook(
-                    callee_info, call_node, ret_var, self):
-                if not contradicts(fact):
-                    self.assume(self._guard_fact(fact))
+            with self._supposing(promised):
+                of_type = self._call_result_facts_hook(
+                    callee_info, call_node, ret_var, self)
+            promised.extend(self._guard_fact(fact) for fact in of_type)
             # The hook's gate keeps them where the result's own narrowing is
             # checked and withholds them where the result is noted
             # unestablished, as it read them either way; held as the
             # returned ones are assumed, under the branch and the call's
             # binding.
             self._hold_published(kept_from, withheld_from, self._guard_fact)
+
+        # The kept ones are premises already, and promises like the rest.
+        kept = [fact for fact, _, _ in self._narrowed_facts[kept_from:]]
+        if (promised or kept) and self._would_contradict(
+                callee_info, call_node, [*promised, *kept]):
+            del self._narrowed_facts[kept_from:]
+            return
+        for fact in promised:
+            self.assume(fact)
+
+    @contextlib.contextmanager
+    def _supposing(self, facts: Sequence[z3.ExprRef]) -> Iterator[None]:
+        """Translate under *facts*, not yet assumed: each is a premise of
+        every query made here, and what is learned here holds under them
+        (`_guard_fact`), so it says nothing where they are not assumed after
+        all."""
+        depth = len(self._path_conditions)
+        self._path_conditions.extend(facts)
+        try:
+            yield
+        finally:
+            del self._path_conditions[depth:]
 
     # -----------------------------------------------------------------
     # Stand-ins: what the translation has no term for (#1696)

@@ -23,9 +23,16 @@ is false of every run that reaches the call.  The same rule reads it
 call can never return (`CALLS`), direct and through one more function, every
 place the call can stand (`HOLDERS`), and every place an obligation can stand
 round it.
+
+What such a callee promises is asked about once, as a whole, so all of it is
+stated or none is.  The third matrix spans that: every order of a callee's
+promises (`ORDERS`), its result type's among them, with every way the caller's
+`requires` can deny one of them, or only two together (`PREMISES`).
 """
 
 from __future__ import annotations
+
+import itertools
 
 import pytest
 
@@ -597,3 +604,209 @@ def test_repro_a_call_a_run_gets_past_still_teaches() -> None:
     leaves the division refused."""
     verified = _verified(_call_program("over(@Int.0); 100 / @Int.0"))
     assert _rows(verified, "div_zero") == ["verified"]
+
+
+# =====================================================================
+# One question of everything the callee promises
+# =====================================================================
+
+
+def _promising(ensures: tuple[str, ...], result: str = "Int") -> str:
+    """`some`, which returns its argument where that is from 1 to 19 and
+    throws elsewhere, with each clause of *ensures*, in that order."""
+    clauses = "".join(f"  ensures({clause})\n" for clause in ensures)
+    return f"""\
+type Pos = {{ @Int | @Int.0 > 0 }};
+
+private fn some(@Int -> @{result})
+  requires(true)
+{clauses}  effects(<Exn<Int>>)
+{{
+  if @Int.0 > 0 && @Int.0 < 20 then {{ @Int.0 }} else {{ throw(1) }}
+}}
+
+"""
+
+
+def _asking(requires: str, body: str) -> str:
+    return f"""\
+public fn f(@Bool, @Int -> @Int)
+  requires({requires})
+  ensures(true)
+  effects(<Exn<Int>>)
+{{
+  {body}
+}}
+"""
+
+
+def _all_rows(source: str) -> list[tuple[str, str, str]]:
+    """Every row of `f`, where `some` keeps each of its promises."""
+    verified = _verified(source)
+    assert not _contradicts(verified)
+    assert {o.status for o in verified.obligations
+            if o.fn_name == "some"} == {"verified"}
+    return [(o.kind, o.expr_text, o.status) for o in verified.obligations
+            if o.fn_name == "f"]
+
+
+def test_repro_two_promises_have_one_answer_in_either_order() -> None:
+    """`some` returns only above 0, so no run gets past the call.  Asked of
+    the promises one at a time, `@Int.0 != 0` was stated where it came first,
+    and proved the division."""
+    asking = _asking("@Int.0 <= 0", "let @Int = some(@Int.0); 100 / @Int.1")
+    promises = ("@Int.0 != 0", "@Int.0 > 0")
+    for order in (promises, promises[::-1]):
+        rows = _all_rows(_promising(order) + asking)
+        assert [status for kind, _, status in rows
+                if kind == "div_zero"] == ["violated"], order
+
+
+_NEED = """\
+private fn need(@Int -> @Int)
+  requires(@Int.0 != 0)
+  ensures(@Int.0 != 0 && @Int.result == @Int.0)
+  effects(pure)
+{
+  @Int.0
+}
+
+"""
+
+
+def test_repro_what_a_promise_teaches_is_not_kept_without_it() -> None:
+    """`need`'s own `ensures` is learned where the second clause is read, and
+    only the first makes its `requires` hold.  Neither is stated here."""
+    asking = _asking("@Int.0 <= 0", "let @Int = some(@Int.0); 100 / @Int.1")
+    promises = ("@Int.0 != 0", "need(@Int.0) == @Int.0", "@Int.0 > 0")
+    for order in itertools.permutations(promises):
+        verified = _verified(_NEED + _promising(order) + asking)
+        assert not _contradicts(verified)
+        assert _rows(verified, "div_zero") == ["violated"], order
+
+
+def test_repro_a_later_promise_is_read_under_the_earlier_ones() -> None:
+    """`need` may be called of the result because the first clause says so."""
+    verified = _verified(
+        _NEED + _promising(("@Int.result > 0", "need(@Int.result) == @Int.0"))
+        + _asking("true", "some(@Int.0)").replace(
+            "ensures(true)", "ensures(@Int.result == @Int.0)"))
+    assert _rows(verified, "ensures") == ["verified"]
+
+
+def test_repro_a_promise_kept_for_a_narrowing_is_a_promise() -> None:
+    """`mk`'s result is narrowed as `consume`'s argument, so what its return
+    type states inside the tuple is held as that row's
+    (`SmtContext.assume_narrowed`).  No value satisfies it."""
+    verified = _verified("""\
+type Empty = { @Int | @Int.0 > 100 && @Int.0 < 5 };
+
+type Half = { @Int | @Int.0 > 50 };
+
+private fn mk(@Int -> @Tuple<Empty, Int>)
+  requires(true)
+  ensures(true)
+  effects(<Exn<Int>>)
+{
+  throw(@Int.0)
+}
+
+private fn consume(@Tuple<Half, Int> -> @Int)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  3
+}
+
+""" + _asking("true", "let @Int = consume(mk(@Int.0)); 100 / @Int.1"))
+    assert not _contradicts(verified)
+    assert _rows(verified, "div_zero") == ["violated"]
+
+
+#: What `some` promises, as clauses and as the predicate each states of the
+#: argument and the result.  `sign` is a clause of an `Int` result and the
+#: type of the others.
+PROMISES = {
+    "above": ("@Int.0 > 0 - 20", lambda x, r: x > -20),
+    "below": ("@Int.0 < 20", lambda x, r: x < 20),
+    "same": ("@<R>.result == @Int.0", lambda x, r: r == x),
+    "sign": ("@<R>.result > 0", lambda x, r: r > 0),
+}
+
+#: Each result type, what it promises of a result, what every value it
+#: represents satisfies, and the clauses beside it.
+RESULTS = {
+    "Int": (lambda r: True, lambda r: True,
+            ("above", "below", "same", "sign")),
+    "Nat": (lambda r: r >= 0, lambda r: r >= 0, ("above", "below", "same")),
+    "Pos": (lambda r: r > 0, lambda r: True, ("above", "below", "same")),
+}
+
+ORDERS = [(result, order) for result, (_, _, names) in RESULTS.items()
+          for order in itertools.permutations(names)]
+
+#: What `f` requires of its argument.
+PREMISES = {
+    "none": ("true", lambda x: True),
+    "against_above": ("@Int.0 <= 0 - 20", lambda x: x <= -20),
+    "against_below": ("@Int.0 >= 20", lambda x: x >= 20),
+    "against_above_and_below": (
+        "@Int.0 <= 0 - 20 || @Int.0 >= 20", lambda x: x <= -20 or x >= 20),
+    "against_same_and_the_sign": (
+        "@Int.0 > 0 - 20 && @Int.0 < 0", lambda x: -20 < x < 0),
+}
+
+#: Where the call stands: no run can avoid it, or some can.
+AVOIDED = {
+    "bare": "<body>",
+    "if_arm": "if @Bool.0 then { <body> } else { 7 }",
+}
+
+#: A row each promise alone proves of the argument `<x>` and the result
+#: `<r>`, in the order of `PROMISES`.
+_READS = ("100 / (<x> + 20); 100 / (<x> - 20); "
+          "100 / (<r> - <x> + 1); 100 / (<r> + 1)")
+
+
+def _ordered(result: str, clauses: tuple[str, ...], premise: str,
+             holder: str) -> str:
+    body = (f"let @{result} = some(@Int.0); " + _READS
+            .replace("<x>", "@Int.1" if result == "Int" else "@Int.0")
+            .replace("<r>", f"@{result}.0"))
+    return _promising(clauses, result) + _asking(
+        PREMISES[premise][0], AVOIDED[holder].replace("<body>", body))
+
+
+@pytest.mark.parametrize("holder", AVOIDED)
+@pytest.mark.parametrize("premise", PREMISES)
+@pytest.mark.parametrize(
+    ("result", "order"), ORDERS,
+    ids=["-".join((result, *order)) for result, order in ORDERS])
+def test_the_promises_have_one_answer_in_every_order(
+        result: str, order: tuple[str, ...], premise: str,
+        holder: str) -> None:
+    """All of them are stated or none is.  Which is counted here, over every
+    argument and result near the bounds, with no solver."""
+    of_type, represented, _ = RESULTS[result]
+    returns = any(
+        PREMISES[premise][1](x) and of_type(r)
+        and all(PROMISES[name][1](x, r) for name in order)
+        for x in range(-40, 41) for r in range(-40, 41))
+    clauses = tuple(
+        PROMISES[name][0].replace("<R>", result) for name in order)
+    rows = _all_rows(_ordered(result, clauses, premise, holder))
+    divisions = [status for kind, _, status in rows if kind == "div_zero"]
+    assert len(divisions) == 4
+    if returns or holder == "if_arm":
+        assert set(divisions) == {"verified"}
+        return
+    # Nothing is known past the call but what `f` requires of the argument
+    # and that a `Nat` is not negative.
+    known = [all(divisor(x, r) != 0 for x in range(-40, 41)
+                 for r in range(-40, 41)
+                 if PREMISES[premise][1](x) and represented(r))
+             for divisor in (lambda x, r: x + 20, lambda x, r: x - 20,
+                             lambda x, r: r - x + 1, lambda x, r: r + 1)]
+    assert divisions == [
+        "verified" if held else "violated" for held in known]
