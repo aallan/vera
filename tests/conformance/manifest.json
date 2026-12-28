@@ -1463,6 +1463,7 @@
     "spec_ref": "Section 7.2",
     "features": [
       "random_effect",
+      "random_bits",
       "random_int",
       "random_float",
       "random_bool"
@@ -1606,6 +1607,22 @@
       "handler_composition",
       "state_handler",
       "exn_handler"
+    ]
+  },
+  {
+    "id": "ch07_state_cell_on_throw",
+    "file": "ch07_state_cell_on_throw.vera",
+    "chapter": 7,
+    "title": "A State handler's cell is removed when a throw leaves its body",
+    "level": "run",
+    "spec_ref": "Section 7.5",
+    "expected_stdout": "10 leaves 1000\n-1 leaves 1000\n2 leaves 1000\n3 leaves 2000\n4 leaves 3000\n",
+    "expected_exit": 0,
+    "features": [
+      "nested_handlers",
+      "state_handler",
+      "exn_handler",
+      "state_cell_lifetime"
     ]
   },
   {

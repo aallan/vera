@@ -916,3 +916,120 @@ def test_repro_a_goal_after_an_assert_that_fails_has_its_answer_without_it(
     assert set(errors) == {"E507", code}
     assert "No input" not in errors[code].description
     assert "never runs" not in errors[code].description + errors[code].fix
+
+
+#: A callee that returns only where its argument is above 5, called on 3, and
+#: a join that throws where a value known to be 3 is above 2: no run gets
+#: past either, and only the known value says so.  Each has its `requires`, its `let`, and itself.
+OVER = (
+    "private fn over(@Int -> @Int) requires(true) ensures(@Int.0 > 5) "
+    "effects(<Exn<Int>>) { if @Int.0 > 5 then { @Int.0 } else { throw(1) } }\n")
+KNOWN_3 = 'let @Nat = string_length(string_lower("abc")); '
+NO_RUN_PAST = {
+    "call": ("true", KNOWN_3, "over(@Nat.0)"),
+    "join": ('@Int.0 == nat_to_int(string_length(string_lower("abc")))', "",
+             "if @Int.0 > 2 then { throw(1) } else { 5 }"),
+}
+
+
+def _past(requires: str, body: str) -> str:
+    return (OVER + f"public fn f(@Int, @Bool -> @Int) requires({requires}) "
+            f"ensures(true) effects(<Exn<Int>>) {{ {body} }}\n")
+
+
+def _codes(source: str) -> set[str]:
+    return {d.error_code for d in pipeline.verify(source).diagnostics
+            if d.error_code}
+
+
+@pytest.mark.parametrize("shape", NO_RUN_PAST)
+def test_repro_an_exit_only_a_known_value_shuts_contradicts_nothing(
+    shape: str,
+) -> None:
+    """What is learned past the call or the join is false at the known value.
+    Stated, it would leave the function no run, and the premise screen would
+    report every obligation of it (E539, #2083).  A false goal after it is
+    refused, as after a `throw`."""
+    requires, let, stops = NO_RUN_PAST[shape]
+    source = _past(requires, f"{let}{stops}; assert(1 == 2); 1")
+    assert _codes(source) & {"E539", "E507"} == {"E507"}
+    assert pipeline.run(source, "f", [3, 1]).trap is not None
+
+
+@pytest.mark.parametrize("goal, kind", [
+    ("assert(1 == 2); 0", "assert"), ("100 / (@Int.0 - @Int.0)", "div_zero"),
+])
+@pytest.mark.parametrize("shape", NO_RUN_PAST)
+def test_repro_no_join_learns_its_arm_was_not_taken_from_a_known_value(
+    shape: str, goal: str, kind: str,
+) -> None:
+    """A later branch under the same condition is reached by no run, and only
+    the known value says so: a wrong goal in it is refused (spec §6.4.2).  If
+    the enclosing join read its arm as one that never returns, it would learn
+    that the condition is false, and the question asked with the values
+    withheld would prove every goal there."""
+    requires, let, stops = NO_RUN_PAST[shape]
+    source = _past(
+        requires,
+        f"{let}let @Int = if @Bool.0 then {{ {stops} }} else {{ 7 }}; "
+        f"if @Bool.0 then {{ {goal} }} else {{ 1 }}")
+    assert [o.status for o in pipeline.verify(source).obligations
+            if o.kind == kind][-1] == "violated"
+
+
+def test_repro_nothing_a_withheld_promise_states_is_recorded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The result of a call no run gets past: its refined return and its
+    `ensures` are not stated, and none of them is recorded as what its type
+    states of it.  What is recorded is the base of its type, once, by
+    `note_type_facts`, as of a call that returns."""
+    seen: dict[str, set[str]] = {}
+    note = SmtContext.note_type_facts
+
+    def spy(self: SmtContext, term: Any, facts: Any) -> None:
+        note(self, term, facts)
+        seen[str(term)] = {
+            str(f) for f in self._facts_of_type[term.get_id()][1].values()}
+
+    monkeypatch.setattr(SmtContext, "note_type_facts", spy)
+    results = []
+    for argument in ("3", "9"):
+        seen.clear()
+        pipeline.verify(
+            "type Big = { @Nat | @Nat.0 > 7 };\n"
+            "private fn big(@Int -> @Big) requires(true) ensures(@Int.0 > 5) "
+            "effects(<Exn<Int>>) { if @Int.0 > 5 then { 8 } else { throw(1) } }\n"
+            "public fn f(@Unit -> @Nat) requires(true) ensures(true) "
+            f"effects(<Exn<Int>>) {{ big({argument}) }}\n")
+        results.append([facts for name, facts in seen.items()
+                        if name.startswith("_call_big")])
+    assert results[0] == results[1]
+    assert [len(facts) for facts in results[0]] == [2]
+    assert not any("> 7" in f or "> 5" in f for f in results[0][0])
+
+
+@pytest.mark.parametrize("call, status", [
+    ("IO.exit(nat_to_int(@Nat.0) + 252)", "verified"),
+    ("IO.exit(nat_to_int(@Nat.0) + 253)", "violated"),
+    ("if 1 > 2 then { IO.exit(256) } else { () }", "violated"),
+    ("{ let @Int = Random.random_int(nat_to_int(@Nat.0), 3); () }", "verified"),
+    ("{ let @Int = Random.random_int(nat_to_int(@Nat.0), 2); () }", "violated"),
+    ("if 1 > 2 then { let @Int = Random.random_int(2, 1); () } else { () }",
+     "violated"),
+])
+def test_repro_an_operation_owes_its_clause_at_the_known_values(
+    call: str, status: str,
+) -> None:
+    """An effect operation's precondition is asked as a built-in's is: over
+    the known values, and refused wherever no value of its arguments meets
+    it.  The record names the operation with its effect (#1502)."""
+    result = pipeline.verify(
+        "public fn f(@Unit -> @Unit) requires(true) ensures(true) "
+        f"effects(<IO, Random>) {{ {KNOWN_3}{call} }}\n")
+    rows = [o for o in result.obligations if o.kind == "call_pre"]
+    assert [o.status for o in rows] == [status]
+    if status == "violated":
+        said, = (d.description for d in result.diagnostics
+                 if d.error_code == "E501")
+        assert ("IO.exit" if "IO.exit" in call else "Random.random_int") in said

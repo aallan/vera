@@ -116,7 +116,7 @@ Host data larger than the arena (for example an argv list over
 
 | Vera operation | WASI 0.2 backing |
 |---|---|
-| `IO.print` / `IO.stderr` | `wasi:cli/stdout`, `wasi:cli/stderr` + `wasi:io/streams` (chunked at the 4096-byte `blocking-write-and-flush` cap) |
+| `IO.print` / `IO.stderr` | `wasi:cli/stdout`, `wasi:cli/stderr` + `wasi:io/streams` (the string's bytes as they are, chunked at the 4096-byte `blocking-write-and-flush` cap) |
 | `IO.read_stdin_byte` / `IO.read_key_byte` | `wasi:cli/stdin` + `wasi:io/streams` (one `blocking-read` of one byte per call; the module defines `IO.read_line` and `IO.read_char` over them: Chapter 9, Section 9.5.1) |
 | `IO.read_file` / `IO.write_file` / `IO.read_bytes` / `IO.write_bytes` | `wasi:filesystem/types` + `wasi:filesystem/preopens` (paths resolve against the first preopened directory; the adapter implements `IO.read_bytes` and `IO.write_bytes`, which move the bytes as they are, and the module defines `IO.read_file` and `IO.write_file` over them: Chapter 9, Section 9.5.1) |
 | `IO.args` | `wasi:cli/environment.get-arguments` (skips `argv[0]`) |
@@ -124,7 +124,7 @@ Host data larger than the arena (for example an argv list over
 | `IO.exit` | `wasi:cli/exit` (Section 13.6) |
 | `IO.sleep` | `wasi:clocks/monotonic-clock` + `wasi:io/poll.subscribe-duration` |
 | `IO.time` | `wasi:clocks/wall-clock.now` |
-| `Random.random_int` / `random_float` / `random_bool` | `wasi:random/random.get-random-u64` (rejection-sampled for unbiased ranges) |
+| `Random.random_bits` | `wasi:random/random.get-random-u64` (the module defines `Random.random_int`, `random_float` and `random_bool` over it: Chapter 12, Section 12.4.5) |
 
 The runtime trap channels (`contract_fail`, `trap`; Section 11.8.5)
 are also implemented by the adapter: a contract-violation message, or a
@@ -140,7 +140,7 @@ the program's.  Under another host the mark shows only as the message
 starting on a line of its own.
 
 The key a `Map` or `Set` hashes its `String` keys under (Section 9.4.3)
-comes from the adapter as well: two words of
+comes from the same place: two words of
 `wasi:random/random.get-random-u64`, drawn on the module's first `String`
 hash.  A component whose module hashes a `String` key imports
 `wasi:random`, which stock `wasmtime run` and `wasmtime serve` provide, and
@@ -170,6 +170,11 @@ pinned by tests:
 - **Exit codes degrade to 0/1.**  `wasi:cli/exit@0.2.0` carries only
   ok/err, so `IO.exit(3)` surfaces as exit status 1 under *any* stock
   wasip2 host, including `vera run --target wasi-p2`.
+- **The host ends the program at `IO.exit`.**  `wasi:cli/exit` does
+  not return, so the host stops the component inside the call and the
+  module's own `unreachable` after it (Chapter 11, Section 11.8.5) is
+  not reached.  A wasip2 host's stop is a trap to the component, so no
+  exception clause intercepts it.
 - **No structured trap frames.**  A trap's backtrace does not cross
   the component boundary as data (check 5 in `WASI.md`).  The
   trap *kind* and message are preserved (contract violations

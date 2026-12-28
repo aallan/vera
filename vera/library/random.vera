@@ -1,0 +1,91 @@
+-- Standard library: the Random operations defined in the module (spec 7.7.4,
+-- 9.1.2, 12.4.5).  random_op is the definition of Random.random_op: a host
+-- performs only Random.random_bits, 64 random bits as an Int, so what value
+-- some bits make is decided here, once.
+
+-- Random.random_int: low plus an offset drawn below the range's width by
+-- rejection, so every value is as likely as every other.  A range too wide
+-- for its width to be an Int is at least half of Int, and is drawn from
+-- whole words instead.
+private fn random_int(@Int, @Int -> @Int)
+  requires(@Int.1 <= @Int.0)
+  ensures(@Int.result >= @Int.1 && @Int.result <= @Int.0)
+  effects(<Random>)
+{
+  if @Int.1 <= 0 && @Int.0 >= @Int.1 + 9223372036854775807 then {
+    word_within(@Int.1, @Int.0, 128)
+  } else {
+    @Int.1 + offset_up_to(@Int.0 - @Int.1, 128)
+  }
+}
+where {
+  -- The first word between the bounds, of at most @Nat.0.
+  fn word_within(@Int, @Int, @Nat -> @Int)
+    requires(@Int.1 <= @Int.0)
+    ensures(@Int.result >= @Int.1 && @Int.result <= @Int.0)
+    decreases(@Nat.0)
+    effects(<Random>)
+  {
+    if @Nat.0 == 0 then {
+      @Int.1
+    } else {
+      let @Int = Random.random_bits(());
+      if @Int.0 >= @Int.2 && @Int.0 <= @Int.1 then {
+        @Int.0
+      } else {
+        word_within(@Int.2, @Int.1, @Nat.0 - 1)
+      }
+    }
+  }
+
+  -- The remainder of a word's low 63 bits by @Nat.1 + 1, from the first word
+  -- whose run of @Nat.1 + 1 values is whole, of at most @Nat.0.
+  fn offset_up_to(@Nat, @Nat -> @Nat)
+    requires(@Nat.1 < 9223372036854775807)
+    ensures(@Nat.result <= @Nat.1)
+    decreases(@Nat.0)
+    effects(<Random>)
+  {
+    if @Nat.0 == 0 then {
+      0
+    } else {
+      let @Nat = low_63_bits(Random.random_bits(()));
+      let @Nat = @Nat.0 % (@Nat.2 + 1);
+      if @Nat.1 - @Nat.0 <= 9223372036854775807 - @Nat.3 then {
+        @Nat.0
+      } else {
+        offset_up_to(@Nat.3, @Nat.2 - 1)
+      }
+    }
+  }
+
+  fn low_63_bits(@Int -> @Nat)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    if @Int.0 >= 0 then {
+      @Int.0
+    } else {
+      @Int.0 + 9223372036854775807 + 1
+    }
+  }
+}
+
+-- Random.random_float: a word's low 53 bits over 2^53.
+private fn random_float(@Unit -> @Float64)
+  requires(true)
+  ensures(true)
+  effects(<Random>)
+{
+  int_to_float(Random.random_bits(()) % 9007199254740992) / 9007199254740992.0
+}
+
+-- Random.random_bool: a word's low bit.
+private fn random_bool(@Unit -> @Bool)
+  requires(true)
+  ensures(true)
+  effects(<Random>)
+{
+  Random.random_bits(()) % 2 == 1
+}

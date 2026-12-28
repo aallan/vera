@@ -742,7 +742,7 @@ class TypeEnv:
             operations={},
         )
 
-        # Random effect — non-determinism via host imports.
+        # Random effect — non-determinism, from the host's random bits.
         # Functions using Random.* must declare effects(<Random>); the
         # type signature carries the non-determinism explicitly so
         # callers can audit it.  See #465.
@@ -750,20 +750,20 @@ class TypeEnv:
             name="Random",
             type_params=None,
             operations={
-                # random_int(low, high) → Int in inclusive range
-                # [low, high].  Caller must ensure low <= high.
-                "random_int": OpInfo(
-                    "random_int", (INT, INT), INT, "Random",
+                # 64 random bits, as the Int they are: all a host
+                # implements (#1502).
+                "random_bits": OpInfo(
+                    "random_bits", (UNIT,), INT, "Random",
                 ),
-                # random_float() → Float64 in [0.0, 1.0).  Unit
-                # argument erased at the WASM boundary.
-                "random_float": OpInfo(
-                    "random_float", (UNIT,), FLOAT64, "Random",
-                ),
-                # random_bool() → Bool.  Coin flip.
-                "random_bool": OpInfo(
-                    "random_bool", (UNIT,), BOOL, "Random",
-                ),
+                # The operations the standard library defines over it
+                # (`Random.random_int`, `Random.random_float`,
+                # `Random.random_bool`): each signature is its defining
+                # function's declaration in `vera/library/random.vera`.
+                **{
+                    op: OpInfo(op, sig.params, sig.ret, "Random")
+                    for op, sig in
+                    library_operation_signatures("Random").items()
+                },
             },
         )
 

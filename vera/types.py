@@ -727,6 +727,20 @@ def yields_no_value(ty: Type) -> bool:
     return base_type(ty) == NEVER
 
 
+#: The built-in effects whose row lets a function not return: an operation of
+#: type `Never` (`throw`, `exit`), or no promise to terminate.
+_MAY_NOT_RETURN = frozenset({"Exn", "IO", "Diverge"})
+
+
+def may_not_return(row: EffectRowType) -> bool:
+    """Whether a function of effect row *row* may, by its row, not return to
+    its caller.  A function of any other row is proved to terminate and has no
+    other way to leave, so it returns wherever it does not trap."""
+    return isinstance(row, ConcreteEffectRow) and (
+        row.row_var is not None
+        or any(e.name in _MAY_NOT_RETURN for e in row.effects))
+
+
 def wasm_representation(t: Type) -> str | None:
     """Map a Vera Type to its WAT value type string.
 

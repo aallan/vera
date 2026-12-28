@@ -331,7 +331,7 @@ class TestTheDecodersAreBoundsChecked:
     guard page, which is a ``SIGBUS`` in the HOST process — not a guest
     trap, not an exception, a dead interpreter.  ``_read_wasm_string``
     was given exactly this guard under #1145; these two were left
-    without one, and they are the readers ``decode_response_adt`` uses
+    without one, and they are the readers ``call_vera_response`` uses
     for the status, the headers pointer and the body ``(ptr, len)``.
 
     These cells NEVER provoke that fault.  They assert the guard turns
@@ -410,7 +410,7 @@ class TestTheDecodersAreBoundsChecked:
         """The whole family, not the two on the Response path.
 
         The first fix guarded `_read_i32_at` / `_read_bytes_at` because
-        those are what `decode_response_adt` uses.  That was the wrong
+        those are what `call_vera_response` uses.  That was the wrong
         boundary: `heap._read_i32` takes the same raw slice, and its offset
         is guest DATA rather than an allocator's answer, which is the
         property that makes a raw slice unsafe.  (`heap._read_f64`, on the

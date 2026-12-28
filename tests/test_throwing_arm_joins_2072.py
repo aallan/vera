@@ -24,6 +24,8 @@ of that fact.
 
 from __future__ import annotations
 
+import functools
+
 import pytest
 
 from tests import pipeline
@@ -32,14 +34,36 @@ pytestmark = pytest.mark.matrix(decides=["vera/smt.py", "vera/types.py"])
 
 FILE = "cell.vera"
 
+_EXITS = """\
+public fn exits(@Unit -> @Int)
+  requires(true)
+  ensures(true)
+  effects(<IO>)
+{
+  IO.exit(3)
+}
+"""
+
+
+@functools.cache
+def _exit_domain() -> str:
+    """The precondition of `IO.exit`, as its row states it.  A program here
+    that exits has that row beside the ones its cell is about (#1502)."""
+    verified = pipeline.verify(_EXITS, file=FILE)
+    [row] = [o for o in verified.obligations if o.kind == "call_pre"]
+    assert row.status == "verified", row
+    return row.expr_text
+
 
 def _rows(source: str, kind: str, fn: str = "f") -> list[str]:
-    """The statuses of *fn*'s rows of one kind, a trivial clause's apart."""
+    """The statuses of *fn*'s rows of one kind, apart from a trivial clause's
+    and from `IO.exit`'s own precondition."""
     verified = pipeline.verify(source, file=FILE)
     assert verified.checked.ok, [
         d.format() for d in verified.checked.diagnostics]
+    apart = {"true", _exit_domain()} if kind == "call_pre" else {"true"}
     return [o.status for o in verified.obligations
-            if o.fn_name == fn and o.kind == kind and o.expr_text != "true"]
+            if o.fn_name == fn and o.kind == kind and o.expr_text not in apart]
 
 
 # =====================================================================

@@ -889,9 +889,12 @@ private fn sum(@List<Int> -> @Int)
         # and `async_http_fanout.vera`, each called with a literal, and
         # `string_ops.vera`'s `string_slice` are proved: +4 T1, -4 T3:
         # 502/103/605 -> 506/99/605.
-        assert t1 == 506, f"Expected 506 T1, got {t1}"
+        # #1502: `Random.random_int` states that its bounds are in order, so
+        # `maximum_syntax.vera`'s `Random.random_int(1, 6)` owes that at the
+        # call, proved: +1 T1: 506/99/605 -> 507/99/606.
+        assert t1 == 507, f"Expected 507 T1, got {t1}"
         assert t3 == 99, f"Expected 99 T3, got {t3}"
-        assert total == 605, f"Expected 605 total, got {total}"
+        assert total == 606, f"Expected 606 total, got {total}"
         # Zero is the load-bearing value, not a vacuous one: every corpus
         # narrowing is now covered by an emitted guard, so any reappearance
         # is a REGRESSION in guard coverage rather than a new example.  The

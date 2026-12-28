@@ -81,7 +81,7 @@ Built-in effects:
 | `Exn<T>` | `throw` | Typed exceptions; `throw` never resumes (`Never` return type); handling is via `handle[Exn<T>]` syntax |
 | `Async` | `async`, `await` | `Future<T>` is zero-overhead at compile time; `async(Http.get/post(...))` runs concurrently on a host worker thread, all other shapes evaluate eagerly |
 | `HttpServer` | none (marker) | Verified HTTP handling: `vera serve` hosts a contract-checked `handle(Request -> Response)`; compiles to a wasi:http component with `--world server` |
-| `Random` | `random_int`, `random_float`, `random_bool` | Host randomness; rejection-sampled for unbiased ranges |
+| `Random` | `random_int`, `random_float`, `random_bool`, `random_bits` | The host supplies random bits; the module makes the values, rejection-sampled for unbiased ranges |
 | `Diverge` | none (marker) | Declares potential non-termination |
 | `Inference` | `complete` | LLM calls; `String → Result<String, String>`; provider selected by env var |
 | `DB` | `query`, `execute` | SQL against SQLite (chosen by `VERA_DB_URL`); the SQL argument must be literal-provenance (`E207`) with runtime values through `?` placeholders; rows are `Array<Array<Option<String>>>` (SQL `NULL` = `None`) |

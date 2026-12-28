@@ -79,9 +79,11 @@ def _nodes(node: object) -> Iterator[ast.Node]:
 
 
 #: Spec section 9.1.2: the function `io_op` in `io.vera` is the definition
-#: of the operation `IO.op`, so a qualified call `IO.op(...)` calls it.
+#: of the operation `IO.op`, so a qualified call `IO.op(...)` calls it, and
+#: `random_op` in `random.vera` that of `Random.random_op` (#1502).
 #: Stated here from the spec, not read from the compiler.
-_OPERATION_PREFIX = {"IO": "io_"}
+_OPERATION_PREFIX = {"IO": "io_", "Random": ""}
+_OPERATION_NAMES = {"IO": "io_", "Random": "random_"}
 
 
 def _called(node: object) -> set[str]:
@@ -102,7 +104,9 @@ def _head_of(name: str) -> str:
     """The contracts and effect row of a function that uses the library
     function *name*: an operation's definition needs its effect."""
     if _defines_operation(name):
-        return _HEAD.replace("effects(pure)", "effects(<IO>)")
+        effect = next(e for e, start in _OPERATION_NAMES.items()
+                      if name.startswith(start))
+        return _HEAD.replace("effects(pure)", f"effects(<{effect}>)")
     return _HEAD
 
 
@@ -110,7 +114,7 @@ def _defines_operation(name: str) -> bool:
     """Whether the library function *name* defines an effect operation
     (spec section 9.1.2) rather than being a built-in a program calls."""
     return any(name.startswith(prefix)
-               for prefix in _OPERATION_PREFIX.values())
+               for prefix in _OPERATION_NAMES.values())
 
 
 @functools.cache
@@ -582,6 +586,12 @@ USES: dict[str, tuple[str, int]] = {
     "io_read_char": (
         "match IO.read_char(()) { Ok(@String) -> "
         'if @String.0 == "x" then { 6 } else { 0 }, Err(@String) -> 0 }', 6),
+    # The Random operations defined over `Random.random_bits` (#1502), each
+    # read by what holds of every draw.
+    "random_int": ("Random.random_int(8, 8)", 8),
+    "random_float": (
+        "if Random.random_float(()) < 1.0 then { 3 } else { 0 }", 3),
+    "random_bool": ("if Random.random_bool(()) then { 2 } else { 2 }", 2),
 }
 
 #: The standard input every cell is run with, on both hosts, so a cell that
@@ -602,7 +612,7 @@ WAYS = ("direct", "via_library", "function_value", "contract", "generic")
 def _main(call: str) -> str:
     return (
         "public fn main(@Unit -> @Unit)\n  requires(true)\n  ensures(true)\n"
-        "  effects(<IO>)\n{\n"
+        "  effects(<IO, Random>)\n{\n"
         f"  IO.print(int_to_string({call}));\n  ()\n}}\n")
 
 
@@ -1786,6 +1796,16 @@ LIBRARY_VERIFIED: dict[str, dict[tuple[str, str], int]] = {
     "url_decode": {("verified", "requires"): 3, ("verified", "ensures"): 3,
                    ("tier3", "call_pre"): 3, ("tier3", "decreases"): 1,
                    ("verified", "int_overflow"): 8, ("verified", "nat_sub"): 2},
+    # #1502: `random_int` and its helpers.  Each redraw loop's fuel is a `Nat`
+    # the verifier cannot bound, so its `decreases` is checked where it runs.
+    "random_int": {("verified", "requires"): 4, ("verified", "ensures"): 4,
+                   ("tier3", "decreases"): 2, ("verified", "call_pre"): 4,
+                   ("verified", "int_overflow"): 9, ("verified", "nat_bind"): 5,
+                   ("verified", "div_zero"): 1, ("verified", "nat_sub"): 1},
+    "random_float": {("verified", "requires"): 1, ("verified", "ensures"): 1,
+                     ("verified", "div_zero"): 1},
+    "random_bool": {("verified", "requires"): 1, ("verified", "ensures"): 1,
+                    ("verified", "div_zero"): 1},
     # #1731: the two reads.  A read loop's fuel is a `Nat` the
     # verifier cannot bound, so its `decreases` is checked where it runs.
     "io_read_line": {("verified", "requires"): 3, ("verified", "ensures"): 3,

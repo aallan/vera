@@ -14,6 +14,7 @@ import enum
 import hashlib
 
 import contextlib
+import itertools
 import math
 import os
 import struct
@@ -21,15 +22,16 @@ import sys
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from fractions import Fraction
-from typing import TYPE_CHECKING, Any, Callable, Literal, NamedTuple, cast
+from typing import TYPE_CHECKING, Any, Callable, Literal, NamedTuple, TypeAlias, cast
 
 import z3
 
 from vera import ast, fold, naming, narrowing, patterns
 from vera.monomorphize import mangle_type_name
 from vera import carriers
+from vera.crossing import CarriedModel, Crossing
 from vera.regularity import RegularityIndex, adt_names_in
-from vera.builtin_domains import CallContract, call_contract
+from vera.builtin_domains import CallContract, call_contract, contract_owed
 from vera.lowering import compare_desugar, handled_body_runs_to_its_end
 from vera.slots import substitute_parameters
 from vera.naming import EMPTY_ALIAS_ENV, AliasEnv
@@ -47,6 +49,7 @@ from vera.types import (
     TypeVar,
     base_type,
     erases_to_unit,
+    may_not_return,
     yields_no_value,
     BOOL,
     FLOAT64,
@@ -234,33 +237,57 @@ class Counterexample:
 
 
 #: #1785: the counterexample block's one line when the fresh context did
-#: not reproduce the refutation (a timeout there, or a translation Z3
-#: refused).  The verdict, code, location and status stand as found.
+#: not reproduce the refutation (a timeout there, or a query that cannot be
+#: carried).  The verdict, code, location and status stand as found.
 WITHHELD_COUNTEREXAMPLE = (
     "A counterexample was found; its values are withheld because they "
     "could not be reproduced.")
 
 
-def solver_in_fresh_context(solver: z3.Solver, timeout_ms: int) -> z3.Solver:
-    """A solver in a new `z3.Context` holding *solver*'s assertions,
-    translated, with the budget *timeout_ms* (#1785).
+class FreshSolver(z3.Solver):  # type: ignore[misc]
+    """A solver in a context of its own, and the crossing its assertions came
+    by, which reads a model it finds in the context they came from."""
+
+    crossing: Crossing
+
+    def model_here(self, model: z3.ModelRef) -> CarriedModel:
+        """*model*, one of this solver's, read at the source's terms."""
+        return CarriedModel(self.crossing, model)
+
+
+def solver_in_fresh_context(
+    solver: z3.Solver, timeout_ms: int,
+) -> FreshSolver:
+    """A solver in a new `z3.Context` holding *solver*'s assertions, each
+    built again there, with the budget *timeout_ms* (#1785).
 
     Z3 numbers each term from its context's id generator, which hands
     freed ids back first, so in the shared context the ids a query's terms
     take, and with them the model Z3 picks among the satisfying ones,
     depend on every term the process freed before.  A new context has
-    freed none: its ids, and the model, are a function of the query.  So
+    freed none.  It also holds nothing but the query's own parts, which is
+    why the assertions cross by `vera.crossing.Crossing` and not by Z3's
+    ``translate``: that copies every data type the process ever declared,
+    and the search took another path for them (#2098).  Its ids, and the
+    model, are then a function of the query.  An assertion that cannot be
+    built raises `vera.crossing.CannotCarry`, a `z3.Z3Exception`, and no
+    solver is returned; each caller then answers that it does not know.  So
     every model a user is shown is read here: a refutation's
     (`SmtContext._check_refutation`) and the tester's input search
     (`vera.tester._generate_inputs_and_search`).  The `Float64` remainder
     search runs here too, verdict and all, since its rounds follow the
     model (`SmtContext._refined_in_fresh_context`, #2013)."""
     ctx = z3.Context()
-    fresh = z3.Solver(ctx=ctx)
+    fresh = FreshSolver(ctx=ctx)
     fresh.set("timeout", timeout_ms)
-    for assertion in solver.assertions():
-        fresh.add(assertion.translate(ctx))
+    fresh.crossing = Crossing(solver.ctx, ctx)
+    fresh.add(*fresh.crossing.there(solver.assertions()))
     return fresh
+
+
+#: A model of the shared context, or one found in a fresh context and read
+#: from the shared one.
+AnyModel: TypeAlias = "z3.ModelRef | CarriedModel"
 
 
 #: The uninterpreted symbol a `Float64` `%` over an operand the solver
@@ -464,6 +491,46 @@ def float_rem_band(
     return z3.Implies(in_band, rem == value)
 
 
+class _Met(NamedTuple):
+    """An application of ``vera_f64_rem`` at the arguments a model gave it.
+    The values are Python's: a term made during the search would move the
+    ids Z3 gives the search's own, and with them its path."""
+
+    app: z3.ExprRef
+    a: float
+    b: float
+    #: Whether `float_rem_term` reads the symbol there.
+    reads: bool
+
+
+def _model_at_a_met_point(
+    solver: z3.Solver, met: Sequence[Sequence[_Met]],
+) -> tuple[z3.CheckSatResult, z3.ModelRef | None]:
+    """The answer of a search that ran out (`refined_check`): `sat` with a
+    model of *solver*'s assertions at one of the points it *met*, else
+    `unknown`.
+
+    Each application's arguments are held at the values a model gave them,
+    and its value at the operator's own there (#2098).  So a model found
+    agrees with the definition, and is one of the query with premises to
+    spare.  No model there says nothing of the query, so nothing but `sat` is
+    read of the answer, and each point is asked in a scope of its own."""
+    for point in met:
+        solver.push()
+        try:
+            for app, at_a, at_b, reads in point:
+                a, b = (
+                    z3.FPVal(v, app.sort(), ctx=app.ctx) for v in (at_a, at_b))
+                solver.add(app.arg(0) == a, app.arg(1) == b)
+                if reads:
+                    solver.add(app == float_euclidean_rem(a, b))
+            if solver.check() == z3.sat:
+                return z3.sat, solver.model()
+        finally:
+            solver.pop()
+    return z3.unknown, None
+
+
 def refined_check(
     solver: z3.Solver, result: z3.CheckSatResult,
     apps: Sequence[z3.ExprRef] | None = None,
@@ -479,8 +546,10 @@ def refined_check(
     (`float_rem_band`), true of the operator, is added to the solver's
     current scope, and the solver asked again: `unsat` then is a proof,
     since every fact added is true.  Only a model that agrees everywhere it
-    reads the symbol is returned `sat`; past `_FLOAT_REM_ROUNDS` rounds the
-    answer is `unknown`.
+    reads the symbol is returned `sat`.  Where the solver cannot say, or past
+    `_FLOAT_REM_ROUNDS` rounds, the solver is asked for a model at the
+    arguments met on the way, with the true value at each
+    (`_model_at_a_met_point`): the answer is `unknown` where there is none.
 
     *apps* is every application the solver's assertions hold
     (`float_rem_apps`), for a caller that asks many times of one solver
@@ -497,14 +566,18 @@ def refined_check(
         apps = float_rem_apps(solver.assertions())
     if not apps:
         return z3.sat, model
+    met: list[list[_Met]] = []
     for _ in range(_FLOAT_REM_ROUNDS):
         wrong: list[z3.BoolRef] = []
+        point: list[_Met] = []
         for app in apps:
             a = model.eval(app.arg(0), model_completion=True)
             b = model.eval(app.arg(1), model_completion=True)
             va, vb = _fp_float(a), _fp_float(b)
-            if not (math.isfinite(va) and math.isfinite(vb) and vb != 0
-                    and abs(va) >= abs(vb)):
+            reads = (math.isfinite(va) and math.isfinite(vb) and vb != 0
+                     and abs(va) >= abs(vb))
+            point.append(_Met(app, va, vb, reads))
+            if not reads:
                 continue  # `float_rem_term` reads another branch there
             want = z3.simplify(float_euclidean_rem(a, b))
             got = model.eval(app, model_completion=True)
@@ -515,12 +588,15 @@ def refined_check(
                          else app.decl()(a, b) == want)
         if not wrong:
             return z3.sat, model
+        met.append(point)
         solver.add(*wrong)
         result = solver.check()
-        if result != z3.sat:
+        if result == z3.unsat:
             return result, None
+        if result != z3.sat:
+            break
         model = solver.model()
-    return z3.unknown, None
+    return _model_at_a_met_point(solver, met)
 
 
 class Point(NamedTuple):
@@ -537,6 +613,13 @@ class Point(NamedTuple):
     #: :data:`_END`.
     until: int
 
+
+#: The solver budget in milliseconds, capped by the run's own, of a question
+#: whose undecided answer is safe: whether a body's premises have a model
+#: (`verifier._PREMISE_CHECK_TIMEOUT_MS`), and whether a join has an exit
+#: (`SmtContext._no_run_takes_another_arm`).  A contradiction that propagates
+#: is refuted in single-digit milliseconds.
+SCREEN_TIMEOUT_MS = 250
 
 #: A number past every node of a body.
 _END = sys.maxsize
@@ -662,12 +745,17 @@ class SmtResult:
     refuted: Refuted = "input"
 
 
+#: A call that can owe a precondition at its site: of a function, by either
+#: spelling, or of an effect operation the library defines (#1502).
+CallNode = ast.FnCall | ast.ModuleCall | ast.QualifiedCall
+
+
 @dataclass
 class CallViolation:
     """Records a call site where a callee's precondition may not hold."""
 
     callee_name: str
-    call_node: ast.FnCall | ast.ModuleCall
+    call_node: CallNode
     precondition: ast.Requires
     counterexample: Counterexample | None = None
     #: A precondition in the caller's entry terms that the solver confirmed
@@ -815,7 +903,7 @@ class CallDemotion:
     """
 
     callee_name: str
-    call_node: ast.FnCall | ast.ModuleCall
+    call_node: CallNode
     precondition: ast.Requires
     #: The precondition holds, but only from a fact whose last point is past
     #: (`SmtResult`'s ``ended``, #2074).
@@ -835,7 +923,7 @@ class CallDischarge:
     """
 
     callee_name: str
-    call_node: ast.FnCall | ast.ModuleCall
+    call_node: CallNode
     precondition: ast.Requires
 
 
@@ -1501,6 +1589,17 @@ class SmtContext:
         #: rests (R4); a fact the verifier pushes beside them — a
         #: top-level `assert`'s, checked at run time — is not.
         self._branch_premise_ids: set[int] = set()
+        #: The joins and calls, by identity, that no run gets past though the
+        #: type does not say so (`_completed` and `_call_never_returns`
+        #: decide, `_never_returns` reads).
+        self._no_run_past: set[int] = set()
+        #: The joins and calls of which nothing is stated: it would leave the
+        #: function no run, by itself or with what is known of a built-in's
+        #: call (`_would_contradict`, `_completed`).
+        self._not_stated: set[int] = set()
+        #: Whether a query is made at the exit of the node under translation,
+        #: with the facts held there (`_leaves_no_run`).
+        self._at_exit = False
         #: Every branch condition nothing states (`stated`), each true where
         #: the run enters its branch; `_attempt_refutation` reads them.
         self._unstated: list[z3.BoolRef] = []
@@ -2323,7 +2422,7 @@ class SmtContext:
     def _record_call_demotion_for(
         self,
         callee_name: str,
-        call_node: ast.FnCall | ast.ModuleCall,
+        call_node: CallNode,
         contract: ast.Requires,
         *,
         ended: bool = False,
@@ -3027,7 +3126,8 @@ class SmtContext:
         if self._node_stack and self._point_order is not None:
             span = self._point_order[self._node_stack[-1]]
             return (span.point(span.exit),
-                    bool(self._expanding) and not self._at_run)
+                    self._at_exit
+                    or (bool(self._expanding) and not self._at_run))
         return (AFTER_BODY, True) if self._row_limit is None else self._row_limit
 
     @staticmethod
@@ -3547,13 +3647,14 @@ class SmtContext:
         with self.branch(else_runs):
             else_ = self.translate_expr(expr.else_branch, env)
 
-        ends = [self._ends_the_run(branch)
+        ends = [self._never_returns(branch)
                 for branch in (expr.then_branch, expr.else_branch)]
-        if all(ends):
-            return None
         if any(ends):
-            thrown, value = (cond, else_) if ends[0] else (z3.Not(cond), then)
-            return value if self._completed(expr, [thrown]) else None
+            thrown = [taken for taken, end in
+                      zip((cond, z3.Not(cond)), ends) if end]
+            if not self._completed(expr, thrown, returning=not all(ends)):
+                return None
+            return else_ if ends[0] else then
         if then is None or else_ is None:
             return None
         if not _sorts_agree(then, else_):
@@ -3576,21 +3677,42 @@ class SmtContext:
             return None
         return z3.If(cond, then, else_)
 
-    def _ends_the_run(self, arm: ast.Expr) -> bool:
-        """Whether *arm*, a branch of an `if` or an arm of a `match`, yields
-        no value, by the type the checker recorded for it
-        (`types.yields_no_value`): a `throw`, an `IO.exit`, a block or a join
-        that ends in one.  An arm that yields a value this translation cannot
-        state is not one, and leaves the join untranslated."""
+    def _has_type_never(self, expr: ast.Expr) -> bool:
+        """Whether the checker recorded a type for *expr* that says it yields
+        no value (`types.yields_no_value`)."""
         hook = self._recorded_type_hook
-        found = hook(arm) if hook is not None else None
+        found = hook(expr) if hook is not None else None
         return found is not None and yields_no_value(found)
+
+    def _never_returns(self, expr: ast.Expr) -> bool:
+        """Whether no run gets past *expr*, already translated: THE decision,
+        for an arm of a join and for every expression inside one.
+
+        Three things say so.  Its type is `Never`: a `throw`, an `IO.exit`,
+        a block or a join that ends in one.  It is a join or a call that no
+        run was found past (`_no_run_past`), whatever its type.  Or something
+        it always evaluates never returns (`_always_evaluated`).  What
+        follows such an expression is asked as what follows a `throw` is:
+        nothing is learned from its not having returned.
+
+        An arm that yields a value this translation cannot state is not one,
+        and leaves the join untranslated."""
+        stack: list[ast.Node] = [expr]
+        while stack:
+            node = stack.pop()
+            if id(node) in self._no_run_past or (
+                    isinstance(node, ast.Expr) and self._has_type_never(node)):
+                return True
+            stack.extend(_always_evaluated(node))
+        return False
 
     def _completed(
         self, expr: ast.IfExpr | ast.MatchExpr, thrown: list[z3.ExprRef],
+        *, returning: bool,
     ) -> bool:
-        """Learn, at the exit of the join *expr*, that no arm that ends the
-        run was taken, each one's condition given in *thrown* (#2072).
+        """Learn, at the exit of the join *expr*, that no arm that never
+        returns was taken, each one's condition given in *thrown* (#2072).
+        *returning* says that some other arm may return.
 
         The join's value is the other arms' alone, and this is what makes it
         so: a run has the value only past the join, and past it these
@@ -3601,21 +3723,152 @@ class SmtContext:
         there the fact ends with that body, and neither the clause, the code
         after the `handle` nor the `ensures` reads it.  With no `handle`
         around the join the `ensures` does, and a run that threw never
-        reaches one.  A join whose every arm ends the run has no exit, so it
-        does not ask: it has no value and learns nothing.
+        reaches one.
 
-        False, and nothing learned, where the fact cannot be held so: the
-        join has no point in the body (a contract's), or a condition reads a
-        stand-in.  A refutation past such a join would rest on the stand-in
-        letting the run through, and its value is not the solver's to choose
-        (#1696, R4), so the join stays a stand-in of its type."""
-        if self._point_of(expr) is None or any(
-                self._reads_a_stand_in(taken) for taken in thrown):
+        False, and nothing learned, where no run is past the join: every arm
+        never returns, or no arm that may return can run
+        (`_no_run_takes_another_arm`).  The join then never returns either,
+        and is recorded as such (`_never_returns`).  Its fact would say of
+        every run that it is not there, a contradiction where nothing around
+        the join is in doubt, and the premise screen (#1451) would report
+        the function's own premises as contradicting (#2083).  Decided once
+        for the function: the walks translate a join again, some without
+        what an `assert` before it established, and what no run gets past
+        on the path to it no run gets past in any of them.
+
+        False, and nothing learned, where only a known built-in value (#509)
+        leaves no run past the join and no branch around it avoids it.  The
+        join is not recorded: what a known value may change is
+        `_known_verdict`'s to say, so no fact learned here rests on one.
+
+        False too where the fact cannot be held: the join has no point in
+        the body (a contract's), or a condition reads a stand-in.  A
+        refutation past such a join would rest on the stand-in letting the
+        run through, and its value is not the solver's to choose (#1696,
+        R4), so the join stays a stand-in of its type."""
+        if self._point_of(expr) is None or id(expr) in self._no_run_past:
+            return False
+        if not returning:
+            self._no_run_past.add(id(expr))
+            return False
+        if any(self._reads_a_stand_in(taken) for taken in thrown):
+            return False
+        if self._no_run_takes_another_arm(thrown):
+            self._no_run_past.add(id(expr))
+            return False
+        if self._known_values and self._leaves_the_function_none(
+                expr, [z3.Not(taken) for taken in thrown]):
             return False
         with self.stamped_at(expr, entry=False):
             for taken in thrown:
                 self.assume(self._guard_fact(z3.Not(taken)))
         return True
+
+    def _no_run_takes_another_arm(self, thrown: list[z3.ExprRef]) -> bool:
+        """Whether the facts established at the exit of the join under
+        translation, on the path to it, leave no run that took an arm other
+        than those whose conditions are *thrown*.
+
+        Asked of the solver, so it does not matter what decides the arm: a
+        literal, a `requires`, an earlier `assert` or join, a constructor.
+        The facts of the returning arms are among those read, so an arm
+        whose own call never returns is left out too (`_leaves_no_run`)."""
+        return self._leaves_no_run([z3.Not(taken) for taken in thrown])
+
+    def _call_never_returns(
+        self, callee_info: Any, call_node: ast.FnCall | ast.ModuleCall,
+        facts: list[z3.ExprRef],
+    ) -> bool:
+        """Whether no run gets past the call *call_node*, *facts* being what
+        its callee promises of a run that does (#2083), and if so records it
+        for `_never_returns`: a guard that throws where `@Int.0 > 0`, before a
+        call that returns only there.
+
+        Asked only of a callee whose row lets it not return
+        (`types.may_not_return`).  Any other returns, so promises that leave
+        it no run contradict the function's premises, and the premise screen
+        says so (E539, spec §6.8.2).  A call in a contract has no point in
+        the body and is not asked about."""
+        if self._never_returns(call_node):
+            return True
+        if (self._point_of(call_node) is None
+                or not may_not_return(callee_info.effect)
+                or not self._leaves_no_run(facts)):
+            return False
+        self._no_run_past.add(id(call_node))
+        return True
+
+    def _would_contradict(
+        self, callee_info: Any, call_node: ast.FnCall | ast.ModuleCall,
+        facts: list[z3.ExprRef],
+    ) -> bool:
+        """Whether stating *facts*, everything the callee promises of a run
+        past the call, would leave the function no run at all, so that none
+        of them is stated (#2083).  Asked once of them all: asked of some, it
+        would let those be stated and make the answer turn on their order.
+
+        Each is held under the branches around the call (`_guard_fact`).
+        Where a run can avoid the call by one of those, the facts say that it
+        does, which is true and is no contradiction, and the code beside and
+        after the call in its arm is unreachable by them.  Where none can, they
+        would contradict what is established of the runs before the call.
+        Decided once, for the reason a join is (`_completed`).
+
+        A call that only a known built-in value (#509) leaves no run past is
+        not recorded as one that never returns, but where no run can avoid it
+        its facts are not stated either."""
+        if not (self._call_never_returns(callee_info, call_node, facts)
+                or (self._known_values
+                    and self._point_of(call_node) is not None
+                    and may_not_return(callee_info.effect))):
+            return False
+        return self._leaves_the_function_none(call_node, facts)
+
+    def _leaves_the_function_none(
+        self, node: ast.Node, facts: list[z3.ExprRef],
+    ) -> bool:
+        """Whether *facts*, learned at the exit of the join or call *node*,
+        leave the function no run whatever branch around it is taken, with
+        the known values stated.  Decided once for each node."""
+        if id(node) not in self._not_stated and self._leaves_no_run(
+                facts, by_any_branch=True):
+            self._not_stated.add(id(node))
+        return id(node) in self._not_stated
+
+    def _leaves_no_run(
+        self, facts: list[z3.ExprRef], *, by_any_branch: bool = False,
+    ) -> bool:
+        """THE question whether an expression has an exit, for a join and a
+        call alike: whether what is established at the exit of the node under
+        translation, on the path to it, has no model with *facts*, which hold
+        of every run past it.  An undecided answer is False.  With
+        *by_any_branch* the branches around the node are left open, so a run
+        that takes another is one.
+
+        That question alone, whose yes states less, reads the known values
+        (#509).  The other's yes makes an enclosing join learn that its arm
+        was not taken, which a question asked with the values withheld would
+        then read, so it is asked with them withheld itself.
+
+        A call's facts are read under its arguments' whole premise
+        (`in_range`), as a goal that any later query may rest on must be."""
+        saved = self._at_exit, self._path_conditions
+        self._at_exit = True
+        if by_any_branch:
+            self._path_conditions = list(itertools.takewhile(
+                lambda pc: pc.get_id() not in self._branch_premise_ids,
+                self._path_conditions))
+        try:
+            with (contextlib.nullcontext() if by_any_branch
+                  else self._values_withheld()), self._premises(
+                    z3.And(*facts), facts,
+                    Offered.ESTABLISHED, in_range=True):
+                self.solver.set(
+                    "timeout", min(SCREEN_TIMEOUT_MS, self._timeout_ms))
+                return bool(self.solver.check() == z3.unsat)
+        finally:
+            self.solver.set("timeout", self._timeout_ms)
+            self._at_exit, self._path_conditions = saved
 
     def _translate_handle(
         self, expr: ast.HandleExpr, env: SlotEnv,
@@ -4343,7 +4596,7 @@ class SmtContext:
         )
 
     def check_call_site(
-        self, call: ast.FnCall | ast.ModuleCall, env: SlotEnv,
+        self, call: CallNode, env: SlotEnv,
     ) -> None:
         """Obligate *call*'s precondition at this site, in *env* (#1480 review).
 
@@ -4359,9 +4612,11 @@ class SmtContext:
         The outcome goes to the three lists every call-site precondition uses,
         with their dedup, so a call both reach is one record: a built-in's
         declared clause (`_check_builtin_clause`), or a user callee's
-        `requires` (`_check_callee_precondition`).  A call with neither — any
-        other built-in, an effect operation — obligates nothing here; its
-        arguments are the walk's to reach.
+        `requires` (`_check_callee_precondition`).  An effect operation the
+        library defines owes its definition's clause (#1502), and only this
+        check asks for it: translation gives the operation no term.  A call
+        with neither — any other built-in or operation — obligates nothing
+        here; its arguments are the walk's to reach.
 
         Every check made here is one #1480 records, so none of them refuses
         on a value the verifier cannot state (§6.4.2): over a placeholder
@@ -4376,6 +4631,11 @@ class SmtContext:
         the walk enters without its values.
         """
         info: Any
+        if isinstance(call, ast.QualifiedCall):
+            contract = contract_owed(call)
+            if contract is not None:
+                self._check_builtin_clause(contract, call, env)
+            return
         if not isinstance(call, ast.FnCall):
             return
         if self._resolves_to_builtin(call.name):
@@ -4458,7 +4718,7 @@ class SmtContext:
 
     def _violation_clause(
         self, callee_info: Any, precondition: ast.Expr | None,
-        call_node: ast.FnCall | ast.ModuleCall, goal: z3.ExprRef,
+        call_node: CallNode, goal: z3.ExprRef,
         env: SlotEnv | None, counterexample: Counterexample | None,
     ) -> str | None:
         """The E501 fix's clause for a refuted call (#1858), asked of
@@ -4472,7 +4732,8 @@ class SmtContext:
                     counterexample)
 
     def _check_builtin_clause(
-        self, contract: CallContract, call: ast.FnCall, env: SlotEnv,
+        self, contract: CallContract, call: ast.FnCall | ast.QualifiedCall,
+        env: SlotEnv,
     ) -> dict[int, z3.ExprRef | None]:
         """Obligate *contract*, the clause a call of this built-in owes, at
         this call site (#1480).
@@ -4497,6 +4758,8 @@ class SmtContext:
         """
         if len(call.args) != len(contract.params):
             return {}
+        callee_name = (f"{call.qualifier}.{call.name}"
+                       if isinstance(call, ast.QualifiedCall) else call.name)
         predicate = substitute_parameters(
             contract.requires.expr, contract.params, call.args,
             contract.aliases, contract.forall_vars,
@@ -4505,7 +4768,7 @@ class SmtContext:
                        if predicate is not None else (None, {}))
         if goal is None or goal.sort() != z3.BoolSort():
             self._record_call_demotion_for(
-                call.name, call, contract.requires)
+                callee_name, call, contract.requires)
             return terms
         result = self.check_valid(goal, [], builtin_call=True)
         if result.status == "verified":
@@ -4513,7 +4776,7 @@ class SmtContext:
                        and _same_call_site(ok.call_node, call)
                        for ok in self._call_discharges):
                 self._call_discharges.append(CallDischarge(
-                    callee_name=call.name, call_node=call,
+                    callee_name=callee_name, call_node=call,
                     precondition=contract.requires,
                 ))
             return terms
@@ -4526,14 +4789,14 @@ class SmtContext:
             # guarantee, and an `assume` about the value still discharges
             # it.
             self._record_call_demotion_for(
-                call.name, call, contract.requires,
+                callee_name, call, contract.requires,
                 ended=result.status == "ended")
             return terms
         if not any(v.precondition is contract.requires
                    and _same_call_site(v.call_node, call)
                    for v in self._call_violations):
             self._call_violations.append(CallViolation(
-                callee_name=call.name, call_node=call,
+                callee_name=callee_name, call_node=call,
                 precondition=contract.requires,
                 counterexample=result.counterexample,
                 clause=self._violation_clause(
@@ -5303,11 +5566,20 @@ class SmtContext:
         result unestablished (``_call_result_note_hook``, asked before any
         of them is read) each is held apart, in the form it would be
         assumed in, owned by the narrowings the result is made from, and a
-        proof that needs one is disclosed rather than proved."""
+        proof that needs one is disclosed rather than proved.
+
+        Whether they are stated is asked once, of all of them together, when
+        each is known (`_would_contradict`): a call no run gets past states
+        none, in whatever order its callee writes them.  Until then a later
+        one is translated with the earlier ones as premises, and what its
+        translation learns, such as the `ensures` of a call written in it,
+        holds under them (`_supposing`)."""
         if self._call_result_note_hook is not None:
             self._call_result_note_hook(call_node, ret_var, self)
         owners = self.narrowed_ids_in(ret_var)
         held = owners if owners & self._unestablished_ids else None
+
+        promised: list[z3.ExprRef] = []
 
         def take(fact: z3.ExprRef) -> None:
             # What the callee promises of the result is not stated whole
@@ -5315,14 +5587,14 @@ class SmtContext:
             # the result (R4, #2097).
             if self._mentions_stand_in(fact):
                 self._taint(ret_var, by_ensures=True)
-            if held is None:
-                self.assume(self._guard_fact(fact))
-            else:
+            if held is not None:
                 self.withhold_narrowed([self._guard_fact(fact)], held)
                 if self._narrowed_withheld_hook is not None:
                     self._narrowed_withheld_hook()
+            else:
+                promised.append(self._guard_fact(fact))
 
-        # Assume callee postconditions about the return variable
+        # Read the callee postconditions about the return variable
         saved_result = self._result_var
         self._result_var = ret_var
         for contract in callee_info.contracts:
@@ -5332,14 +5604,15 @@ class SmtContext:
                 continue
             # #1208: the postcondition is the CALLEE's expression too — same
             # namespace as the precondition above and the stack it reads.
-            with self._callee_contract_scope(callee_info, call):
+            with (self._callee_contract_scope(callee_info, call),
+                  self._supposing(promised)):
                 z3_post = self.translate_expr(contract.expr, callee_env)
             if z3_post is not None:
                 take(z3_post)
         self._result_var = saved_result
 
-        # #746: a refined return type is an implicit postcondition — assume
-        # its predicate on the fresh call result so a caller can rely on a
+        # #746: a refined return type is an implicit postcondition — promise
+        # its predicate of the fresh call result so a caller can rely on a
         # verified refined return (the producing function discharges the
         # predicate at its return position).  Only the 5 statically-modelled
         # primitive bases (Int/Nat/Bool/Float64/String) have a substitutable
@@ -5370,7 +5643,8 @@ class SmtContext:
             # no term for states its translatable part, the rest standing in;
             # the result is then a value whose type is not fully stated, and
             # no refutation rests on it (R4; #1470 at a refined return).
-            with self._callee_contract_scope(callee_info, call):
+            with (self._callee_contract_scope(callee_info, call),
+                  self._supposing(promised)):
                 facts = self._type_facts(ret_var, callee_info.return_type)
             for fact in facts:
                 take(fact)
@@ -5389,18 +5663,41 @@ class SmtContext:
         # result at every position, its range and a `Nat` inside it (#1963),
         # through the same gate; assumed here, each is stamped at the call's
         # exit, so no row at or before the call reads it (#1925).
+        kept_from = len(self._narrowed_facts)
         if self._call_result_facts_hook is not None:
             withheld_from = len(self._tainted_facts)
-            kept_from = len(self._narrowed_facts)
-            for fact in self._call_result_facts_hook(
-                    callee_info, call_node, ret_var, self):
-                self.assume(self._guard_fact(fact))
+            with self._supposing(promised):
+                of_type = self._call_result_facts_hook(
+                    callee_info, call_node, ret_var, self)
+            promised.extend(self._guard_fact(fact) for fact in of_type)
             # The hook's gate keeps them where the result's own narrowing is
             # checked and withholds them where the result is noted
             # unestablished, as it read them either way; held as the
             # returned ones are assumed, under the branch and the call's
             # binding.
             self._hold_published(kept_from, withheld_from, self._guard_fact)
+
+        # The kept ones are premises already, and promises like the rest.
+        kept = [fact for fact, _, _ in self._narrowed_facts[kept_from:]]
+        if (promised or kept) and self._would_contradict(
+                callee_info, call_node, [*promised, *kept]):
+            del self._narrowed_facts[kept_from:]
+            return
+        for fact in promised:
+            self.assume(fact)
+
+    @contextlib.contextmanager
+    def _supposing(self, facts: Sequence[z3.ExprRef]) -> Iterator[None]:
+        """Translate under *facts*, not yet assumed: each is a premise of
+        every query made here, and what is learned here holds under them
+        (`_guard_fact`), so it says nothing where they are not assumed after
+        all."""
+        depth = len(self._path_conditions)
+        self._path_conditions.extend(facts)
+        try:
+            yield
+        finally:
+            del self._path_conditions[depth:]
 
     # -----------------------------------------------------------------
     # Stand-ins: what the translation has no term for (#1696)
@@ -6256,11 +6553,11 @@ class SmtContext:
         # stamped at its body's entry, which is after every row of the arms
         # before it in evaluation order: those rows do not read them.
         #
-        # The last arm is the default, and an arm that ends the run is no arm
-        # of the value (#2072): it is read for what it checks and learns, and
-        # its condition is false past the join, whether or not the other
+        # The last arm is the default, and an arm that never returns is no
+        # arm of the value (#2072): it is read for what it checks and learns,
+        # and its condition is false past the join, whether or not the other
         # arms' value has a term (a `()` has none).
-        ends = [self._ends_the_run(arm.body) for arm in arms]
+        ends = [False] * len(arms)
         result: z3.ExprRef | None = None
         stated = True
         for index in reversed(range(len(arms))):
@@ -6271,21 +6568,24 @@ class SmtContext:
                 expr, scrutinee, readings, index, env)
             if not entered:
                 return None
+            ends[index] = self._never_returns(arms[index].body)
             if ends[index]:
                 continue
             if body is None:
-                if not any(ends):
-                    return None
+                if not any(self._has_type_never(node) for arm in arms
+                           for node in fold.walk(arm.body)
+                           if isinstance(node, ast.Expr)):
+                    return None  # no arm can be one that never returns
                 stated = False
             elif stated:
                 result = body if result is None else z3.If(cond, body, result)
-        if all(ends):
-            return None
         if any(ends) and not (
-                all(readings[i].exact for i, end in enumerate(ends) if end)
+                (all(ends) or all(
+                    readings[i].exact for i, end in enumerate(ends) if end))
                 and self._completed(expr, [
                     self.arm_condition(readings, i)
-                    for i, end in enumerate(ends) if end])):
+                    for i, end in enumerate(ends) if end],
+                    returning=not all(ends))):
             return None
         return result if stated else None
 
@@ -7111,7 +7411,7 @@ class SmtContext:
         offered: Offered,
         keep_premises: bool = False,
     ) -> tuple[SmtResult,
-               tuple[z3.AstVector, z3.ModelRef, frozenset[str]] | None]:
+               tuple[z3.AstVector, AnyModel, frozenset[str]] | None]:
         """The refutation asked of the solver (`_check_refutation` gives the
         rest), and where *keep_premises* asks for it and the answer is a
         refutation its model alone decides, its basis (#2013): the
@@ -7150,7 +7450,7 @@ class SmtContext:
             # `@Int.0 >= 0`).  Affects E502 / E503 / call-site precondition
             # diagnostics alike.
             ce: Counterexample | None = None
-            model: z3.ModelRef | None = None
+            model: AnyModel | None = None
             # #1978: a refutation whose model `vera_f64_rem` never agreed
             # with is undecided, Tier 3 behind the operation's guard.
             unrefined = False
@@ -7329,7 +7629,7 @@ class SmtContext:
                 or const.decl().name().startswith("_opaque_"))
 
     def _model_stand_ins(
-        self, model: z3.ModelRef,
+        self, model: AnyModel,
     ) -> list[tuple[z3.ExprRef, z3.ExprRef]]:
         """The stand-ins *model* gives a value, with the value."""
         if not self._opaque_tainted:
@@ -7340,7 +7640,8 @@ class SmtContext:
                 continue
             const = decl()
             if self._is_stand_in_const(const):
-                out.append((const, model.eval(const, model_completion=True)))
+                out.append((const, model.evaluate(
+                    const, model_completion=True)))
         return out
 
     @contextlib.contextmanager
@@ -7425,7 +7726,7 @@ class SmtContext:
 
     def _chosen_for_a_stand_in(
         self, goal: z3.ExprRef, assumptions: list[z3.ExprRef],
-        offered: Offered, model: z3.ModelRef, *, in_range: bool,
+        offered: Offered, model: AnyModel, *, in_range: bool,
     ) -> tuple[Literal["free", "pinned", "chosen"], frozenset[str]]:
         """Whether the refutation *model* witnesses rests on a value the
         solver CHOSE for a term no refutation may rest on (#1696, R4): a
@@ -7500,7 +7801,7 @@ class SmtContext:
 
     def _refined_in_fresh_context(
         self,
-    ) -> tuple[z3.CheckSatResult, z3.ModelRef | None, Counterexample | None]:
+    ) -> tuple[z3.CheckSatResult, CarriedModel | None, Counterexample | None]:
         """The `Float64` remainder search (`refined_check`) over the
         refutation on the solver now, run in a fresh context (#2013).
 
@@ -7509,49 +7810,45 @@ class SmtContext:
         rounds, each longer than the last, depend on the model: the same
         query took four rounds in one process and ran out of its budget in
         another.  In a fresh context they are a function of the query.  The
-        verdict, the model the stand-in test reads (translated into the
-        shared context) and the counterexample shown all come from this one
-        search.  Where Z3 refuses the translation, the search runs in the
-        shared context as it did before, its counterexample read as
-        `_reproduced_counterexample` reads one."""
+        verdict, the model the stand-in test reads (through the crossing,
+        `CarriedModel`) and the counterexample shown all come from this one
+        search.  A query that cannot be carried there is `unknown`, so its
+        obligation is Tier 3: a search in the shared context would answer
+        for the process's history (#2098)."""
         try:
             fresh = solver_in_fresh_context(self.solver, self._timeout_ms)
             found, fresh_model = refined_check(fresh, fresh.check())
-            model = (fresh_model.translate(self.solver.ctx)
-                     if found == z3.sat and fresh_model is not None
-                     else None)
+            if found != z3.sat or fresh_model is None:
+                return found, None, None
+            model = fresh.model_here(fresh_model)
+            # Every value read of the model later is read here first: one
+            # that cannot come back makes the answer `unknown` too.
+            self._model_stand_ins(model)
+            return found, model, self._extract_counterexample(model)
         except z3.Z3Exception:
-            found, model = refined_check(self.solver, z3.sat)
-            ce = (self._reproduced_counterexample()
-                  if found == z3.sat else None)
-            return found, model, ce
-        if model is None:
-            return found, None, None
-        return found, model, self._extract_counterexample(model)
+            return z3.unknown, None, None
 
     def _reproduced_counterexample(self) -> Counterexample:
         """The counterexample of the refutation on the solver now, read
         from a model found in a fresh context (#1785), so a function of the
         query and not of the process's history.  The shared context's
         model decided the verdict and is never shown: where the fresh check
-        is not `sat` or Z3 refuses the translation, the values are
+        is not `sat` or the query cannot be carried, the values are
         withheld (:data:`WITHHELD_COUNTEREXAMPLE`)."""
         try:
             fresh = solver_in_fresh_context(self.solver, self._timeout_ms)
             # #1978: the fresh model is checked against `vera_f64_rem`'s
             # definition as the shared one was.
             found, fresh_model = refined_check(fresh, fresh.check())
-            model = (fresh_model.translate(self.solver.ctx)
-                     if found == z3.sat and fresh_model is not None
-                     else None)
+            if found == z3.sat and fresh_model is not None:
+                return self._extract_counterexample(
+                    fresh.model_here(fresh_model))
         except z3.Z3Exception:
-            model = None
-        if model is None:
-            return Counterexample(values={}, shown=(), withheld=True)
-        return self._extract_counterexample(model)
+            pass
+        return Counterexample(values={}, shown=(), withheld=True)
 
     def _extract_counterexample(
-        self, model: z3.ModelRef
+        self, model: AnyModel
     ) -> Counterexample:
         """The refutation *model* read at this context's inputs (#1871).
 
@@ -7584,7 +7881,7 @@ class SmtContext:
             values=values, shown=tuple(sorted(shown)), result=result)
 
     def _input_text(
-        self, model: z3.ModelRef, value: z3.ExprRef, ty: Type,
+        self, model: AnyModel, value: z3.ExprRef, ty: Type,
     ) -> str:
         """*value*, an input of type *ty*, as its literal, or the no-literal
         note: a type whose values the solver models by a sort of their own
@@ -7611,7 +7908,7 @@ class SmtContext:
             text = None
         return text if text is not None else NO_LITERAL
 
-    def _array_reader(self, model: z3.ModelRef) -> literals.ArrayReader:
+    def _array_reader(self, model: AnyModel) -> literals.ArrayReader:
         """How :func:`vera.literals.z3_text` reads an `Array` value in
         *model*: its length and first elements, through the observer
         functions this context minted for its sort.  A function the context
@@ -7713,6 +8010,8 @@ class SmtContext:
         self._tainted_ids.clear()
         self._by_ensures_ids.clear()
         self._branch_premise_ids.clear()
+        self._no_run_past.clear()
+        self._not_stated.clear()
         self._unstated.clear()
         self._id_holders.clear()
         self._path_conditions.clear()
@@ -7834,6 +8133,22 @@ def _resumes_in_tail_position(clause: ast.HandlerClause) -> bool:
     return (isinstance(body, ast.Block) and not body.statements
             and isinstance(body.expr, ast.FnCall)
             and body.expr.name == "resume" and len(body.expr.args) == 1)
+
+
+def _always_evaluated(node: ast.Node) -> tuple[ast.Node, ...]:
+    """The parts of *node* that every run past it has evaluated to their end:
+    all but a branch of an `if`, an arm of a `match`, the right operand of
+    `&&`, `||` or `==>`, a closure's body, a handler's clause, and a handled
+    body that a `throw` leaves for its clause (`_may_stop_early`)."""
+    if isinstance(node, ast.IfExpr):
+        return (node.condition,)
+    if isinstance(node, ast.MatchExpr):
+        return (node.scrutinee,)
+    if isinstance(node, ast.BinaryExpr) and node.op in BOOL_OPS:
+        return (node.left,)
+    early = {id(child) for child in _may_stop_early(node)}
+    return tuple(child for child in fold.children(node)
+                 if id(child) not in early)
 
 
 def _identity(node: ast.Node) -> Any:

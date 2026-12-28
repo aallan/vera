@@ -650,48 +650,36 @@ public fn main(@Unit -> @Unit)
     def test_tee_flushes_each_write(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """Each IO.print call flushes sys.stdout immediately.
+        """Each IO.print call reaches the device before the next one.
 
         The whole point of the fix is real-time output — buffering at
         the Python io layer would defeat it just as effectively as
         buffering at the WASM layer did.  Pin the per-write flush by
-        counting flush calls against IO.print calls.
+        recording what arrives beneath a buffered stdout, write by write.
         """
         path = tmp_path / "flush.vera"
         path.write_text(self._ANIM_PROGRAM, encoding="utf-8")
 
-        flush_count = 0
-        write_count = 0
-        original_write = __import__("sys").stdout.write
-        original_flush = __import__("sys").stdout.flush
+        arrived: list[bytes] = []
 
-        def counting_write(s: str) -> int:
-            nonlocal write_count
-            if "frame" in s:
-                write_count += 1
-            return original_write(s)
+        class Device(io.RawIOBase):
+            def writable(self) -> bool:
+                return True
 
-        def counting_flush() -> None:
-            nonlocal flush_count
-            flush_count += 1
-            original_flush()
+            def write(self, data: object) -> int:
+                arrived.append(bytes(data))  # type: ignore[call-overload]
+                return len(arrived[-1])
 
         import sys as _sys
-        monkeypatch.setattr(_sys.stdout, "write", counting_write)
-        monkeypatch.setattr(_sys.stdout, "flush", counting_flush)
+        monkeypatch.setattr(_sys, "stdout", io.TextIOWrapper(
+            io.BufferedWriter(Device()), encoding="utf-8"))
 
         rc = cmd_run(str(path))
 
         assert rc == 0
-        # Three IO.print("frame N\\n") calls => three live writes...
-        assert write_count == 3, f"expected 3 live writes, got {write_count}"
-        # ...and at least three flushes (one per live write; the
-        # cmd_run trailing "no closing newline needed" branch may
-        # flush once more, but never fewer than the per-write flushes).
-        assert flush_count >= 3, (
-            f"expected at least 3 flushes (one per IO.print), got "
-            f"{flush_count}"
-        )
+        frames = [data for data in arrived if b"frame" in data]
+        assert len(frames) == 3, arrived
+        assert all(data.count(b"frame") == 1 for data in frames), arrived
 
     def test_default_execute_does_not_tee(
         self, tmp_path: Path, capsys: CaptureFixture[str],
@@ -1870,22 +1858,20 @@ class TestHostPrintInvalidUtf8589:
     UTF-8-decode paths.
 
     The decode invariant now lives in ONE place —
-    ``vera.runtime.text.safe_utf8_decode`` (#592) — whose sole direct caller is
-    the shared ``_slice_and_decode`` helper (``vera/runtime/heap.py``).  The
-    two WASM-memory string readers — ``_read_wasm_string`` and
-    ``_read_string_export`` there — both delegate to
-    it, as do the host imports that decode user Strings (``host_print`` /
-    ``host_stderr`` / ``host_contract_fail``) plus the String-return extractor
-    (which route through the readers), so no ``.decode(...)`` call survives
-    outside ``_slice_and_decode``.  The unit
+    ``vera.runtime.text.safe_utf8_decode`` (#592).  The two WASM-memory string
+    readers, ``_read_wasm_string`` and ``_read_string_export`` in
+    ``vera/runtime/heap.py``, reach it through ``_slice_and_decode``, and so
+    does whatever reads through them (``host_contract_fail``, the
+    String-return extractor).  ``host_print`` and ``host_stderr`` capture
+    bytes, and the capture is decoded by it once, when it is read (#1731,
+    ``tests/test_output_bytes_1731.py``).  The unit
     test pins the helper; two end-to-end tests wire the *real* readers through
     a synthetic WAT module and assert no Python ``UnicodeDecodeError`` escapes
     the trampoline (a strict decode would) — which transitively covers the host
     imports / extractor that route through them.  A third end-to-end test keeps
     a mirrored ``host_print`` closure to pin the wasmtime-trampoline fact itself
     (that a strict host decode escapes as a "python exception" cause); it does
-    not exercise production code, since ``host_print`` now delegates to
-    ``_read_wasm_string``.  This centralisation retired the six per-site
+    not exercise production code, since ``host_print`` decodes nothing.  This centralisation retired the six per-site
     structural source-grep tests that predated it.
     """
 
@@ -2341,32 +2327,38 @@ class TestHostSleepKeyboardInterrupt:
     def test_keyboard_interrupt_handled_centrally_not_per_import(
         self,
     ) -> None:
-        """Structural assertion for the #599 relocation: the per-import
-        ``_VeraExit(130)`` guards are gone and the single centralized
-        ``except KeyboardInterrupt`` handler lives at the ``execute()``
-        call site.  Survives refactors that move host-import bodies into
-        helpers, as long as the SIGINT mapping stays centralized.
+        """Structural assertion for the #599 relocation: the executable
+        code of ``vera/codegen/api.py`` holds exactly one ``except
+        KeyboardInterrupt``, the central handler after ``execute()``'s
+        call of the program, so no host import body catches a Ctrl-C.
+        Survives refactors that move host-import bodies into helpers, as
+        long as the SIGINT mapping stays centralized.
         """
         from pathlib import Path
         api_src = (
             Path(__file__).parent.parent / "vera/codegen/api.py"
         ).read_text(encoding="utf-8")
 
-        # The four per-host-import launder guards must be gone.  Their
-        # signature was the `raise _VeraExit(130)` statement in
-        # executable code.  Strip full-line comments first so the
-        # surviving history-describing mentions (which legitimately
-        # quote the old `raise _VeraExit(130)` form) don't trip the
-        # assertion — only an actual `raise` statement should fail it.
+        # Full-line comments are stripped first: several name the handler
+        # without being one.
         code_only = "\n".join(
             ln for ln in api_src.splitlines()
             if not ln.lstrip().startswith("#")
         )
-        assert "raise _VeraExit(130)" not in code_only, (
-            "The per-host-import `raise _VeraExit(130)` guards must be "
-            "removed (#599) — KeyboardInterrupt now propagates to the "
-            "centralized handler in execute() instead of being "
-            "laundered into _VeraExit at each blocking call."
+        handlers = [
+            m.start() for m in re.finditer(
+                r"^\s*except\b[^:]*\bKeyboardInterrupt\b", code_only,
+                re.MULTILINE)
+        ]
+        call_site = code_only.index(
+            "raw_result = call_export(ic, func, call_args)")
+        assert len(handlers) == 1 and handlers[0] > call_site, (
+            "vera/codegen/api.py must catch KeyboardInterrupt exactly once, "
+            "after execute()'s call of the program (#599); found "
+            f"{len(handlers)} handler(s), "
+            f"{sum(at < call_site for at in handlers)} of them before that "
+            "call, where the host imports are.  A host import must let a "
+            "Ctrl-C propagate to the central handler."
         )
 
         # host_sleep must no longer wrap time.sleep in a try/except.
@@ -2391,8 +2383,7 @@ class TestHostSleepKeyboardInterrupt:
         # The ExecuteResult(exit_code=130) return sits after the
         # handler's (long) rationale comment.  A forward window is
         # safe here: the only `exit_code=130` literal in the whole
-        # file is this handler (the IO.exit handler above uses
-        # `exit_code=exit_exc.code`, not the literal 130).
+        # file is this handler (an exit's own code is a variable).
         assert "exit_code=130" in exec_body[ki_idx:ki_idx + 2500], (
             "execute()'s KeyboardInterrupt handler must return "
             "ExecuteResult(exit_code=130) (conventional SIGINT code)."
@@ -2473,8 +2464,8 @@ public fn main(@Unit -> @Unit)
         # output preserved across the trap, per the #522 contract).
         assert "before sleep" in exec_result.stdout, (
             "Pre-sleep IO.print output should be preserved in "
-            "ExecuteResult.stdout even when the program exits via "
-            "_VeraExit(130) (#522 trap-preservation contract)."
+            "ExecuteResult.stdout even when an interrupt ends the program "
+            "with exit code 130 (#522 trap-preservation contract)."
         )
         # The IO.print("after sleep") should NOT have executed.
         assert "after sleep" not in exec_result.stdout, (
@@ -2908,15 +2899,16 @@ class _BindingFault(Exception):
 
 
 #: What the binding says, which is the instruction the user needs.
-_BINDING_SAYS = "random_int: the host's own sentence"
+_BINDING_SAYS = "random_bits: the host's own sentence"
 
 
 def _raise_from_random_int(monkeypatch: pytest.MonkeyPatch, exc: BaseException) -> None:
-    """`Random.random_int`'s binding raises *exc* from the call it makes."""
-    def refuse(_low: int, _high: int) -> int:
+    """`Random.random_bits`'s binding, which `Random.random_int` draws
+    through, raises *exc* from the call it makes."""
+    def refuse() -> int:
         raise exc
 
-    monkeypatch.setattr("random.randint", refuse)
+    monkeypatch.setattr("vera.runtime.random.random_word", refuse)
 
 
 class TestHostCallbackErrorSurface1302:
@@ -2946,7 +2938,7 @@ class TestHostCallbackErrorSurface1302:
     both now reach the user in the same shape.
     """
 
-    # `Random.random_int`'s binding is the route: an exception it raises
+    # `Random.random_bits`'s binding is the route: an exception it raises
     # escapes the guest invocation as an ordinary Python exception.  The
     # classifier's reach is not limited to this route: it converts anything
     # escaping the guest invocation, and the unit tests below drive it
@@ -3185,7 +3177,7 @@ class TestHostCallbackBaseExceptionBoundary1302:
     conversion sits on.
 
     Both raise from inside a real host callback rather than from a
-    synthetic harness, by monkeypatching the function the ``random_int``
+    synthetic harness, by monkeypatching the function the ``random_bits``
     binding calls per call, so the exception travels the true path: through
     wasmtime's trampoline and out of ``func(store, *call_args)``.
     """

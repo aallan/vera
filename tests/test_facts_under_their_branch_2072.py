@@ -482,9 +482,12 @@ def test_repro_an_inline_throw_after_an_inexact_arm() -> None:
 
 
 def _row_of(source: str, kind: str, text: str,
-            budget_s: float | None = None) -> str:
-    """The status of `f`'s one *kind* row over *text*."""
-    verified = pipeline.verify(source, file=FILE, budget_s=budget_s)
+            budget_s: float | None = None,
+            timeout_ms: int | None = None) -> str:
+    """The status of `f`'s one *kind* row over *text*, each query within
+    *timeout_ms* where one is given."""
+    verified = pipeline.verify(
+        source, file=FILE, budget_s=budget_s, timeout_ms=timeout_ms)
     assert verified.checked.ok, [
         d.format() for d in verified.checked.diagnostics]
     [status] = [o.status for o in verified.obligations
@@ -785,12 +788,19 @@ def _remainder(
 #: On the Linux runner one verification of the cell at depth 2 that binds
 #: after a `match` with no sort ran past the default 120 s.  The Windows
 #: runner ran that whole cell in 44 s.
+#:
+#: Each query may take the whole of it, so this is the cells' one clock.  A
+#: cell asserts what the premises prove, and under the default query budget
+#: (10 s) the runner decided that instead: two checks that take 2 s on a
+#: laptop ran past it on the Windows runner, the solver answered `unknown`,
+#: and two rows the premises prove were Tier 3 (#2098).
 _REMAINDER_BUDGET_S = 600
 
 
 def _remainder_row(source: str, goal: str) -> str:
     _, _, kind, text = _REMAINDER_GOALS[goal]
-    return _row_of(source, kind, text, budget_s=_REMAINDER_BUDGET_S)
+    return _row_of(source, kind, text, budget_s=_REMAINDER_BUDGET_S,
+                   timeout_ms=_REMAINDER_BUDGET_S * 1000)
 
 
 def _remainder_runs(source: str, flag: bool, value: float) -> bool:

@@ -53,7 +53,7 @@ key it was first given, as it keeps its insertion number.
 
 **The key.**  A module that hashes a `String` in a trie draws a 128-bit key
 from its host the first time it does: two 64-bit words, each from a call of
-the import ``vera.hash_key``, into ``$hamt$k0`` and ``$hamt$k1``, kept for the
+the import ``vera.random_bits``, into ``$hamt$k0`` and ``$hamt$k1``, kept for the
 instance's life (``$hamt$keyed``).  The key is SipHash's, so it enters the
 hash's state: keys that collide under one instantiation's key do not under
 another's, so no set of keys can be chosen in advance to collide (#1736).
@@ -118,8 +118,8 @@ _SIP_INIT = (0x736F6D6570736575, 0x646F72616E646F6D,
              0x6C7967656E657261, 0x7465646279746573)
 
 #: The import a module draws its `String` hash's key through, one 64-bit
-#: word a call (the `hash` row of ``vera.builtins.HOST_IMPORTS``).
-KEY_IMPORT = "hash_key"
+#: word a call (the `random` row of ``vera.builtins.HOST_IMPORTS``).
+KEY_IMPORT = "random_bits"
 
 
 def _i64(value: int) -> str:
