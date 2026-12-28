@@ -36,6 +36,7 @@ from contextlib import contextmanager
 from typing import Any, NamedTuple
 
 import pytest
+import z3
 
 from tests import pipeline
 from vera.smt import SmtContext, SmtResult
@@ -1033,3 +1034,84 @@ def test_repro_an_operation_owes_its_clause_at_the_known_values(
         said, = (d.description for d in result.diagnostics
                  if d.error_code == "E501")
         assert ("IO.exit" if "IO.exit" in call else "Random.random_int") in said
+
+
+# A premise that states a known value: the function's `requires`, what stands
+# before the division, and the condition of the branch it is in.
+SIZE = 'string_length(string_lower("abc"))'
+STATES_THE_VALUE = {
+    "condition": ("true", "", f"{SIZE} == 3"),
+    "turned_round": ("true", "", f"3 == {SIZE}"),
+    "conjunct": ("true", "", f"{SIZE} == 3 && @Int.0 > -5"),
+    "bool": ("true", "", 'string_is_digit("5")'),
+    "not_bool": ("true", "", '!string_is_digit("a")'),
+    "text": ("true", "", 'string_lower("ABC") == "abc"'),
+    "text_turned_round": ("true", "", '"abc" == string_lower("ABC")'),
+    "assert": ("true", f"assert({SIZE} == 3); ", "@Int.0 > -5"),
+    "requires": (f"{SIZE} == 3", "", "@Int.0 > -5"),
+    "ensures": ("true", "says(()); ", "@Int.0 > -5"),
+}
+# One that does not, though it reads the call: the value adds to it.
+ADDS_THE_VALUE = {
+    "bound": ("true", "", f"{SIZE} > 2"),
+    "either": ("true", "", f"{SIZE} == 3 || @Int.0 > 5"),
+    "one_of_two": ("true", "",
+                   f'{SIZE} == 3 && string_length(string_lower("x")) < 9'),
+    "contrary": ("true", "", 'string_is_digit("a")'),
+    # Learned after the division, so no premise of it.
+    "later": ("true", "let @Int = 100 / @Int.0; says(()); ", "@Int.1 > -5"),
+}
+
+
+def _asked_with_the_values(
+    monkeypatch: pytest.MonkeyPatch, requires: str, before: str, inside: str,
+) -> tuple[bool, bool]:
+    """Whether the division's divisor is asked of the solver with the known
+    values withheld, and whether it is with them stated."""
+    withheld: list[bool] = []
+    attempt = SmtContext._attempt_refutation
+
+    def seen(self: SmtContext, goal: Any, *args: Any, **kw: Any) -> Any:
+        if goal.sexpr() == "(distinct 0 @Int.0)":
+            withheld.append(self._withholding)
+        return attempt(self, goal, *args, **kw)
+
+    monkeypatch.setattr(SmtContext, "_attempt_refutation", seen)
+    pipeline.verify(
+        f"private fn says(@Unit -> @Unit) requires(true) ensures({SIZE} == 3) "
+        "effects(pure) { () }\n"
+        f"public fn f(@Int -> @Int) requires({requires}) ensures(true) "
+        f"effects(pure) {{ {before}if {inside} then {{ 100 / @Int.0 }} "
+        "else { 0 } }\n")
+    return True in withheld, False in withheld
+
+
+@pytest.mark.parametrize("premise", STATES_THE_VALUE)
+def test_repro_a_value_its_premises_state_is_no_second_question(
+    monkeypatch: pytest.MonkeyPatch, premise: str,
+) -> None:
+    """A goal is asked without the known values and then with them.  Where
+    the premises state each value already, the second question is the first,
+    and one that runs its budget out would run it out twice."""
+    assert _asked_with_the_values(
+        monkeypatch, *STATES_THE_VALUE[premise]) == (True, False)
+
+
+@pytest.mark.parametrize("premise", ADDS_THE_VALUE)
+def test_repro_a_value_its_premises_do_not_state_is_a_second_question(
+    monkeypatch: pytest.MonkeyPatch, premise: str,
+) -> None:
+    assert _asked_with_the_values(
+        monkeypatch, *ADDS_THE_VALUE[premise]) == (True, True)
+
+
+def test_repro_a_term_only_the_value_gives_is_asked_with_it() -> None:
+    """With the values withheld, a query that reads a call the checker's
+    types do not reach is not asked at all.  Its answer is then no answer to
+    the question with them, though a premise states the value."""
+    context = SmtContext()
+    size = z3.Int("size")
+    context._known_values[size.get_id()] = (size, z3.IntVal(3))
+    context._known_only.add(size.get_id())
+    with context.branch(size == 3):
+        assert context.check_valid(size > 2, []).status == "verified"

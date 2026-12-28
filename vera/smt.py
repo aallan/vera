@@ -255,6 +255,21 @@ class FreshSolver(z3.Solver):  # type: ignore[misc]
         return CarriedModel(self.crossing, model)
 
 
+def _forms(equation: z3.ExprRef) -> list[z3.ExprRef]:
+    """The ways a premise may write *equation*, of a term and its value.
+
+    Either may be its first operand: Python asks a numeral, whose class is
+    the narrower, for `term == numeral`.  Z3 keeps the two as two terms."""
+    left, right = equation.children()
+    forms = [equation, equation.decl()(right, left)]
+    for term, value in ((left, right), (right, left)):
+        if z3.is_true(value):
+            forms.append(term)
+        elif z3.is_false(value):
+            forms.append(z3.Not(term))
+    return forms
+
+
 def solver_in_fresh_context(
     solver: z3.Solver, timeout_ms: int,
 ) -> FreshSolver:
@@ -4153,7 +4168,8 @@ class SmtContext:
         *goal* is asked with the values withheld first (`_values_withheld`),
         by the path every goal takes, and what is proved so is proved.
         Anything else is asked again with the values stated, and an answer
-        that is not a proof is the answer.
+        that is not a proof is the answer.  Where the premises state every
+        value themselves (`_premises_state`) there is one question, not two.
 
         A proof the values make is a proof where the premises hold together.
         Where they contradict each other, every goal is proved, and the
@@ -4188,7 +4204,8 @@ class SmtContext:
         with self._values_withheld():
             withheld = self._withheld_verdict(
                 goal, assumptions, in_range=in_range)
-        if withheld.status == "verified":
+        if withheld.status == "verified" or self._premises_state(
+                values, goal, assumptions, in_range=in_range):
             return withheld
         stated = ask(goal)
         if stated.status != "verified":
@@ -4223,6 +4240,39 @@ class SmtContext:
         # gets there.
         return (self._wrong_in_dead_code() if never_right
                 else SmtResult(status="violated"))
+
+    def _premises_state(
+        self, values: list[z3.ExprRef], goal: z3.ExprRef,
+        assumptions: list[z3.ExprRef], *, in_range: bool,
+    ) -> bool:
+        """Whether the established premises of *goal*, asked with the values
+        withheld, hold each equation of *values* (`known_facts`) already: a
+        branch's condition, an `assert` or a `requires` that says what the
+        call returns.  Stating them then adds nothing to any question asked
+        of the goal, and one that ran out of its budget would run out again.
+
+        Read off the premises as they are written: the equation either way
+        round, a `Bool` or its negation, alone or as a conjunct.  A premise
+        that only implies a value is not one, and the goal is asked twice."""
+        if any(side.get_id() in self._known_only
+               for value in values for side in value.children()):
+            return False
+        with self._values_withheld(), self._premises(
+                goal, assumptions, Offered.ESTABLISHED, in_range=in_range):
+            stack = list(self.solver.assertions())
+        enabled = {t.get_id() for t in self._enabled_trackers()}
+        # Each term is held beside its id, which Z3 gives to a later term
+        # once this one is collected.
+        held: dict[int, z3.ExprRef] = {}
+        while stack:
+            fact = stack.pop()
+            held[fact.get_id()] = fact
+            if z3.is_and(fact):
+                stack.extend(fact.children())
+            elif z3.is_implies(fact) and fact.arg(0).get_id() in enabled:
+                stack.append(fact.arg(1))
+        return all(any(form.get_id() in held for form in _forms(value))
+                   for value in values)
 
     def _no_value_meets(self, precondition: z3.ExprRef) -> bool:
         """Whether no value of a call's arguments meets *precondition*, a
