@@ -35,8 +35,10 @@ import wasmtime
 from wasmtime.component import Component, Linker
 
 from tests.codegen_helpers import _compile_ok
+from vera import ast
 from vera.codegen import CompileResult
 from vera.codegen.wasi import emit_wasi_component
+from vera.obligations.cache import walk_nodes
 from tests import pipeline
 
 # Engine + wasip2 linker are stateless across instantiations; build once,
@@ -1068,9 +1070,12 @@ _CONF_DIR = Path(__file__).parent / "conformance"
 # IO ops whose results differ across hosts by nature (randomness,
 # clocks) or need external input (stdin, filesystem state) — a
 # byte-equivalence differential over them would be flaky, not wrong.
+# `random_bits` is not here: a `String` hash draws its key through the same
+# import and no program can see the key, so the import does not say that a
+# program's output is random (:func:`_random_operations` does).
 _NONDETERMINISTIC_OPS = frozenset({
     "read_stdin_byte", "read_key_byte", "read_bytes", "write_bytes",
-    "random_bits", "time",
+    "time",
 })
 
 
@@ -1083,7 +1088,7 @@ def _conformance_run_ids() -> list[str]:
     return [e["file"] for e in manifest if e["level"] == "run"]
 
 
-def _compile_path(path: Path) -> CompileResult:
+def _compile_path(path: Path) -> pipeline.Compiled:
     """Compile a conformance file through the full CLI pipeline
     (resolver included — some ch08 programs import modules)."""
     compiled = pipeline.compile(path)
@@ -1091,9 +1096,30 @@ def _compile_path(path: Path) -> CompileResult:
     _ = compiled.checked.program  # raises the parse or transform error
     errors = compiled.checked.errors
     assert not errors, f"{path.name} failed typecheck: {errors[0].description}"
-    result = compiled.result
-    assert result.ok, f"{path.name} failed codegen"
-    return result
+    assert compiled.result.ok, f"{path.name} failed codegen"
+    return compiled
+
+
+def _random_operations(compiled: pipeline.Compiled) -> set[str]:
+    """The `Random` operations the program performs, in its own functions,
+    in its imports' and in those of the library it reaches.  Read from the
+    checked program: an operation of `Random` is always called qualified
+    (E217 otherwise), and no program can declare a `Random` of its own
+    (E152)."""
+    assert compiled.checked is not None
+    typed = compiled.checked.typed
+    roots = (typed.program, *(m.program for m in typed.modules), *typed.prelude)
+    return {node.name for root in roots for node in walk_nodes(root)
+            if isinstance(node, ast.QualifiedCall)
+            and node.qualifier == "Random"}
+
+
+def _not_comparable(compiled: pipeline.Compiled) -> str | None:
+    """Why two runs of the program may differ, or None if they may not."""
+    used = set(re.findall(r'\(import "vera" "(\w+)"', compiled.result.wat))
+    nondet = ({f"Random.{op}" for op in _random_operations(compiled)}
+              | used & _NONDETERMINISTIC_OPS)
+    return f"nondeterministic ops {sorted(nondet)}" if nondet else None
 
 
 class TestDualTargetConformance:
@@ -1105,17 +1131,14 @@ class TestDualTargetConformance:
 
     @pytest.mark.parametrize("fname", _conformance_run_ids())
     def test_core_and_wasi_p2_agree(self, fname: str) -> None:
-        import re as _re
-
         from vera.codegen import execute
         from vera.runtime.wasi_host import execute_wasi_p2
 
-        result = _compile_path(_CONF_DIR / fname)
-
-        used = set(_re.findall(r'\(import "vera" "(\w+)"', result.wat))
-        nondet = used & _NONDETERMINISTIC_OPS
-        if nondet:
-            pytest.skip(f"nondeterministic ops {sorted(nondet)}")
+        compiled = _compile_path(_CONF_DIR / fname)
+        reason = _not_comparable(compiled)
+        if reason is not None:
+            pytest.skip(reason)
+        result = compiled.result
 
         core = execute(result, capture_stderr=True)
         try:
@@ -1136,6 +1159,43 @@ class TestDualTargetConformance:
         # comparing raw heap pointers across two heaps means nothing.
         if comp.value is not None:
             assert comp.value == core.value
+
+    def test_repro_a_string_hash_does_not_skip_a_program(self) -> None:
+        """Each of these draws nothing and hashes a `String`, whose key comes
+        through the import `Random` uses.  The sweep compares them: neither
+        that import nor the component's family gate skips one."""
+        for name in (
+                "ch04_match_pair_scrutinee", "ch09_host_store_gc_reachability",
+                "ch09_host_walker_gc_rooting", "ch09_html", "ch09_json",
+                "ch09_json_accept_domain", "ch09_json_accessors", "ch09_map",
+                "ch09_map_future_values", "ch09_nested_builtin_index",
+                "ch09_set"):
+            assert f"{name}.vera" in _conformance_run_ids()
+            compiled = _compile_path(_CONF_DIR / f"{name}.vera")
+            assert '(import "vera" "random_bits"' in compiled.result.wat, name
+            assert _not_comparable(compiled) is None, name
+            emit_wasi_component(compiled.result)  # a gated family raises
+
+    def test_repro_a_program_that_draws_is_skipped(self, tmp_path: Path) -> None:
+        """Each operation alone, and one an imported module performs."""
+        def program(ty: str, body: str, head: str = "") -> str:
+            return (f"{head}public fn draw(@Unit -> @{ty})\n  requires(true)\n"
+                    f"  ensures(true)\n  effects(<Random>)\n{{\n  {body}\n}}\n")
+
+        for op, ty, args in (
+                ("random_bits", "Int", "()"), ("random_int", "Int", "1, 6"),
+                ("random_float", "Float64", "()"),
+                ("random_bool", "Bool", "()")):
+            compiled = pipeline.compile(program(ty, f"Random.{op}({args})"))
+            assert op in _random_operations(compiled)
+            assert f"'Random.{op}'" in (_not_comparable(compiled) or "")
+        entry = pipeline.write_tree(tmp_path, {
+            "dice.vera": program("Int", "Random.random_bits(())"),
+            "main.vera": program("Int", "dice::draw(())", "import dice(draw);\n\n")
+            .replace("fn draw", "fn main")})
+        compiled = _compile_path(entry)
+        assert _random_operations(compiled) == {"random_bits"}
+        assert _not_comparable(compiled) is not None
 
 
 # =====================================================================
