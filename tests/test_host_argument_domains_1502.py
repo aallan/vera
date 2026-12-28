@@ -24,8 +24,10 @@ component linker that shadows it.
 from __future__ import annotations
 
 import json
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, replace
+from fractions import Fraction
 from pathlib import Path
 
 import pytest
@@ -153,17 +155,20 @@ class _Enough(Exception):
 
 
 def _native(source: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Did:
-    asked: list[float] = []
+    # How often the clock was asked for each duration: a long sleep is
+    # millions of steps of a few different lengths, and the sum is exact.
+    asked: Counter[float] = Counter()
 
     def sleep(seconds: float) -> None:
         # What `time.sleep` itself refuses, asked of it without the wait.
         assert 0 < seconds * 1e9 < 2**63, "timestamp out of range"
-        asked.append(seconds)
+        asked[seconds] += 1
 
     monkeypatch.setattr("vera.codegen.api.time.sleep", sleep)
     ran = pipeline.run(source, "main", file="domains.vera")
     assert ran.trap is None, ran.trap
-    return Did(ran.stdout, ran.exit_code, sum(asked) * 1000 if asked else None)
+    slept = sum(Fraction(seconds) * times for seconds, times in asked.items())
+    return Did(ran.stdout, ran.exit_code, float(slept * 1000) if asked else None)
 
 
 _CLOCK = """\
