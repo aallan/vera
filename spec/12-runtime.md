@@ -43,16 +43,13 @@ The module imports host functions from the runtime for effect operations: `IO.pr
 | `vera.sleep` | `(i64) -> ()` | Program uses `IO.sleep` |
 | `vera.time` | `() -> (i64)` | Program uses `IO.time` |
 | `vera.stderr` | `(i32, i32) -> ()` | Program uses `IO.stderr` |
-| `vera.random_int` | `(i64, i64) -> (i64)` | Program uses `Random.random_int` |
-| `vera.random_float` | `() -> (f64)` | Program uses `Random.random_float` |
-| `vera.random_bool` | `() -> (i32)` | Program uses `Random.random_bool` |
+| `vera.random_bits` | `() -> (i64)` | Program uses a `Random` operation (Section 12.4.5), or hashes a `String` key in a `Map` or `Set` (Section 12.4.7) |
 | `vera.state_get_{T}` | `() -> {wasm_t}` | Program uses `State<T>.get` |
 | `vera.state_put_{T}` | `({wasm_t}) -> ()` | Program uses `State<T>.put` |
 | `vera.state_push_{T}` | `() -> ()` | Program uses `State<T>` |
 | `vera.state_pop_{T}` | `() -> ()` | Program uses `State<T>` |
 | `vera.contract_fail` | `(i32, i32) -> ()` | Program has runtime contracts |
 | `vera.trap` | `(i32, i32, i32) -> ()` | Program has a named runtime check (Section 12.4.6), or allocates |
-| `vera.hash_key` | `() -> (i64)` | Program hashes a `String` key in a `Map` or `Set` (Section 12.4.7) |
 | `vera.host_decref_handle` | `(i32, i32) -> ()` | Program holds a host handle (a `Future`) |
 | `vera.http_get` | `(i32, i32) -> (i32)` | Program uses `Http.get` |
 | `vera.http_post` | `(i32, i32, i32, i32) -> (i32)` | Program uses `Http.post` |
@@ -63,7 +60,7 @@ The module imports host functions from the runtime for effect operations: `IO.pr
 | `vera.db_query` | `(i32, i32, i32, i32) -> (i32)` | Program uses `DB.query` |
 | `vera.db_execute` | `(i32, i32, i32, i32) -> (i32)` | Program uses `DB.execute` |
 
-Imports are only emitted when the program uses the corresponding effect operation (`IO.*`, `Http.*`, `State.*`, `Random.*`, …). A pure program (`pi()`, `sign`, `clamp`, `sin`, `log`, `regex_match`, arithmetic operators, `Decimal`, `Map` and `Set` operations) imports no effect operation; the only imports it can carry are the two trap signals, `vera.contract_fail` and `vera.trap`, each only when a runtime check calls it (an arithmetic operator the verifier cannot prove in range, for instance, has an overflow check that signals through `vera.trap`), and `vera.hash_key`, when it hashes a `String` key in a `Map` or `Set`.
+Imports are only emitted when the program uses the corresponding effect operation (`IO.*`, `Http.*`, `State.*`, `Random.*`, …). A pure program (`pi()`, `sign`, `clamp`, `sin`, `log`, `regex_match`, arithmetic operators, `Decimal`, `Map` and `Set` operations) imports no effect operation; the only imports it can carry are the two trap signals, `vera.contract_fail` and `vera.trap`, each only when a runtime check calls it (an arithmetic operator the verifier cannot prove in range, for instance, has an overflow check that signals through `vera.trap`), and `vera.random_bits`, when it hashes a `String` key in a `Map` or `Set`.
 
 ### 12.2.3 Linear Memory
 
@@ -113,7 +110,7 @@ The linker resolves all imports before instantiation. If the module imports a ho
 The linker registers host functions before instantiation:
 1. IO host functions, registered for each IO operation the module imports (`vera.print`, `vera.read_stdin_byte`, `vera.read_key_byte`, `vera.read_bytes`, `vera.write_bytes`, `vera.args`, `vera.exit`, `vera.get_env`, `vera.sleep`, `vera.time`, `vera.stderr`).
 2. `vera.state_get_{T}` / `vera.state_put_{T}` / `vera.state_push_{T}` / `vera.state_pop_{T}`, registered for each concrete `State<T>` type used by the program.
-3. Every other host family the module imports, each bound by its own binder (`HOST_BINDERS` in `vera/codegen/api.py`, keyed by the families of `HOST_FAMILIES` in `vera/builtins.py`): the trap signals `vera.contract_fail` and `vera.trap`; `Random`; `Http`, the fused `Async` requests, `Inference` and `DB`; the wrapper table's handle imports; and `vera.hash_key`. Each binder defines only the imports of its family the module declares.
+3. Every other host family the module imports, each bound by its own binder (`HOST_BINDERS` in `vera/codegen/api.py`, keyed by the families of `HOST_FAMILIES` in `vera/builtins.py`): the trap signals `vera.contract_fail` and `vera.trap`; `Random`; `Http`, the fused `Async` requests, `Inference` and `DB`; and the wrapper table's handle imports. Each binder defines only the imports of its family the module declares.
 
 ### 12.3.3 Entry Point Resolution
 
@@ -142,10 +139,9 @@ The IO effect provides eleven host function bindings. Each is imported only when
 
 **Behaviour:**
 1. Read `len` bytes from linear memory starting at offset `ptr`.
-2. Decode the bytes as UTF-8.
-3. Write the decoded string to standard output.
+2. Write those bytes to standard output, unchanged (Chapter 9, Section 9.5.1). The host does not decode or encode them, and translates no line ending. The one exception is a Python stream that takes text only (Section 12.6.4).
 
-The output is captured in a buffer so the caller can inspect it programmatically (e.g., in tests). The `ExecuteResult` returned by `execute()` includes a `stdout` field containing all captured output.
+The bytes are captured in a buffer so the caller can inspect them programmatically (e.g., in tests). The `ExecuteResult` returned by `execute()` includes a `stdout` field, the text of all the captured bytes (Section 12.6.4).
 
 #### 12.4.1.2 IO.read\_line and IO.read\_stdin\_byte
 
@@ -190,7 +186,9 @@ No import. `IO.write_file(p, s)` is the library function `io_write_file`, compil
 **Import:** `(import "vera" "exit" (func $vera.exit (param i64)))`
 
 **Parameters:**
-- `code` (i64): the exit code.
+- `code` (i64): the exit status, from 0 to 255.
+
+**Precondition:** `requires(0 <= @Int.0 && @Int.0 <= 255)`. POSIX gives a parent that waits for a process the low 8 bits of its status and no more, so 0 to 255 is the range every process host can report exactly: a wider status reads as another one, and `IO.exit(256)` would report success. A call owes the clause as a call of any function owes its precondition (Chapter 6, Section 6.4.2): it is proved, refused (`E501`) or checked at run time (`E532`). The check runs in the module, before the import is called, so no host is handed a status outside the range.
 
 **Behaviour:**
 1. Record the exit code for later reporting, and return.
@@ -222,9 +220,9 @@ As with `contract_fail`, the WASM code always follows a `call $vera.exit` with `
 
 **Behaviour:**
 1. If `ms <= 0`, return immediately.
-2. Otherwise, block the current thread for approximately `ms` milliseconds before returning.
+2. Otherwise, block the current thread for approximately `ms` milliseconds before returning. Every `Nat` is a duration: a host whose clock counts fewer milliseconds than `ms` sleeps in steps, and does not stop the program.
 
-Precision is host-dependent. The Python runtime uses `time.sleep(ms / 1000.0)`. The browser runtime busy-waits on `performance.now()` because `Atomics.wait` is not available on the main thread, so long sleeps block rendering and should be avoided in the browser.
+Precision is host-dependent. The Python runtime uses `time.sleep`, in steps of at most `2^31 - 1` milliseconds. The browser runtime busy-waits on `performance.now()` because `Atomics.wait` is not available on the main thread, so long sleeps block rendering and should be avoided in the browser.
 
 #### 12.4.1.9 IO.time
 
@@ -245,8 +243,8 @@ Precision is host-dependent. The Python runtime uses `time.sleep(ms / 1000.0)`. 
 - `len` (i32): length of the message in bytes.
 
 **Behaviour:**
-1. Decode `len` bytes from `ptr` as UTF-8.
-2. Write the decoded text to the runtime's stderr sink: by default the host's `sys.stderr` (Python) or `console.error`-equivalent buffer (browser). Tests can opt in to capture via `execute(capture_stderr=True)`, which routes writes to `ExecuteResult.stderr`.
+1. Read `len` bytes from linear memory starting at offset `ptr`.
+2. Write those bytes, unchanged, to the runtime's stderr sink: by default the host's standard error (Python) or a capture buffer (browser). Tests can opt in to capture via `execute(capture_stderr=True)`, which routes writes to `ExecuteResult.stderr`.
 
 No line terminator is added; callers include `\n` if they want one. Mirrors `IO.print` but for the stderr stream.
 
@@ -357,39 +355,40 @@ The five Markdown functions (`md_parse`, `md_render`, `md_has_heading`, `md_has_
 
 ### 12.4.5 Random Operations
 
-The `Random` effect provides three host-backed operations for non-deterministic value generation. None allocate or return heap data, so modules that use only `Random` (alongside e.g. arithmetic) do not need `$alloc` exported.
+The host supplies random bits and nothing else. What integer, float or boolean some bits make is defined in the standard library (`vera/library/random.vera`; Chapter 9, Section 9.1.2) and compiled into the module, so every host makes the same value of the same bits. None of these operations allocates or returns heap data, so modules that use only `Random` (alongside e.g. arithmetic) do not need `$alloc` exported.
 
-#### 12.4.5.1 Random.random\_int
+A **word** below is one result of `vera.random_bits`. Its **low `k` bits** are the remainder of the word by `2^k`, a number from `0` to `2^k - 1`.
 
-**Import:** `(import "vera" "random_int" (func $vera.random_int (param i64 i64) (result i64)))`
+#### 12.4.5.1 Random.random\_bits
 
-**Parameters:**
-- `low` (i64): inclusive lower bound.
-- `high` (i64): inclusive upper bound.
-
-**Returns:** `i64`, an integer drawn uniformly from `[low, high]`.
-
-**Behaviour:** The Python runtime calls `random.randint(low, high)`; the browser runtime computes `floor(Math.random() * (high - low + 1)) + low`. Caller is required by contract (`requires(@Int.0 <= @Int.1)`) to ensure `low <= high`; the host does not double-check.
-
-#### 12.4.5.2 Random.random\_float
-
-**Import:** `(import "vera" "random_float" (func $vera.random_float (result f64)))`
+**Import:** `(import "vera" "random_bits" (func $vera.random_bits (result i64)))`
 
 **Parameters:** none (the `Unit` argument at the Vera level is erased at the WASM boundary).
 
-**Returns:** `f64`, a value in `[0.0, 1.0)`.
+**Returns:** `i64`, 64 fresh random bits at each call.
 
-**Behaviour:** The Python runtime calls `random.random()`; the browser runtime calls `Math.random()`.
+**Behaviour:** The Python runtime returns eight bytes of `os.urandom`; the browser runtime fills a `BigInt64Array` of one element with `crypto.getRandomValues`; a WASI component's adapter returns `wasi:random/random.get-random-u64` (Chapter 13, Section 13.4). Each is its platform's cryptographic source. A host MUST return bits that are uniform and independent from one call to the next. The import is emitted when the program uses any `Random` operation, and when it hashes a `String` key in a `Map` or `Set` (Section 12.4.7).
 
-#### 12.4.5.3 Random.random\_bool
+#### 12.4.5.2 Random.random\_int
 
-**Import:** `(import "vera" "random_bool" (func $vera.random_bool (result i32)))`
+No import. `Random.random_int(low, high)` is the library function `random_int`, which declares `requires(@Int.1 <= @Int.0)` (`low <= high`) and `ensures(@Int.result >= @Int.1 && @Int.result <= @Int.0)`. A call whose bounds are the wrong way round stops the program with the precondition's own message, on every host.
 
-**Parameters:** none (Unit erased).
+**Behaviour:** With a uniform source, a word that is accepted gives each of the `n = high - low + 1` integers of the range with the same chance, and a draw that accepts no word gives `low`. Words are accepted by these rules:
 
-**Returns:** `i32`: `0` or `1`, each with probability ≈ 0.5.
+1. When `n` is at least `2^63`, words are drawn until one, read as an `Int`, is between `low` and `high`. That word is the result.
+2. Otherwise the low 63 bits of each word drawn, `w`, are tested against the greatest multiple of `n` that is at most `2^63`. The first `w` below it gives the result, `low + (w mod n)`. A `w` at or above it is rejected, because the values it would give would be more likely than the rest.
 
-**Behaviour:** Both runtimes derive the bit from a uniform draw (`random.random() < 0.5` and `Math.random() < 0.5` respectively). No determinism or seeding API is offered.
+Each word is accepted with a chance of at least one half, whatever the bounds. The function is total, so a draw reads at most 128 words and is `low` if it rejects them all. With a uniform source that happens with a chance of at most `2^-128`; with a source that returns one rejected word for ever, it is how the call ends.
+
+#### 12.4.5.3 Random.random\_float
+
+No import. `Random.random_float(())` is the library function `random_float`: the low 53 bits of one word, divided by `2^53`. Every multiple of `2^-53` in `[0.0, 1.0)` is as likely as every other, and the division is exact.
+
+#### 12.4.5.4 Random.random\_bool
+
+No import. `Random.random_bool(())` is the library function `random_bool`: `true` when the low bit of one word is `1`.
+
+No determinism or seeding API is offered.
 
 ### 12.4.6 Named Traps
 
@@ -407,13 +406,7 @@ As with `contract_fail`, the WASM code always follows a `call $vera.trap` with `
 
 ### 12.4.7 The String Hash's Key
 
-**Import:** `(import "vera" "hash_key" (func $vera.hash_key (result i64)))`
-
-**Parameters:** none.
-
-**Returns:** `i64`, a fresh random word at each call.
-
-**Behaviour:** The Python runtime returns eight bytes of `os.urandom`; the browser runtime fills a `BigInt64Array` of one element with `crypto.getRandomValues`; a WASI component's adapter returns `wasi:random/random.get-random-u64` (Chapter 13, Section 13.4).  The module calls it twice, on its first `String` hash, and keeps the two words as the 128-bit key its `Map` and `Set` hash `String` keys under for the rest of the instantiation (Chapter 9, Section 9.4.3).  The import is emitted when the program hashes a `String` key in a `Map` or `Set`, including the maps a host builds through the module's exports (an HTML element's attributes and a request's headers) and the objects `json_parse` builds in the module.
+No import of its own. The module calls `vera.random_bits` (Section 12.4.5.1) twice, on its first `String` hash, and keeps the two words as the 128-bit key its `Map` and `Set` hash `String` keys under for the rest of the instantiation (Chapter 9, Section 9.4.3).  It does so when the program hashes a `String` key in a `Map` or `Set`, including the maps a host builds through the module's exports (an HTML element's attributes and a request's headers) and the objects `json_parse` builds in the module.
 
 ## 12.5 Memory Model
 
@@ -595,11 +588,15 @@ The raw WASM return value is extracted and returned as a Python `int` or `float`
 
 ### 12.6.4 Stdout and Stderr Capture
 
-All `IO.print` calls during execution write to an in-memory buffer. The buffer contents are returned in `ExecuteResult.stdout`. This allows programmatic inspection of output without interfering with the host process's stdout. `execute(tee_stdout=True)` also mirrors each write live to the host's stdout as it happens.
+All `IO.print` calls during execution write their bytes to an in-memory buffer. The buffer contents are returned as text in `ExecuteResult.stdout`. This allows programmatic inspection of output without interfering with the host process's stdout. `execute(tee_stdout=True)` also mirrors each write live to the host's stdout as it happens.
+
+A captured text is one reading of the captured bytes, made when the caller asks for it: their UTF-8 decoding, in which a byte that is not part of a well-formed sequence would read as U+FFFD. A `String` holds no such byte, so the text is the program's strings, end to end. `ExecuteResult`, a trap's kept output, the `--json` envelope and the browser's `getStdout()` and `getStderr()` all give that reading.
+
+A stream receives the bytes themselves. A Python text stream is flushed and the bytes are written to the binary layer beneath it, so neither its encoding nor its newline rule applies to them, and they keep their place among text written to the same stream. A text-only stream, one with no binary layer or one that is not an `io.TextIOBase`, is handed the text instead, and its own rules decide what it does with it.
 
 `IO.stderr` has a parallel capture path, which is opt-in. By default, `IO.stderr` writes go directly to the host's `sys.stderr` (Python) or equivalent browser sink. Callers that want to capture stderr for inspection pass `execute(capture_stderr=True)`, which routes writes into an in-memory buffer exposed as `ExecuteResult.stderr`. When the flag is `False` (the default), `ExecuteResult.stderr` is an empty string.
 
-`vera run` calls `execute(capture_stderr=True, tee_stdout=True)`. `IO.print` output streams to the terminal as the program writes it, and the CLI ends it with a newline if the last write lacked one. The function's return value is printed only when the program printed nothing: a function that prints `hello` and returns `42` shows `hello` alone, one that only returns `42` shows `42`, and a `Unit` result prints nothing. `IO.stderr` output is captured and written to stderr once the call returns, ending with a newline if it lacked one. `vera run --json` turns off the live mirror and always reports both the return value and the output, as `value` and `stdout`; it adds `stderr` when the program wrote any.
+`vera run` calls `execute(capture_stderr=True, tee_stdout=True)`. `IO.print` output streams to the terminal as the program writes it, and the CLI ends it with a newline if the last write lacked one. The function's return value is printed only when the program printed nothing: a function that prints `hello` and returns `42` shows `hello` alone, one that only returns `42` shows `42`, and a `Unit` result prints nothing. `IO.stderr` output is captured and its bytes are written to stderr once the call returns, ending with a newline if it lacked one. The closing newline and the printed return value are written as bytes too, so on success the standard output of `vera run` is the same bytes on every platform, each newline a `\n`. `vera run --json` turns off the live mirror and always reports both the return value and the output, as `value` and `stdout`; it adds `stderr` when the program wrote any.
 
 ## 12.7 Error Handling
 
@@ -691,16 +688,16 @@ The browser runtime provides browser-appropriate implementations of IO operation
 
 | Operation | Browser Behaviour | Reference (Python) Behaviour |
 |-----------|-------------------|------------------------------|
-| `IO.print` | Appends to internal buffer, flushed via `getStdout()` | Writes to stdout capture buffer |
+| `IO.print` | Appends the bytes to an internal buffer, read as text by `getStdout()` | Appends the bytes to the stdout capture buffer |
 | `IO.read_stdin_byte` (and `IO.read_line`, which the module defines over it) | The next byte of the given input (`stdin` lines, each followed by `\n`, or raw bytes); when none was given, `prompt()` reads a line, sent as its UTF-8 bytes and a `\n`, and a cancelled prompt is the end of input | The next byte of the `stdin` parameter or of the process's standard input, one `os.read` of one byte, or on a Windows console one read of one byte through CPython's console reader |
 | `IO.read_key_byte` (and `IO.read_char`) | The next byte of the given input, `Err("EOF")` once it is spent; with no input given, returns `Result.Err`, since reading a key needs JSPI suspend/resume and the browser runtime does not implement it | Unix TTY: cbreak entered with `TCSANOW`, one `os.read` of one byte, the mode restored in a `finally`. cbreak, not raw, so `ISIG` stays on and Ctrl-C still raises `SIGINT` (exit 130) instead of arriving as a byte; Ctrl-D (`\x04`) reaches the read as a literal in cbreak and is the end of input. Windows console: `msvcrt.getwch()`, the key's UTF-8 bytes returned one per call, its other bytes held until they are. Redirected or piped stdin (either platform): one byte, where a `\x04` in the stream is an ordinary byte and only an empty read is the end of input |
 | `IO.read_bytes`, `IO.write_bytes` | Return `Result.Err("File I/O not available in browser")`, and so do `IO.read_file` and `IO.write_file`, which the module defines over them | Read and write the filesystem |
 | `IO.args` | Returns configurable array (default empty) | Returns CLI arguments |
 | `IO.exit` | Records the exit code, read with `getExitCode()`; `call()` returns `undefined` | Records the exit code, reported as `ExecuteResult.exit_code` |
 | `IO.get_env` | Returns `Option.None` (configurable map) | Reads from `os.environ` |
-| `IO.sleep` | Busy-waits on `performance.now()` (main-thread blocking) | `time.sleep(ms / 1000.0)` |
+| `IO.sleep` | Busy-waits on `performance.now()` (main-thread blocking) | `time.sleep`, in steps |
 | `IO.time` | `Date.now()` as BigInt | `int(time.time() * 1000)` |
-| `IO.stderr` | Appends to internal buffer, flushed via `getStderr()` | Writes to `sys.stderr` or capture buffer |
+| `IO.stderr` | Appends the bytes to an internal buffer, read as text by `getStderr()` | Writes the bytes to standard error or to the capture buffer |
 | `async(Http.get/post(...))` (#841) | Eager: the request fires synchronously (XHR) at the `async(...)` point; `await` returns the buffered outcome | Concurrent: the request runs on a host worker thread; `await` blocks for it |
 | `vera serve` / `<HttpServer>` handlers (#305) | Not available: the browser runtime does not host an HTTP accept loop | `vera serve` drives the accept loop with instance-per-request isolation |
 | `Inference.complete` (§9.5.5) | Returns an explanatory `Result.Err` from every call: an API key in client-side JavaScript is readable from page source and network traffic; reach a provider through a server-side endpoint called with `Http` | Calls the configured provider over HTTPS |

@@ -917,9 +917,11 @@ class Op:
 
 #: One operation per built-in effect that declares one, and the bare
 #: spelling where it has a route without a handler (`put`, `throw`, §7.4).
+#: `Random`'s is the one that owes no precondition: `random_int` has a clause
+#: (#1502), which a generic's template leaves to the run in a closure.
 _OPS: tuple[Op, ...] = (
     Op("IO", "IO", 'IO.print("x")', "Unit", "qualified"),
-    Op("Random", "Random", "Random.random_int(1, 1)", "Int", "qualified"),
+    Op("Random", "Random", "Random.random_bits(())", "Int", "qualified"),
     Op("Http", "Http", 'Http.get("http://localhost")',
        "Result<String, String>", "qualified"),
     Op("DB", "DB", 'DB.execute("CREATE TABLE t (x INTEGER)", [])',

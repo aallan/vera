@@ -1404,127 +1404,33 @@ public fn f(-> @Int)
 class TestRandomEffect:
     """Tests for the Random effect (#465).
 
-    The three Random ops are non-deterministic, so each test
-    constrains the host's behaviour via Python ``random.seed`` to
-    make assertions concrete.  All tests run multiple iterations to
-    catch off-by-one errors at range boundaries that would only
-    surface on specific seeds.
+    What value some bits make is `tests/test_random_in_module_1502.py`'s,
+    on every host.  These draw from the operating system's own bits, and
+    hold what is true of every draw.
     """
 
-    def test_random_int_in_range(self) -> None:
-        """Random.random_int(low, high) returns Int in inclusive [low, high].
+    @staticmethod
+    def _imports(wat: str) -> list[str]:
+        return [line.split('"')[3] for line in wat.splitlines()
+                if line.strip().startswith('(import "vera" "random')]
 
-        Seeded with ``random.seed(0)`` so the test is deterministic
-        — not just \"probably covers the range.\"  After 100 draws
-        the produced set must:
-          (a) stay strictly within [low, high] on every draw,
-          (b) include both boundary values (enforces the inclusive
-              semantics — the original `len(produced) >= 4` check
-              didn't actually verify that `low` and `high` were hit),
-          (c) hit at least 4 of the 6 possible values (distribution
-              sanity).
-        Also asserts the WAT imports `$vera.random_int` and does
-        NOT import `$vera.random_float` or `$vera.random_bool` —
-        confirms ``_host_imports_used`` gating is working.
-        """
-        import random
-        random.seed(0)
-        low, high = 5, 10
+    @pytest.mark.parametrize(("low", "high"), [(5, 10), (-2, 2), (7, 7)])
+    def test_random_int_in_range(self, low: int, high: int) -> None:
+        """200 draws are in the inclusive range and give every value in it.
+        A correct draw misses one of six values with a chance below 10^-14."""
         source = f"""\
-public fn main(-> @Int)
+public fn draw(-> @Int)
   requires(true) ensures(true) effects(<Random>)
 {{
   Random.random_int({low}, {high})
 }}
 """
         result = _compile_ok(source)
-        # WAT import-gating: only random_int should be imported.
-        assert "$vera.random_int" in result.wat
-        assert "$vera.random_float" not in result.wat
-        assert "$vera.random_bool" not in result.wat
-
-        produced = set()
-        for _ in range(100):
-            v = execute(result, fn_name="main").value
-            assert low <= v <= high, f"out of range: {v}"
-            produced.add(v)
-        # Inclusive-range contract: both boundary values must appear.
-        assert low in produced, f"low boundary {low} missing from {produced}"
-        assert high in produced, f"high boundary {high} missing from {produced}"
-        # Distribution sanity: at least 4 of 6 possible values in 100 draws.
-        assert len(produced) >= 4, f"narrow distribution: {produced}"
-
-    def test_random_int_zero_crossing_range(self) -> None:
-        """random_int with a negative-to-positive range straddles zero.
-
-        Covers signed-integer handling paths that all-positive ranges
-        don't exercise: the Python `random.randint` accepts negative
-        bounds transparently, but the WASM i64 marshalling and
-        (browser-side) BigInt→Number conversion could in principle
-        mishandle the sign bit or the zero crossing.  A `[-2, 2]`
-        range forces every one of those 5 distinct values to appear
-        to satisfy the boundary+distribution assertions.
-
-        Also asserts WAT gating: only `random_int` imported.
-        """
-        import random
-        random.seed(0)
-        low, high = -2, 2
-        source = f"""\
-public fn main(-> @Int)
-  requires(true) ensures(true) effects(<Random>)
-{{
-  Random.random_int({low}, {high})
-}}
-"""
-        result = _compile_ok(source)
-        assert "$vera.random_int" in result.wat
-        assert "$vera.random_float" not in result.wat
-        assert "$vera.random_bool" not in result.wat
-
-        produced = set()
-        for _ in range(100):
-            v = execute(result, fn_name="main").value
-            assert low <= v <= high, f"out of range: {v}"
-            produced.add(v)
-        # Both boundaries must appear across the signed range.
-        assert low in produced, f"low boundary {low} missing from {produced}"
-        assert high in produced, f"high boundary {high} missing from {produced}"
-        # Zero specifically must be reachable — catches a bug where
-        # the zero value gets dropped or treated as a sentinel.
-        assert 0 in produced, f"zero missing from {produced}"
-        # Distribution sanity: the range has 5 values; seeded draws
-        # of 100 should comfortably cover at least 4.
-        assert len(produced) >= 4, f"narrow distribution: {produced}"
-
-    def test_random_int_singleton_range(self) -> None:
-        """random_int(n, n) always returns n — degenerate range.
-
-        Also asserts WAT gating: only `random_int` imported, not
-        `random_float` or `random_bool`.
-        """
-        source = """\
-public fn main(-> @Int)
-  requires(true) ensures(true) effects(<Random>)
-{
-  Random.random_int(7, 7)
-}
-"""
-        result = _compile_ok(source)
-        assert "$vera.random_int" in result.wat
-        assert "$vera.random_float" not in result.wat
-        assert "$vera.random_bool" not in result.wat
-        for _ in range(20):
-            assert execute(result, fn_name="main").value == 7
+        assert self._imports(result.wat) == ["random_bits"]
+        drawn = {execute(result, fn_name="draw").value for _ in range(200)}
+        assert drawn == set(range(low, high + 1))
 
     def test_random_float_in_unit_interval(self) -> None:
-        """Random.random_float() returns Float64 in [0.0, 1.0).
-
-        Verifies the WASM f64 result is correctly marshalled back
-        through wasmtime — Float64 returns are easy to mis-handle.
-        Also asserts WAT gating: only `random_float` imported, not
-        `random_int` or `random_bool`.
-        """
         source = """\
 public fn main(-> @Float64)
   requires(true) ensures(true) effects(<Random>)
@@ -1533,29 +1439,14 @@ public fn main(-> @Float64)
 }
 """
         result = _compile_ok(source)
-        assert "$vera.random_float" in result.wat
-        assert "$vera.random_int" not in result.wat
-        assert "$vera.random_bool" not in result.wat
+        assert self._imports(result.wat) == ["random_bits"]
         for _ in range(50):
             v = execute(result, fn_name="main").value
             assert isinstance(v, float)
             assert 0.0 <= v < 1.0, f"out of [0, 1): {v}"
 
     def test_random_bool_produces_both(self) -> None:
-        """Random.random_bool() produces both true and false in 100 draws.
-
-        Deterministic via ``random.seed(0)``: asserts both `0` and
-        `1` appear in the observed set (stronger than the previous
-        probabilistic ``25 <= total <= 75`` bound, which could
-        flake).  With a fixed seed the set is reproducible and the
-        test fails deterministically if the host impl becomes
-        degenerate.
-
-        Also asserts WAT gating: only `random_bool` imported, not
-        `random_int` or `random_float`.
-        """
-        import random
-        random.seed(0)
+        """100 draws give both values, but for a chance of 2^-99."""
         source = """\
 public fn main(-> @Int)
   requires(true) ensures(true) effects(<Random>)
@@ -1564,14 +1455,8 @@ public fn main(-> @Int)
 }
 """
         result = _compile_ok(source)
-        assert "$vera.random_bool" in result.wat
-        assert "$vera.random_int" not in result.wat
-        assert "$vera.random_float" not in result.wat
-        observed = {execute(result, fn_name="main").value for _ in range(100)}
-        assert {0, 1}.issubset(observed), (
-            f"random_bool didn't produce both outcomes in 100 seeded "
-            f"draws; observed {observed}"
-        )
+        assert self._imports(result.wat) == ["random_bits"]
+        assert {execute(result, fn_name="main").value for _ in range(100)} == {0, 1}
 
 
 # =====================================================================

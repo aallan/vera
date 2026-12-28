@@ -1115,30 +1115,62 @@ class TestObligationKinds:
         assert len(takes) == 1, "`_assume_callee_facts` defines one `take`"
         take = takes[0]
         src = _ast.unparse(tree)
-        # Asserted through `assume`, the one writer of the solver's base
-        # context, which states a guarded binder over its projection (#1480).
-        # Both go through `take`, which assumes the guarded fact or, where
-        # the result is noted unestablished, withholds the guarded fact
-        # (#1897): neither branch states it bare.
+        # Both go through `take`, which guards the fact and then either adds
+        # it to `promised` or, where the result is noted unestablished,
+        # withholds it (#1897): neither branch publishes it bare.
         assert "take(z3_post)" in src and "take(fact)" in src, (
             "the callee postcondition and the refined-return predicate must "
             "go through `take`"
         )
-        # Every fact `take` publishes, to the base context or the withheld
-        # pool, is `_guard_fact` of its parameter, and it publishes both ways.
         published = sorted(
             (call.func.attr, _ast.unparse(call.args[0]))
             for call in _ast.walk(take)
             if isinstance(call, _ast.Call)
             and isinstance(call.func, _ast.Attribute)
-            and call.func.attr in ("assume", "withhold_narrowed", "add"))
+            and call.func.attr in ("assume", "append", "extend",
+                                   "withhold_narrowed", "add"))
         assert published == [
-            ("assume", "self._guard_fact(fact)"),
+            ("append", "self._guard_fact(fact)"),
             ("withhold_narrowed", "[self._guard_fact(fact)]"),
         ], published
-        for bare in ("self.solver.add(z3_post)", "self.solver.add(fact)",
-                     "self.assume(z3_post)", "self.assume(fact)"):
-            assert bare not in src, f"bare, unguarded assumption: {bare}"
+
+        # What reaches the solver's base context is `promised` and nothing
+        # else: the facts are stated all together or not at all (#2083), by
+        # the one `assume` of the function, and every member of the list was
+        # guarded where it joined.
+        def guarded(node: _ast.AST) -> bool:
+            return (isinstance(node, _ast.Call)
+                    and _ast.unparse(node.func) == "self._guard_fact")
+
+        function = tree.body[0]
+        calls = [node for node in _ast.walk(function)
+                 if isinstance(node, _ast.Call)
+                 and isinstance(node.func, _ast.Attribute)]
+        joins = [call for call in calls
+                 if _ast.unparse(call.func.value) == "promised"]
+        assert sorted(call.func.attr for call in joins) == ["append", "extend"]
+        for join in joins:
+            (arg,) = join.args
+            member = arg.elt if isinstance(arg, _ast.GeneratorExp) else arg
+            assert guarded(member), f"unguarded: {_ast.unparse(join)}"
+        bound = [node for node in _ast.walk(function)
+                 if isinstance(node, (_ast.Assign, _ast.AnnAssign,
+                                      _ast.AugAssign))
+                 and "promised" in _ast.unparse(
+                     node.targets[0] if isinstance(node, _ast.Assign)
+                     else node.target)]
+        assert [_ast.unparse(node) for node in bound] == [
+            "promised: list[z3.ExprRef] = []"]
+        stated = [_ast.unparse(call) for call in calls
+                  if call.func.attr in ("assume", "add")
+                  and _ast.unparse(call.func.value) in ("self", "self.solver")]
+        assert stated == ["self.assume(fact)"], stated
+        loops = [node for node in _ast.walk(function)
+                 if isinstance(node, _ast.For)
+                 and any(_ast.unparse(inner) == "self.assume(fact)"
+                         for inner in _ast.walk(node))]
+        assert [(_ast.unparse(node.target), _ast.unparse(node.iter))
+                for node in loops] == [("fact", "promised")]
 
     def test_callee_facts_under_a_dead_branch_reach_no_obligation(self) -> None:
         """The producer itself, by behaviour: a callee fact that is false, met

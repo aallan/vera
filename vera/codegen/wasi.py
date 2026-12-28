@@ -193,9 +193,12 @@ _OPS: dict[str, _OpSpec] = {
         ("subscribe-duration", "block"), ("pollable",),
     ),
     "exit": _op(10, "i64", "", ("cli/exit",), ("exit",)),
-    "random_int": _op(11, "i64 i64", "i64", ("random/random",), ("rand64",)),
-    "random_float": _op(12, "", "f64", ("random/random",), ("rand64",)),
-    "random_bool": _op(13, "", "i32", ("random/random",), ("rand64",)),
+    # #1502: 64 random bits a call, from the component's own `wasi:random`,
+    # so a stock host supplies them: the module defines the other `Random`
+    # operations over them and draws its `String` hash's key from them
+    # (#1736).  Slots 12 and 13 held two of those operations, and slot 16 the
+    # key.
+    "random_bits": _op(11, "", "i64", ("random/random",), ("rand64",)),
     "contract_fail": _op(
         14, "i32 i32", "",
         ("io/error", "io/streams", "cli/stderr"),
@@ -210,11 +213,6 @@ _OPS: dict[str, _OpSpec] = {
         ("io/error", "io/streams", "cli/stderr"),
         ("get-stderr", "bwf"), ("error",),
     ),
-    # #1736: one word of the key a `String` key's hash draws, twice per
-    # instantiation, from the component's own `wasi:random`, so a stock host
-    # supplies it.  Slots 16 to 25 held the server world's map ops until
-    # #1676 made a map the module's own code.
-    "hash_key": _op(16, "", "i64", ("random/random",), ("rand64",)),
     # #1711: a file's bytes, moved as they are.  Slots 4 and 5 held
     # `IO.read_file` and `IO.write_file` until the standard library defined
     # them over these two (spec 9.1.2, 9.5.1).
@@ -1738,80 +1736,11 @@ def _op_exit(lay: _Layout) -> str:
     )
 
 
-def _op_random_int(lay: _Layout) -> str:
-    # Rejection sampling for bias-freedom, matching the host's
-    # randint: limit = 2^64 mod range = (0 - range) rem_u range;
-    # accept r >= limit; result = low + (r rem range).
+def _op_random_bits(lay: _Layout) -> str:
+    # What an integer, a float or a boolean the bits make is the module's
+    # (`vera/library/random.vera`, #1502).
     return (
-        "  (func $op_random_int (param $low i64) (param $high i64) "
-        "(result i64)\n"
-        "    (local $range i64)\n"
-        "    (local $r i64)\n"
-        "    (local $limit i64)\n"
-        "    local.get $high\n"
-        "    local.get $low\n"
-        "    i64.sub\n"
-        "    i64.const 1\n"
-        "    i64.add\n"
-        "    local.set $range\n"
-        "    local.get $range\n"
-        "    i64.eqz\n"
-        "    if\n"
-        "      call $l_rand64\n"
-        "      return\n"
-        "    end\n"
-        "    i64.const 0\n"
-        "    local.get $range\n"
-        "    i64.sub\n"
-        "    local.get $range\n"
-        "    i64.rem_u\n"
-        "    local.set $limit\n"
-        "    loop $retry\n"
-        "      call $l_rand64\n"
-        "      local.set $r\n"
-        "      local.get $r\n"
-        "      local.get $limit\n"
-        "      i64.lt_u\n"
-        "      br_if $retry\n"
-        "    end\n"
-        "    local.get $low\n"
-        "    local.get $r\n"
-        "    local.get $range\n"
-        "    i64.rem_u\n"
-        "    i64.add\n"
-        "  )"
-    )
-
-
-def _op_random_float(lay: _Layout) -> str:
-    # [0,1) via the 53-bit mantissa trick.
-    return (
-        "  (func $op_random_float (result f64)\n"
-        "    call $l_rand64\n"
-        "    i64.const 11\n"
-        "    i64.shr_u\n"
-        "    f64.convert_i64_u\n"
-        "    f64.const 0x1p-53\n"
-        "    f64.mul\n"
-        "  )"
-    )
-
-
-def _op_random_bool(lay: _Layout) -> str:
-    return (
-        "  (func $op_random_bool (result i32)\n"
-        "    call $l_rand64\n"
-        "    i64.const 1\n"
-        "    i64.and\n"
-        "    i32.wrap_i64\n"
-        "  )"
-    )
-
-
-def _op_hash_key(lay: _Layout) -> str:
-    # #1736: a word of the `String` hash's key, as `wasi:random` gives it.
-    return (
-        "  (func $op_hash_key (result i64)\n"
+        "  (func $op_random_bits (result i64)\n"
         "    call $l_rand64\n"
         "  )"
     )
@@ -2389,10 +2318,7 @@ _OP_EMITTERS: dict[str, Callable[[_Layout], str]] = {
     "time": _op_time,
     "sleep": _op_sleep,
     "exit": _op_exit,
-    "random_int": _op_random_int,
-    "random_float": _op_random_float,
-    "random_bool": _op_random_bool,
-    "hash_key": _op_hash_key,
+    "random_bits": _op_random_bits,
     "contract_fail": _op_contract_fail,
     "trap": _op_trap,
     "read_bytes": _op_read_bytes,

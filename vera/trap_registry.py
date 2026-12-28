@@ -835,10 +835,6 @@ SAFE_NATIVE_SITES: tuple[NativeSite, ...] = (
         "divides by the growth rule's constant denominator "
         "(`GC_FREE_FRACTION`), which is not zero",
     ),
-    NativeSite(
-        "codegen/wasi.py:_op_random_int", "i64.rem_u", 2,
-        "a zero range (the full 2^64 span) returns before either remainder",
-    ),
 )
 
 #: The emitter of a built-in's domain check, by the trap kind its record
@@ -946,10 +942,6 @@ SAFE_NARROWING_SITES: tuple[NarrowingSite, ...] = (
         "an HTTP status, which `vera_response` holds to 200 to 599",
     ),
     NarrowingSite(
-        "codegen/wasi.py:_op_random_bool", 1,
-        "a random word's low bit, masked with `i64.and 1` before",
-    ),
-    NarrowingSite(
         "codegen/functions.py:_compile_fn", 1,
         "a `@Byte` body read at i64 width, an integer literal, which E149 "
         "holds to 0 to 255",
@@ -1031,7 +1023,7 @@ THROW_SITES: tuple[NativeSite, ...] = (
         kind="uncaught_exception", emitter="codegen/functions.py:_exn_boundary",
     ),
     NativeSite(
-        "wasm/calls.py:_translate_qualified_call", "throw", 1,
+        "wasm/calls.py:_translate_operation", "throw", 1,
         "a qualified `Exn.throw(...)`: caught by the nearest "
         "`handle[Exn<T>]`, or named by the boundary of the entry point it "
         "escapes",

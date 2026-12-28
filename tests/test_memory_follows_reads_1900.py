@@ -162,11 +162,11 @@ def test_a_memory_effect_declares_memory_with_no_instruction() -> None:
     instruction and no string, so only the row's flag declares it."""
     result = _compiled(
         "public fn main(@Unit -> @Unit)\n  requires(true)\n  ensures(true)\n"
-        "  effects(<IO>)\n{\n  IO.exit(3)\n}\n")
+        "  effects(<IO>)\n{\n  IO.sleep(3)\n}\n")
     assert not holds_memory_instruction(result.wat)
     assert "(data" not in result.wat
     assert '(memory (export "vera.memory") 1)' in result.wat
-    assert pipeline.run(result, "main", []).execution.exit_code == 3
+    assert pipeline.run(result, "main", []).trap is None
 
 
 def test_a_string_the_host_writes_is_held_in_declared_memory() -> None:
@@ -234,12 +234,12 @@ def test_repro_the_scan_reads_each_token_whole() -> None:
 
 
 def test_repro_a_host_row_that_reads_no_memory_declares_none() -> None:
-    """`Random.random_int` passes and returns scalars: its row asks for no
-    memory, and a module whose only host contact it is declares none."""
+    """`Random.random_bits` returns a scalar: its row asks for no memory, and
+    a module whose only host contact it is declares none."""
     result = _compiled(
         "public fn main(@Unit -> @Int)\n  requires(true)\n  ensures(true)\n"
-        "  effects(<Random>)\n{\n  Random.random_int(1, 6)\n}\n")
-    assert '"random_int"' in result.wat
+        "  effects(<Random>)\n{\n  Random.random_bits(())\n}\n")
+    assert '"random_bits"' in result.wat
     assert "(memory" not in result.wat
     wasmtime.Module.validate(_engine(), result.wasm_bytes)
 
