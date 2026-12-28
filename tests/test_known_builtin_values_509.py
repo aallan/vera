@@ -566,39 +566,176 @@ UNLISTED = {
     "under_an_operator": "1 + (if true then { 64 } else { 66 })",
     "user_call": "pick(65)",
 }
+#: Forms it does list, each 65 when it runs.
+LISTED = {
+    "literal": "65",
+    "operator": "64 + 1",
+    "built_in": 'string_char_code("A", 0)',
+}
 #: Each way the verifier comes to an argument: of a call with no declared
 #: clause; of a call whose clause has been read over it; of the library
 #: function that clause calls; and of a call that is itself an argument.
-#: Each claim holds when it runs, and the last member is its row.
+#: Each claim holds when it runs.
 WAYS = {
-    "no_clause": ('nat_to_string({}) == "65"', ("ensures", "tier3", "E522")),
-    "clause": ('string_from_char_code({}) == "A"',
-               ("ensures", "tier3", "E522")),
-    "clause_refuted": ('!(string_from_char_code({}) == "B")',
-                       ("ensures", "tier3", "E522")),
-    "in_the_clause": ('string_length(string_slice("é x", 0, {})) == 4',
-                      ("call_pre", "tier3", "E532")),
-    "nested": ('string_length(string_from_char_code({})) == 1',
-               ("ensures", "tier3", "E522")),
+    "no_clause": 'nat_to_string({}) == "65"',
+    "clause": 'string_from_char_code({}) == "A"',
+    "clause_refuted": '!(string_from_char_code({}) == "B")',
+    "in_the_clause": 'string_length(string_slice("é x", 0, {})) == 4',
+    "nested": 'string_length(string_from_char_code({})) == 1',
 }
+#: Each way the argument stands for the form's value: the form itself, and a
+#: slot or `@Nat.result` that comes to stand for it.  `<form>` is the form,
+#: and `<claim>` the claim over the name given first.  The member after it
+#: says whether spec §6.4.2 lists the binder: a listed one is known where the
+#: form is, and no other is ever known.
+BINDERS: dict[str, tuple[str, bool, str]] = {
+    "itself": ("<form>", True, _one("assert(<claim>); true")),
+    "let": ("@Nat.0", True, _one(
+        "let @Nat = <form>; assert(<claim>); true")),
+    "let_of_a_let": ("@Nat.0", True, _one(
+        "let @Nat = <form>; let @Nat = @Nat.0; assert(<claim>); true")),
+    "let_past_another": ("@Nat.1", True, _one(
+        "let @Nat = <form>; let @Nat = pick(66); assert(<claim>); true")),
+    "refined_let": ("@Low.0", False, _one(
+        "let @Low = <form>; assert(<claim>); true")),
+    "narrowing_let": ("@Nat.0", False, _one(
+        "let @Int = <form>; let @Nat = @Int.0; assert(<claim>); true")),
+    "result": ("@Nat.result", True, _one(
+        "<form>", returns="Nat", ensures="<claim>")),
+    "result_after_a_let": ("@Nat.result", True, _one(
+        "let @Nat = <form>; @Nat.0", returns="Nat", ensures="<claim>")),
+    "result_after_a_call": ("@Nat.result", True, _one(
+        "<form>", returns="Nat", ensures="pick(1) == 1 && <claim>")),
+    "refined_return": ("@Nat.0", True, (
+        "type Is = { @Nat | @Nat.0 < 128 && <claim> };\n"
+        "private fn g(@Unit -> @Is) requires(true) ensures(true) "
+        "effects(pure) { <form> }\n" + _one("let @Is = g(()); true"))),
+    "refined_return_of_a_generic": ("@Nat.0", True, (
+        "type Is = { @Nat | @Nat.0 < 128 && <claim> };\n"
+        "private forall<T> fn g(@T -> @Is) requires(true) ensures(true) "
+        "effects(pure) { <form> }\n" + _one("true"))),
+    "measure": ("@Nat.0", True, (
+        "private fn g(@Nat -> @Nat) requires(true) ensures(true) "
+        "decreases(if @Nat.0 == 65 && <claim> then { 1 } else { 1000 }) "
+        "effects(pure) { if @Nat.0 > 100 then { g(<form>) } else { 0 } }\n"
+        + _one("g(101) == 0"))),
+    "parameter_at_a_call": ("@Nat.0", True, (
+        "private fn asks(@Nat -> @Bool) requires(@Nat.0 < 128 && <claim>) "
+        "ensures(true) effects(pure) { true }\n" + _one("asks(<form>)"))),
+    "refinement": ("@Nat.0", True, (
+        "type Is = { @Nat | @Nat.0 < 128 && <claim> };\n"
+        + _one("let @Is = <form>; true"))),
+    "destructuring": ("@Nat.0", False, _one(
+        "let Tuple<@Bool, @Nat> = Tuple(true, <form>); "
+        "assert(<claim>); true")),
+    "pattern": ("@Nat.0", False, _one(
+        "match Some(<form>) { Some(@Nat) -> { assert(<claim>); true }, "
+        "None -> true }")),
+    "closure": ("@Nat.0", False, _one(
+        "apply_fn(fn(@Nat -> @Bool) effects(pure) "
+        "{ assert(<claim>); true }, <form>)")),
+    "handler_clause": ("@Nat.0", False, _one(
+        "handle[State<Nat>](@Nat = 65) { get(@Unit) -> { resume(@Nat.0) }, "
+        "put(@Nat) -> { assert(<claim>); resume(()) } with @Nat = @Nat.0 } "
+        "in { put(<form>); true }")),
+    "handler_state": ("@Nat.0", False, _one(
+        "handle[State<Nat>](@Nat = <form>) { get(@Unit) -> "
+        "{ resume(@Nat.0) }, put(@Nat) -> { resume(()) } "
+        "with @Nat = @Nat.0 } in { let @Nat = get(()); assert(<claim>); true }")),
+    "parameter": ("@Nat.0", False, (
+        "private fn g(@Nat -> @Bool) requires(@Nat.0 == 65) ensures(true) "
+        "effects(pure) { assert(<claim>); true }\n" + _one("g(<form>)"))),
+}
+#: The rows a binder is read in, where they are not `f`'s: the function, and
+#: the one kind of row (a measure is also read of its own function's
+#: parameter, which is not known).
+READERS = {
+    "parameter": ("g", "assert"),
+    "refined_return": ("g", "refine_bind"),
+    "refined_return_of_a_generic": ("g", "refine_bind"),
+    "measure": ("g", "decreases"),
+}
+BINDER_HELPERS = (
+    "type Low = { @Nat | @Nat.0 < 100 };\n"
+    "private fn pick(@Nat -> @Nat) requires(true) "
+    "ensures(@Nat.result == @Nat.0) effects(pure) { @Nat.0 }\n")
+
+
+def _bound(form: str, binder: str, way: str) -> str:
+    name, _, program = BINDERS[binder]
+    claim = WAYS[way].format(name)
+    return (BINDER_HELPERS
+            + program.replace("<claim>", claim).replace("<form>", form))
 
 
 @pytest.mark.parametrize("way", WAYS)
-@pytest.mark.parametrize("form", UNLISTED)
+@pytest.mark.parametrize("binder", BINDERS)
+@pytest.mark.parametrize("form", [*UNLISTED, *LISTED])
 def test_repro_an_argument_is_known_by_its_form_however_it_is_read(
-    form: str, way: str,
+    form: str, binder: str, way: str,
 ) -> None:
-    """The clause's check translates the argument, and a term it left behind
-    was taken for a known value whatever expression it was the term of."""
-    claim, row = WAYS[way]
-    source = (
-        "private fn pick(@Nat -> @Nat) requires(true) "
-        "ensures(@Nat.result == @Nat.0) effects(pure) { @Nat.0 }\n"
-        + _one(claim.format(UNLISTED[form]), ensures="@Bool.result"))
-    assert row in _rows(source)
-    assert pipeline.run(source, "f", []).value == 1
-    listed = _rows(_one(claim.format("65"), ensures="@Bool.result"))
-    assert {status for _, status, _ in listed} == {"verified"}
+    """A slot was known where its term folded to a value, whatever
+    expression it was bound to, and an argument where a clause had left a
+    term for it."""
+    source = _bound({**UNLISTED, **LISTED}[form], binder, way)
+    reader, kind = READERS.get(binder, ("f", None))
+    kinds = ((kind,) if kind is not None
+             else ("assert", "call_pre", "ensures", "refine_bind"))
+    statuses = {
+        o.status for o in pipeline.verify(source).obligations
+        if o.fn_name == reader and o.expr_text != "true" and o.kind in kinds}
+    known = form in LISTED and BINDERS[binder][1]
+    assert "violated" not in statuses
+    assert ("tier3" in statuses) != known
+    assert statuses
+    assert pipeline.run(source, "f", []).trap is None
+
+
+def test_repro_a_float_literal_is_no_known_part() -> None:
+    """A `Float64` is no type a qualifying built-in takes, so a comparison of
+    two is not known, by a `let` as where it is written."""
+    for body in (
+            'let @Bool = 0.5 < 1.5; assert(bool_to_string(@Bool.0) == "true")',
+            'assert(bool_to_string(0.5 < 1.5) == "true")'):
+        assert _rows(_one(f"{body}; true")) == [("assert", "tier3", "E535")]
+
+
+def test_repro_a_let_of_an_if_is_not_known() -> None:
+    """Proved for "A", and E507 for "B", where the `let` was read as the value
+    its term folds to."""
+    for text in "AB":
+        source = _one("let @Nat = if true then { 65 } else { 66 }; "
+                      f'assert(string_from_char_code(@Nat.0) == "{text}"); '
+                      "true")
+        rows = [r for r in _rows(source) if r[0] == "assert"]
+        assert rows == [("assert", "tier3", "E535")], text
+
+
+@pytest.mark.parametrize("program", [
+    'private fn asks(@Nat -> @Bool) requires(nat_to_string(@Nat.0) == "65") '
+    "ensures(true) effects(pure) { true }\n"
+    + _one("let @Bool = asks(<a>); asks(<b>)"),
+    "private fn asks(@Nat -> @Bool) requires(is_a(@Nat.0)) "
+    "ensures(true) effects(pure) { true }\n"
+    "private fn is_a(@Nat -> @Bool) requires(true) "
+    'ensures(@Bool.result == (nat_to_string(@Nat.0) == "65")) effects(pure) '
+    '{ nat_to_string(@Nat.0) == "65" }\n'
+    + _one("let @Bool = asks(<a>); asks(<b>)"),
+    'type Is = { @Nat | nat_to_string(@Nat.0) == "65" };\n'
+    + _one("let @Is = <a>; let @Is = <b>; true"),
+])
+def test_repro_a_neighbour_s_known_value_is_not_another_reading_s(
+    program: str,
+) -> None:
+    """One contract read of 65 and of a block whose term is 65: the block was
+    known after the literal and not before it."""
+    for first, second, statuses in (
+            ("65", "{ 65 }", ["verified", "tier3"]),
+            ("{ 65 }", "65", ["tier3", "verified"])):
+        source = program.replace("<a>", first).replace("<b>", second)
+        rows = [status for kind, status, _ in _rows(source)
+                if kind in ("call_pre", "refine_bind")]
+        assert rows == statuses
 
 
 def test_repro_two_calls_that_differ_in_an_argument_are_two_values() -> None:

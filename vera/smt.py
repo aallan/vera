@@ -154,9 +154,15 @@ class SlotEnv:
 
     Maintains a stack per type name.  Index 0 = most recent binding
     (last element in the list), matching De Bruijn convention.
+
+    Each binding says beside its term whether what it was bound to is a
+    known form (spec §6.4.2, `SmtContext.known_form`).  It is said here once,
+    by whoever binds, and no reader takes it from the term.  A binder that
+    says nothing is not known.
     """
 
     _stacks: dict[str, list[z3.ExprRef]] = field(default_factory=dict)
+    _known: dict[str, list[bool]] = field(default_factory=dict)
 
     def resolve(self, type_name: str, index: int) -> z3.ExprRef | None:
         """Look up @Type.index in the current scope."""
@@ -166,17 +172,29 @@ class SlotEnv:
             return stack[pos]
         return None
 
-    def bindings(self) -> Iterator[tuple[str, z3.ExprRef]]:
-        """Every binding in scope, by name and then oldest first."""
-        for name in sorted(self._stacks):
-            for term in self._stacks[name]:
-                yield name, term
+    def known(self, type_name: str, index: int) -> bool:
+        """Whether @Type.index is bound to a known form (spec §6.4.2)."""
+        stack = self._known.get(type_name, [])
+        return index < len(stack) and stack[len(stack) - 1 - index]
 
-    def push(self, type_name: str, expr: z3.ExprRef) -> SlotEnv:
-        """Return a new environment with *expr* pushed for *type_name*."""
+    def bindings(self) -> Iterator[tuple[str, z3.ExprRef, bool]]:
+        """Every binding in scope, by name and then oldest first, with
+        whether it is known."""
+        for name in sorted(self._stacks):
+            for term, known in zip(
+                    self._stacks[name], self._known[name], strict=True):
+                yield name, term, known
+
+    def push(
+        self, type_name: str, expr: z3.ExprRef, *, known: bool = False,
+    ) -> SlotEnv:
+        """Return a new environment with *expr* pushed for *type_name*, which
+        is *known* where the expression it is bound to is a known form."""
         new_stacks = {k: list(v) for k, v in self._stacks.items()}
         new_stacks.setdefault(type_name, []).append(expr)
-        return SlotEnv(new_stacks)
+        new_known = {k: list(v) for k, v in self._known.items()}
+        new_known.setdefault(type_name, []).append(known)
+        return SlotEnv(new_stacks, new_known)
 
 
 # =====================================================================
@@ -1013,6 +1031,9 @@ class CallKey(NamedTuple):
     #: The id of each argument's term, one for each argument the translation
     #: kept (`_translate_call_args`).
     args: tuple[int, ...]
+    #: Whether each argument the call is written with is a known form
+    #: (`known_form`): what the callee's contract reads of it differs.
+    known: tuple[bool, ...]
     #: All there is to read, for a call in a contract that reads state.
     state: tuple[Any, ...] | None
 
@@ -1465,6 +1486,12 @@ class SmtContext:
         #: constant the context declares for itself.
         self._inputs: list[tuple[str, z3.ExprRef, Type]] = []
         self._result_var: z3.ExprRef | None = None
+        #: Whether `@T.result` is bound to a known form, said with the term
+        #: (`set_result_var`), as a slot's binding says it (`SlotEnv`).
+        self._result_known = False
+        #: Whether each translated block's last expression is a known form
+        #: where the block's statements leave it (`last_is_known`).
+        self._known_lasts: dict[int, bool] = {}
         # Uninterpreted functions for length (constrained >= 0), keyed by
         # the domain sort itself, never its name (#1502 review): the seeded
         # one is the `Int` symbol an array with no sort of its own is
@@ -2238,9 +2265,13 @@ class SmtContext:
         these (#1871)."""
         self._inputs.append((name, var, ty))
 
-    def set_result_var(self, var: z3.ExprRef | None) -> None:
-        """Set the variable used for @T.result references."""
+    def set_result_var(
+        self, var: z3.ExprRef | None, *, known: bool = False,
+    ) -> None:
+        """Set the term `@T.result` references read, which is *known* where
+        the expression it is bound to is a known form."""
         self._result_var = var
+        self._result_known = known
 
     def get_var(self, name: str) -> z3.ExprRef | None:
         """Look up a declared variable by name."""
@@ -4090,19 +4121,15 @@ class SmtContext:
         self, node: ast.Expr, env: SlotEnv,
         arguments: Mapping[int, z3.ExprRef | None],
     ) -> evaluate.Value | None:
-        """The one value *node* has in *env*, or None where it is not known:
-        a literal, a reference bound to a known value, or built-in calls and
-        operators over those.
+        """The one value *node* has in *env*, or None where it is not known.
 
-        Spec §6.4.2 lists what is known, and anything else is not, whatever
-        its term folds to: an `if` written as an argument, or a user
-        function's result, which is what its contract says and no more.  The
-        form is asked of first, so it is not translated to find out, and a
-        term the call's clause left for *node* is not read as its value."""
+        `known_form` is asked first, so nothing is translated to find out,
+        and a term the call's clause left for *node* is not read as its
+        value.  The term then says which value a known form has."""
+        if not self.known_form(node, env):
+            return None
         if isinstance(node, ast.StringLit):
             return node.value
-        if not all(self._may_be_known(n) for n in fold.walk(node)):
-            return None
         if id(node) in arguments:
             term = arguments[id(node)]
         else:
@@ -4373,13 +4400,54 @@ class SmtContext:
         run.add(*held, *self.known_facts(held))
         return bool(run.check() == z3.unsat)
 
-    def _may_be_known(self, node: ast.Node) -> bool:
-        """Whether *node* is a part a known value is written with."""
-        if isinstance(node, ast.FnCall):
-            return self._resolves_to_builtin(node.name)
-        return isinstance(node, (
-            ast.SlotRef, ast.ResultRef, ast.StringLit, ast.IntLit,
-            ast.BoolLit, ast.BinaryExpr, ast.UnaryExpr, ast.TypeExpr))
+    def known_form(self, node: ast.Expr, env: SlotEnv) -> bool:
+        """Whether *node*, read in *env*, is a form whose value is known: THE
+        one answer to that question (spec §6.4.2).
+
+        A literal of a type a qualifying built-in takes is; a slot or
+        `@T.result` is where it is bound to a known form, which its binding
+        says; and a built-in's call or an operator is over those.
+        Anything else is not, whatever its term folds to: an `if`, a block, or
+        a user function's result, which is what its contract says and no
+        more.  A binder asks this of the expression it binds, and records the
+        answer (`SlotEnv.push`, `set_result_var`)."""
+        return all(self._known_part(part, env) for part in fold.walk(node))
+
+    def _known_part(self, part: ast.Node, env: SlotEnv) -> bool:
+        """Whether the one node *part* of a form keeps it known."""
+        if isinstance(part, ast.FnCall):
+            return self._resolves_to_builtin(part.name)
+        if isinstance(part, ast.SlotRef):
+            return env.known(
+                naming.slot_ref_key(part, self._alias_env), part.index)
+        if isinstance(part, ast.ResultRef):
+            return self._result_known
+        return isinstance(part, (
+            ast.StringLit, ast.IntLit, ast.BoolLit, ast.BinaryExpr,
+            ast.UnaryExpr, ast.TypeExpr))
+
+    def last_is_known(self, block: ast.Block) -> bool:
+        """Whether the last expression of the translated *block* is a known
+        form, read where its statements leave it: what `@T.result` is bound to
+        where *block* is a function's body.  A block written as an argument
+        is no known form itself (`known_form`)."""
+        return self._known_lasts.get(id(block), False)
+
+    def bind_let(
+        self, stmt: ast.LetStmt, type_name: str, term: z3.ExprRef,
+        env: SlotEnv,
+    ) -> SlotEnv:
+        """*env* past the `let` *stmt*, whose value's term is *term*.
+
+        A refined binder reads the value the guard at the bind establishes
+        (#1696; `guarded_binding`), whatever its value: the post-fact rule
+        (#1695), so a refused or guarded bind's predicate holds for the rest
+        of its scope (#1563), and an unguarded one's (no guard:
+        `ContractVerifier._table_guards_refinement`) does not.  What the
+        guard lets through is a value of its own, and is not known."""
+        bound = self.guarded_binding(stmt.value, term, stmt.type_expr)
+        return env.push(type_name, bound, known=(
+            bound is term and self.known_form(stmt.value, env)))
 
     def _modelled_call(
         self, call: ast.FnCall, env: SlotEnv
@@ -5008,9 +5076,15 @@ class SmtContext:
         callee_info: Any,
         z3_args: list[z3.ExprRef],
         zero_size: tuple[bool, ...],
+        call_node: ast.FnCall | ast.ModuleCall,
+        env: SlotEnv,
     ) -> SlotEnv | None:
         """Build the callee's SlotEnv by pushing each parameter's Z3 argument
         in declaration order (#882 helper).
+
+        A call binds each parameter to its argument, so what the callee's
+        contract reads there is known where the argument is, in the
+        caller's *env* (spec §6.4.2).
 
         The parameter names are rendered in the CALLEE's namespace (#1208, see
         :meth:`_callee_namespace`) — they key the stack every reference in
@@ -5029,15 +5103,16 @@ class SmtContext:
         """
         callee_env = SlotEnv()
         informative = [
-            pte for i, pte in enumerate(callee_info.param_type_exprs)
+            (pte, self.known_form(arg, env)) for i, (pte, arg) in enumerate(
+                zip(callee_info.param_type_exprs, call_node.args))
             if not (i < len(zero_size) and zero_size[i])
         ]
         with self._callee_namespace(callee_info):
-            for param_te, z3_arg in zip(informative, z3_args):
+            for (param_te, known), z3_arg in zip(informative, z3_args):
                 slot_name = self._type_expr_to_slot_name(param_te)
                 if slot_name is None:  # pragma: no cover
                     return None
-                callee_env = callee_env.push(slot_name, z3_arg)
+                callee_env = callee_env.push(slot_name, z3_arg, known=known)
         return callee_env
 
     def _check_call_preconditions(
@@ -5076,7 +5151,8 @@ class SmtContext:
         precondition's own translation learns (a call written inside it,
         and that call's `ensures`) is read by the call's own row.
         """
-        callee_env = self._build_callee_env(callee_info, z3_args, zero_size)
+        callee_env = self._build_callee_env(
+            callee_info, z3_args, zero_size, call_node, env)
         if callee_env is None:  # pragma: no cover
             return False
         call = self._call_key(call_node, z3_args, env)
@@ -5329,7 +5405,8 @@ class SmtContext:
 
         # Rebuild the callee env for the ensures-assumption step below (the
         # postcondition may reference the callee's own parameters).
-        callee_env = self._build_callee_env(callee_info, z3_args, zero_size)
+        callee_env = self._build_callee_env(
+            callee_info, z3_args, zero_size, call_node, env)
         if callee_env is None:  # pragma: no cover
             return None
 
@@ -5645,8 +5722,8 @@ class SmtContext:
                 promised.append(self._guard_fact(fact))
 
         # Read the callee postconditions about the return variable
-        saved_result = self._result_var
-        self._result_var = ret_var
+        saved_result = self._result_var, self._result_known
+        self.set_result_var(ret_var)
         for contract in callee_info.contracts:
             if not isinstance(contract, ast.Ensures):
                 continue
@@ -5659,7 +5736,7 @@ class SmtContext:
                 z3_post = self.translate_expr(contract.expr, callee_env)
             if z3_post is not None:
                 take(z3_post)
-        self._result_var = saved_result
+        self.set_result_var(saved_result[0], known=saved_result[1])
 
         # #746: a refined return type is an implicit postcondition — promise
         # its predicate of the fresh call result so a caller can rely on a
@@ -6025,13 +6102,16 @@ class SmtContext:
         apart (#2097).  The one place that says so.
 
         * A slot reference no binder inside *node* holds is the term *env*
-          binds it to.  The scope walk (`vera.fold.scoped`) says which those
+          binds it to, and whether that binding is known (`SlotEnv.known`):
+          one contract read of a known value and of a value that is not
+          known is two readings, or the second would take the first's value
+          (#509).  The scope walk (`vera.fold.scoped`) says which those
           are and what each names outside *node*; a reference a binder
           inside *node* holds is part of its text.
         * A slot reference *env* does not resolve could be any of its
           bindings, so it is all of them: a value the key cannot name splits
           two readings and never joins them.
-        * A result reference is the result in force.
+        * A result reference is the result in force, known or not.
         * An `old` or a `new` is the call whose contract is being read
           (:meth:`_callee_contract_scope`), or None for the function's own.
         * An argument of the built-in's call whose clause is being read is
@@ -6057,10 +6137,9 @@ class SmtContext:
                     continue
                 term = env.resolve(name, index)
                 reads.append(self._bindings_read(env) if term is None
-                             else self._key_id(term))
+                             else (self._key_id(term), env.known(name, index)))
             elif isinstance(sub, ast.ResultRef):
-                reads.append(None if self._result_var is None
-                             else self._key_id(self._result_var))
+                reads.append(self._result_read())
             elif isinstance(sub, (ast.OldExpr, ast.NewExpr)):
                 reads.append(self._contract_call)
             elif (isinstance(sub, (ast.FnCall, ast.ModuleCall,
@@ -6070,7 +6149,8 @@ class SmtContext:
         return tuple(reads)
 
     def _call_key(
-        self, call_node: ast.Node, z3_args: list[z3.ExprRef], env: SlotEnv,
+        self, call_node: ast.FnCall | ast.ModuleCall,
+        z3_args: list[z3.ExprRef], env: SlotEnv,
     ) -> CallKey:
         """Which call *call_node* is, read with the arguments *z3_args* in
         *env* (#2097): what tells its result, and the state its callee's
@@ -6083,6 +6163,7 @@ class SmtContext:
         return CallKey(
             _identity(call_node),
             tuple(self._key_id(a) for a in z3_args),
+            tuple(self.known_form(arg, env) for arg in call_node.args),
             self._all_read(env) if self._reads_state(call_node) else None)
 
     def _reads_state(self, call: ast.Node) -> bool:
@@ -6102,15 +6183,20 @@ class SmtContext:
     def _all_read(self, env: SlotEnv) -> tuple[Any, ...]:
         """All that anything read in *env* can depend on: every binding, the
         result in force and the call whose contract is being read."""
-        return (self._bindings_read(env),
-                None if self._result_var is None
-                else self._key_id(self._result_var),
+        return (self._bindings_read(env), self._result_read(),
                 self._contract_call)
 
-    def _bindings_read(self, env: SlotEnv) -> tuple[tuple[str, int], ...]:
+    def _result_read(self) -> tuple[int, bool] | None:
+        """The result in force, as a key names it."""
+        return (None if self._result_var is None
+                else (self._key_id(self._result_var), self._result_known))
+
+    def _bindings_read(
+        self, env: SlotEnv,
+    ) -> tuple[tuple[str, int, bool], ...]:
         """Every binding of *env*, as a key names it."""
-        return tuple(
-            (name, self._key_id(term)) for name, term in env.bindings())
+        return tuple((name, self._key_id(term), known)
+                     for name, term, known in env.bindings())
 
     def _key_id(self, term: z3.ExprRef) -> int:
         """*term*'s id, for a key that outlives this reading: the term is
@@ -6382,18 +6468,12 @@ class SmtContext:
                         # sort at all — a closure, a `Unit` — which keeps
                         # the pre-#1199 bail.
                         return None
-                    # A refined binder reads the value the guard at the bind
-                    # establishes (#1696), whatever its value: the post-fact
-                    # rule (#1695), so a refused or guarded bind's predicate
-                    # holds for the rest of its scope, and an unguarded one's
-                    # (no guard: `ContractVerifier._table_guards_refinement`)
-                    # does not.
-                    val = self.guarded_binding(stmt.value, val, stmt.type_expr)
                     # Extract slot type name from the let binding
                     type_name = self._type_expr_to_slot_name(stmt.type_expr)
                     if type_name is None:  # pragma: no cover
                         return None
-                    current_env = current_env.push(type_name, val)
+                    current_env = self.bind_let(
+                        stmt, type_name, val, current_env)
                 elif isinstance(stmt, ast.ExprStmt):
                     # #730: translate a statement-position expression for its side
                     # effect of checking call preconditions (E501) — a call whose
@@ -6510,6 +6590,8 @@ class SmtContext:
                 else:
                     # Unknown statement type
                     return None  # pragma: no cover
+            self._known_lasts[id(block)] = self.known_form(
+                block.expr, current_env)
             return self.translate_expr(block.expr, current_env)
         finally:
             del self._path_conditions[pc_depth:]
@@ -8038,7 +8120,8 @@ class SmtContext:
         self.solver.set("timeout", self._timeout_ms)
         self._vars.clear()
         self._inputs.clear()
-        self._result_var = None
+        self.set_result_var(None)
+        self._known_lasts.clear()
         self._call_violations.clear()
         self._call_demotions.clear()
         self._call_discharges.clear()

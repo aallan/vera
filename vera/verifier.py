@@ -5434,6 +5434,7 @@ class ContractVerifier:
         if decl.body is not None:
             smt.set_point_order(evaluation_order(decl.body))
         body_expr = smt.translate_expr(decl.body, slot_env)
+        body_known = decl.body is not None and smt.last_is_known(decl.body)
 
         # 5.05. #1407: does this function HAND ON a disclosed value?  A
         #       forwarding wrapper makes no claim that needs the disclosed
@@ -5538,7 +5539,7 @@ class ContractVerifier:
             if not isinstance(contract, ast.Ensures):
                 continue
             if body_expr is not None:
-                smt.set_result_var(body_expr)
+                smt.set_result_var(body_expr, known=body_known)
             else:
                 smt.set_result_var(None)
             self._discharge_operation_rows(
@@ -5594,7 +5595,7 @@ class ContractVerifier:
                     continue
 
                 # Translate the postcondition with @T.result → body result
-                smt.set_result_var(body_expr)
+                smt.set_result_var(body_expr, known=body_known)
                 z3_post = smt.translate_expr(contract.expr, slot_env)
 
                 if z3_post is None:
@@ -5716,7 +5717,8 @@ class ContractVerifier:
                 and self._rows_taking(decl.body, "refine_bind")):
             ret_node: ast.Expr = decl.body
             goal = (
-                self._translate_refined_predicate(smt, ret_type, body_expr)
+                self._translate_refined_predicate(
+                    smt, ret_type, body_expr, known=body_known)
                 if body_expr is not None else None
             )
             if goal is None:
@@ -6982,13 +6984,8 @@ class ContractVerifier:
                     val = z3.FreshConst(stale.sort(), "shadow")
                     self._opaque_shadows.append(val)
             self._guarded_binder_value(smt, stmt.type_expr, val)
-        else:
-            # A refined binder reads the value the guard at the bind
-            # establishes (#1696; `SmtContext.guarded_binding`), whatever its
-            # value: the post-fact rule (#1695), so a refused or guarded
-            # bind's predicate holds for the rest of its scope (#1563) and an
-            # unguarded one's does not.
-            val = smt.guarded_binding(stmt.value, val, stmt.type_expr)
+        elif type_name is not None:
+            return smt.bind_let(stmt, type_name, val, env)
         if val is not None and type_name is not None:
             return env.push(type_name, val)
         return env
@@ -7523,7 +7520,7 @@ class ContractVerifier:
             term = smt.translate_expr(arg, site.env)
             if term is None:
                 term = self._opaque_value(smt, param_te, "tail_arg")
-            env = env.push(name, term)
+            env = env.push(name, term, known=smt.known_form(arg, site.env))
         return env
 
     def _opaque_value(
@@ -7801,7 +7798,9 @@ class ContractVerifier:
                 # construction, so the sibling's parameters render there too.
                 type_name = self._type_expr_to_slot_name(
                     param_te, smt._alias_env)
-                callee_env = callee_env.push(type_name, z3_arg)
+                callee_env = callee_env.push(
+                    type_name, z3_arg,
+                    known=smt.known_form(arg_expr, site.env))
 
             # For cross-calls, use the callee's decreases expression
             callee_measure_expr: ast.Expr
@@ -11732,12 +11731,15 @@ class ContractVerifier:
                 )
                 return
 
-            goal = self._translate_refined_predicate(smt, refined_ty, val)
+            known = smt.known_form(value_node, slot_env)
+            goal = self._translate_refined_predicate(
+                smt, refined_ty, val, known=known)
             if goal is None:
                 # #1251(b): the predicate has no SMT sort to reason over, but the
                 # VALUE may still be a literal — and a predicate instantiated on a
                 # literal is arithmetic, not inference.  `200 < 10` decides.
-                concrete = self._concrete_refined_verdict(smt, refined_ty, val)
+                concrete = self._concrete_refined_verdict(
+                    smt, refined_ty, val, known=known)
                 if concrete is None:
                     self._record_refined_bind_tier3(
                         decl, value_node, site,
@@ -13650,7 +13652,9 @@ class ContractVerifier:
         smt.set_point_order(evaluation_order(decl.body))
         body_expr = smt.translate_expr(decl.body, slot_env)
         goal = (
-            self._translate_refined_predicate(smt, ret_type, body_expr)
+            self._translate_refined_predicate(
+                smt, ret_type, body_expr,
+                known=smt.last_is_known(decl.body))
             if body_expr is not None else None
         )
         if goal is None:
@@ -17197,8 +17201,11 @@ class ContractVerifier:
     @staticmethod
     def _translate_refined_predicate(
         smt: "SmtContext", refined_ty: Type, value_term: z3.ExprRef,
+        *, known: bool = False,
     ) -> z3.ExprRef | None:
-        """Translate a refinement's membership obligation for *value_term*.
+        """Translate a refinement's membership obligation for *value_term*,
+        the term of a value that is *known* where its expression is a known
+        form (`SmtContext.known_form`): the binder is bound to that value.
 
         For ``{ @Base | P }`` membership is ``(value is a valid @Base) && P``.
         The predicate is type-level — closed over the single binder
@@ -17244,7 +17251,7 @@ class ContractVerifier:
             # `{ @Pos | @Pos.0 < 10 }` binds `@Pos` — over the same value.
             inner_env = (
                 SlotEnv() if base_name is None  # pragma: no mutate — equivalent: `and False` pushes a data type's value under the key None, and every reader looks a slot up by its written type name, a string (`SlotEnv.resolve`, `tester`), so none reads it (measured: the instruments pass)
-                else SlotEnv().push(base_name, value_term))
+                else SlotEnv().push(base_name, value_term, known=known))
             # The predicate may reference its binder by a syntactic alias
             # (`@Age.0` for `type Age = Nat`) that differs from the resolved
             # primitive `base_name`; bind the value under that key too so the
@@ -17258,7 +17265,8 @@ class ContractVerifier:
             binder_key = ContractVerifier._predicate_binder_key(
                 predicate, smt._alias_env)
             if binder_key is not None and binder_key != base_name:
-                inner_env = inner_env.push(binder_key, value_term)
+                inner_env = inner_env.push(
+                    binder_key, value_term, known=known)
             # A key of None is a predicate that holds no slot reference
             # (`naming.predicate_binder_key`): over a data type (`{ @Box |
             # false }`) it is decided as written, with no binder bound.
@@ -17280,8 +17288,10 @@ class ContractVerifier:
     @staticmethod
     def _concrete_refined_verdict(
         smt: "SmtContext", refined_ty: Type, value_term: z3.ExprRef,
+        *, known: bool = False,
     ) -> tuple[bool, str] | None:
-        """Decide the refinement predicate on a CONCRETE value (#1251(b)).
+        """Decide the refinement predicate on a CONCRETE value (#1251(b)),
+        whose expression is a known form where it is *known*.
 
         :py:meth:`_translate_refined_predicate` declines a base it does not
         model, because a SYMBOLIC value of that base would translate without
@@ -17353,11 +17363,12 @@ class ContractVerifier:
             # the base type-name and (when it differs) the syntactic alias
             # binder, so the two paths cannot disagree about which key the
             # predicate reads.
-            inner_env = SlotEnv().push(base.name, literal)
+            inner_env = SlotEnv().push(base.name, literal, known=known)
             binder_key = ContractVerifier._predicate_binder_key(
                 predicate, smt._alias_env)
             if binder_key is not None and binder_key != base.name:
-                inner_env = inner_env.push(binder_key, literal)
+                inner_env = inner_env.push(
+                    binder_key, literal, known=known)
             translated = smt.translate_expr(predicate, inner_env)
             if translated is None:
                 # One level that will not translate leaves membership
