@@ -7,14 +7,15 @@ single-module checking.
 
 from __future__ import annotations
 
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from vera import ast
+from vera.binding import DeclId, ImportTable
 from vera.environment import AdtInfo, ConstructorInfo, FunctionInfo, TypeEnv
 from vera.errors import Diagnostic
 from vera.module_view import modules_visible_to
-from vera.monomorphize import namespace_adt_names, namespace_fn_names
 from vera.prelude import BUILTIN_TYPE_NAMES
 from vera.registration import where_helper_parents
 from vera.resolver import (
@@ -131,6 +132,20 @@ def _module_exports(
         constructors=ctors,
         refused_ctors=refused_ctors,
     )
+
+
+def _clashes(
+    suppliers: Mapping[str, tuple[DeclId, ...]], owned: Collection[str],
+) -> dict[str, tuple[tuple[str, ...], ...]]:
+    """The names of *suppliers* more than one module supplies, each to those
+    modules' paths in import order (#1304), without the names in *owned*,
+    which something other than an import holds."""
+    out: dict[str, tuple[tuple[str, ...], ...]] = {}
+    for name, idents in suppliers.items():
+        paths = tuple(dict.fromkeys(ident.owner for ident in idents))
+        if len(paths) > 1 and name not in owned:
+            out[name] = paths
+    return out
 
 
 def _dependency_order(
@@ -398,7 +413,8 @@ class ModulesMixin:
             # call into it, but its names must not enter the importer's bare
             # namespace, and its qualified-call registries above stay unset for
             # it — ``main`` can neither bare-call nor ``base::``-call it.
-            if not mod.direct:
+            imported = self._import_table().modules.get(mod.path)
+            if not mod.direct or imported is None:
                 continue
             for fn_name, fn_info in mod_fns.items():
                 # #1304: an ambiguous name is not injected AT ALL.  Injecting
@@ -412,7 +428,7 @@ class ModulesMixin:
                 # ``_module_functions[path]``, never this environment.
                 if fn_name in self._ambiguous_import_fn_names:
                     continue
-                if name_filter is None or fn_name in name_filter:
+                if fn_name in imported.functions:
                     self.env.functions.setdefault(fn_name, fn_info)
         # 5b. #1694: the data type and constructor names an import supplies
         #     are what the resolver pass binds them to (the type names were
@@ -420,6 +436,14 @@ class ModulesMixin:
         #     binds, two leave the name denoting nothing (#1304), and an
         #     import names a constructor by its TYPE (spec §8.5.4).
         self._take_imported_constructors()
+
+    def _import_table(self) -> ImportTable:
+        """This namespace's import lists, each listed name resolved by the
+        binder (#2050)."""
+        if self._names is None:  # pragma: no cover — `check_program` binds
+            return ImportTable()
+        return self._names.imports.get(
+            self._namespace_owner(), ImportTable())
 
     def _take_imported_constructors(self) -> None:
         """Each constructor name an import supplies this namespace, to the
@@ -460,11 +484,11 @@ class ModulesMixin:
 
         DEFINITION-GATED, not use-gated: the clash is refused because the
         import pair exists, whether or not any body names it, so the verdict
-        is a function of the import lists alone.  It reads
-        :func:`~vera.monomorphize.namespace_fn_names` for its OWN namespace's
-        clashes, to report at its own import and to keep the name unbound;
-        the resolver pass leaves a bare call two imports supply unbound by
-        the same rule (:mod:`vera.binding`).
+        is a function of the import lists alone.  It reads the suppliers of
+        each name off its OWN namespace's import table
+        (:class:`vera.binding.ImportTable`), to report at its own import and
+        to keep the name unbound; the resolver pass leaves a bare call two
+        imports supply unbound by reading the same table.
 
         Reported once per clashing name, at the LAST import that supplies it
         — the one whose presence completes the clash — and in sorted name
@@ -507,25 +531,18 @@ class ModulesMixin:
         two dependencies exporting their own ``option_map`` were reported as
         a clash when a bare ``option_map`` in fact resolves to the prelude's.
         """
-        # A clash is between THIS namespace's imports, and the tables read
-        # nothing else for it — so only the modules it imports are passed,
-        # not every module it can see (#1275: a module checker sees its whole
-        # transitive closure, and reading it here was one more pass per
-        # (checker, module) pair).
-        imported = {tuple(imp.path) for imp in program.imports}
-        modules = [
-            (mod.path, mod.program) for mod in self._resolved_modules
-            if mod.path in imported
-        ]
-        fn_clashes = namespace_fn_names(
-            program, modules, prelude=builtin_fns,
-        ).ambiguous_in(None)
-        adt = namespace_adt_names(
-            program, modules,
-            owned_types=builtin_types, owned_ctors=builtin_ctors,
-        )
-        type_clashes = adt.types_in(None)
-        ctor_clashes = adt.ctors_in(None)
+        # A name this namespace declares itself is never ambiguous: the
+        # local declaration owns it (§8.5.2).
+        table = self._import_table()
+        own_data = [tld.decl for tld in program.declarations
+                    if isinstance(tld.decl, ast.DataDecl)]
+        fn_clashes = _clashes(table.functions, builtin_fns | {
+            tld.decl.name for tld in program.declarations
+            if isinstance(tld.decl, ast.FnDecl)})
+        type_clashes = _clashes(
+            table.data_types, builtin_types | {d.name for d in own_data})
+        ctor_clashes = _clashes(table.constructors, builtin_ctors | {
+            c.name for d in own_data for c in d.constructors})
         self._ambiguous_import_fn_names = frozenset(fn_clashes)
         self._ambiguous_import_type_names = frozenset(type_clashes)
         self._ambiguous_import_ctor_names = frozenset(ctor_clashes)
@@ -544,7 +561,7 @@ class ModulesMixin:
             # deterministic (measured stable across hash seeds), but not
             # what the contract says.  Sorting by NAME leaves each name's
             # supplier list alone, which is the ordering
-            # `ambiguous_in` deliberately keeps in import order so the
+            # the import table deliberately keeps in import order so the
             # report can name the import that completed the clash
             # (#1330 review).
             for name, deps in sorted(clashes.items()):

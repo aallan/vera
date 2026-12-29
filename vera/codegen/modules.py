@@ -15,7 +15,6 @@ from vera.builtins import INTRINSICS
 from vera.errors import Diagnostic
 from vera.monomorphize import (
     canonicalize_type_aliases,
-    namespace_fn_names,
 )
 from vera.prelude import PRELUDE_NAMESPACE, prelude_adt_names
 
@@ -602,18 +601,16 @@ class CrossModuleMixin:
         """Which FUNCTION names each namespace can name (#1299).
 
         Read off the LINKED programs (`vera.binding.link`): a namespace holds
-        its own top-level declarations and what its import list admits, and
+        its own top-level declarations and the prelude's, and
         every module declaration and every `where` helper is a `$`-bearing
         link name there, so the bare names a module's body can name are the
         prelude's alone, and the entry's body names its own and the
         prelude's.  :meth:`~CodeGenerator._scoped_fn_names` narrows the flat
         ``_fn_sigs`` registry with it before the #1284 ownership predicate
         reads it, so a module body's bare `get` is the operation even where
-        the entry declares a `get`, and the VERIFIER narrows its discovery
-        with the same tables (#1299), built by the same shared derivation
-        (:func:`~vera.monomorphize.namespace_fn_names`) over the same linked
-        programs, so the two sides of the #732 differential discover the
-        same clones.
+        the entry declares a `get`.  No import list is read here: a call an
+        import supplies already names its declaration by its link name
+        (#2050), which that method admits in every namespace.
 
         Called twice: before ``_register_modules``, and again after the
         prelude pass, once ``_prelude_fn_names`` is populated, because the
@@ -623,13 +620,15 @@ class CrossModuleMixin:
         ``forall<T>`` parent's ``where`` helper) involves no imports at all,
         so the entry program needs its set whether or not any module exists.
         """
-        tables = namespace_fn_names(
-            program,
-            [(mod.path, mod.program) for mod in self._resolved_modules],
-            prelude=self._prelude_fn_names,
-        )
-        self._namespace_tables = tables
-        self._namespace_fn_names = dict(tables.by_namespace)
+        prelude = frozenset(self._prelude_fn_names)
+        namespaces: list[tuple[tuple[str, ...] | None, ast.Program]] = [
+            (None, program),
+            *((mod.path, mod.program) for mod in self._resolved_modules)]
+        self._namespace_fn_names = {
+            path: prelude | {
+                tld.decl.name for tld in prog.declarations
+                if isinstance(tld.decl, ast.FnDecl)}
+            for path, prog in namespaces}
         # #1316: and the PRELUDE's own namespace, whose declarations are its
         # combinators and nothing else.  Pass 2 compiles a prelude body under
         # `_module_alias_scope(PRELUDE_NAMESPACE)`, and `_scoped_fn_names`
