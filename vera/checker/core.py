@@ -2109,13 +2109,15 @@ class TypeChecker(
 
         A `data` declaration taking a built-in type's name is refused (E158)
         and its name stays the built-in's everywhere (#1563), so it is no
-        declaration a use can denote."""
+        declaration a use can denote (`Binding.refused_types`)."""
         assert self._names is not None  # noqa: S101 — bound by `check_program`
-        decl = self._names.declared(self._namespace_owner(), name, "type")
+        here = self._namespace_owner()
+        decl = self._names.declared(here, name, "type")
         if isinstance(decl, ast.TypeAliasDecl):
             return decl
         if (isinstance(decl, ast.DataDecl)
-                and name not in self._refused_type_names):
+                and DeclId(here, name, kind="data")
+                not in self._names.refused_types):
             return decl
         return None
 
@@ -2130,10 +2132,16 @@ class TypeChecker(
         """Each module data type this namespace names, by the name it
         writes, to its identity (#1694): what the resolver pass binds the
         name to, a type the namespace declares or the one an import
-        supplies.  A name whose identity is the name needs no entry."""
+        supplies.  A name whose identity is the name needs no entry, and nor
+        does one whose declaration takes a built-in type's name: it is
+        refused (E158) and never registered, so the name denotes the
+        built-in."""
+        assert self._names is not None  # noqa: S101 — bound by `check_program`
+        refused = self._names.refused_types
         self.env.type_names = {
             name: ident.link_name for name, ident in types.items()
             if ident.kind == "data" and ident.link_name != name
+            and ident not in refused
         }
 
     def _bind(
@@ -2174,7 +2182,8 @@ class TypeChecker(
             prelude_declarations(entry, programs, imports))
         self._bound_prelude = (prelude, source)
         return bind_program(entry, modules, prelude, refused=refused,
-                            imports=imports)
+                            imports=imports,
+                            prelude_namespace=self._prelude_namespace)
 
     def _bound_function(self, node: ast.Node) -> FunctionInfo | None:
         """The function the call *node* binds to, read from the binding.

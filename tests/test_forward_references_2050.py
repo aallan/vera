@@ -103,7 +103,14 @@ RESERVED: dict[str, tuple[str, str]] = {
         ("data", "Option", "private data Option { Dc }"),
         ("data", "Json<Int>", "private data Json<T> { Dc(T) }"),
         ("data", "Future", "private data Future { Dc }"),
+        ("data", "Future<Int>", "private data Future { Dc }"),
         ("data", "Tuple", "private data Tuple { Dc }"),
+        # The built-in's own arity, which the declaration does not take: read
+        # by the declaration, each use drew an E135.
+        ("nullary data", "Map<Int, Int>", "private data Map { Dc }"),
+        ("nullary data", "Set<Int>", "private data Set { Dc }"),
+        ("nullary data", "Array<Int>", "private data Array { Dc }"),
+        ("nullary data", "Tuple<Int, Int>", "private data Tuple { Dc }"),
         ("data", "MdBlock<Int>", "private data MdBlock<T> { Dc(T) }"),
         ("data", "Int", "private data Int { Dc }"),
         ("data", "Int<Bool>", "private data Int<T> { Dc(T) }"),
@@ -180,6 +187,16 @@ TWICE: dict[str, tuple[str, str, str]] = {
         "private data Json<A, B> { Dc(A, B) }"),
     "type then data, Map": (
         _takes("Map<Int>"), "type Map = Int;", "private data Map<T> { Dc(T) }"),
+    "data then type, Future": (
+        _takes("Future<Int>"), "private data Future { Dc }",
+        "type Future = Bool;"),
+    "type then data, Future": (
+        _takes("Future<Int>"), "type Future = Bool;",
+        "private data Future { Dc }"),
+    # A name in the library's namespace: the mention is E154 on its own.
+    "cyclic type then data, VeraFoo": (
+        _body("1"), "type VeraFoo = Array<VeraFoo>;",
+        "private data VeraFoo { Dc }"),
     "type then data, Int": (
         _takes("Int<Bool>"), "type Int = Bool;",
         "private data Int<T> { Dc(T) }"),
@@ -218,6 +235,11 @@ TEXT: dict[str, str] = {
         "cycle with a concrete type, or with an `ADT` declared via `data`"
         " (which can be self-referential because the indirection is a "
         "heap pointer)."),
+    "E132.3": (
+        "Cyclic type alias `VeraFoo`: VeraFoo -> VeraFoo. | Replace one "
+        "alias in the cycle with a concrete type, or with an `ADT` "
+        "declared via `data` (which can be self-referential because the "
+        "indirection is a heap pointer)."),
     "E133.1": (
         "Type alias `Ali` expects 1 type argument(s) but 0 supplied. | "
         "Supply the missing type argument(s) at every use site of `Ali`, "
@@ -265,6 +287,10 @@ TEXT: dict[str, str] = {
         "Remove the extra type argument(s) so that `Map` is given exactly"
         " 0."),
     "E133.15": (
+        "Type alias `Future` expects 0 type argument(s) but 1 supplied. |"
+        " Remove the extra type argument(s) so that `Future` is given "
+        "exactly 0."),
+    "E133.16": (
         "Type alias `Int` expects 0 type argument(s) but 1 supplied. | "
         "Remove the extra type argument(s) so that `Int` is given exactly"
         " 0."),
@@ -273,6 +299,24 @@ TEXT: dict[str, str] = {
         "applied to type arguments. | Write 'Json' with no type "
         "arguments."),
     "E135.2": (
+        "'Future' is declared with no type parameters, so it cannot be "
+        "applied to type arguments. | Write 'Future' with no type "
+        "arguments."),
+    "E135.3": (
+        "'Map' is declared with no type parameters, so it cannot be "
+        "applied to type arguments. | Write 'Map' with no type arguments."),
+    "E135.4": (
+        "'Set' is declared with no type parameters, so it cannot be "
+        "applied to type arguments. | Write 'Set' with no type arguments."),
+    "E135.5": (
+        "'Array' is declared with no type parameters, so it cannot be "
+        "applied to type arguments. | Write 'Array' with no type "
+        "arguments."),
+    "E135.6": (
+        "'Tuple' is declared with no type parameters, so it cannot be "
+        "applied to type arguments. | Write 'Tuple' with no type "
+        "arguments."),
+    "E135.7": (
         "'MdBlock' is declared with no type parameters, so it cannot be "
         "applied to type arguments. | Write 'MdBlock' with no type "
         "arguments."),
@@ -288,12 +332,6 @@ TEXT: dict[str, str] = {
         "it from the module that declares it with 'import <module>(Dat);'"
         " (replace <module> with that module's path), or correct the "
         "spelling."),
-    "E136.3": (
-        "Unknown type 'Future': nothing in scope declares it. | Declare "
-        "it in this file ('data Future { ... }' or 'type Future = ...;'),"
-        " import it from the module that declares it with 'import "
-        "<module>(Future);' (replace <module> with that module's path), "
-        "or correct the spelling."),
     "E152.1": (
         "Effect 'IO' redeclares a built-in effect. | Delete this 'effect "
         "IO' block — the built-in operations are available automatically "
@@ -306,6 +344,18 @@ TEXT: dict[str, str] = {
         "automatically once a function declares 'effects(<State>)'. If "
         "you intend a genuinely different effect, give it a distinct name"
         " (e.g. 'StateCustom')."),
+    "E154.1": (
+        "Alias name 'VeraFoo' is reserved for the prelude. | Rename the "
+        "alias — any name not starting with 'Vera' plus an uppercase "
+        "letter or digit works (for example 'Foo')."),
+    "E154.2": (
+        "Type 'VeraFoo' is reserved for the prelude. | Write out the type"
+        " this name stands for — a function type is spelled `fn(A -> B) "
+        "effects(pure)` — or declare your own alias for it under a name "
+        "outside the reserved namespace: any name that does not start "
+        "with 'Vera' followed by an uppercase letter or digit. Stripping "
+        "the prefix is not a fix by itself; the reserved name is not a "
+        "declaration this program can reach under any spelling."),
     "E158.1": (
         "'Map' is a reserved built-in type name, so it cannot be "
         "redeclared as a data type. | Rename the data type to a name no "
@@ -337,35 +387,53 @@ TEXT: dict[str, str] = {
         "update every use of it. If you meant the built-in 'Tuple', use "
         "it directly instead of declaring it."),
     "E158.6": (
+        "'Set' is a reserved built-in type name, so it cannot be "
+        "redeclared as a data type. | Rename the data type to a name no "
+        "prelude or built-in type uses (for example 'MySet'), and update "
+        "every use of it. If you meant the built-in 'Set', use it "
+        "directly instead of declaring it."),
+    "E158.7": (
+        "'Array' is a reserved built-in type name, so it cannot be "
+        "redeclared as a data type. | Rename the data type to a name no "
+        "prelude or built-in type uses (for example 'MyArray'), and "
+        "update every use of it. If you meant the built-in 'Array', use "
+        "it directly instead of declaring it."),
+    "E158.8": (
         "'MdBlock' is a reserved built-in type name, so it cannot be "
         "declared as a data type. | Rename the data type to a name no "
         "prelude or built-in type uses (for example 'MyMdBlock'), and "
         "update every use of it. If you meant the built-in 'MdBlock', use"
         " it directly instead of declaring it."),
-    "E158.7": (
+    "E158.9": (
         "'Int' is a reserved built-in type name, so it cannot be declared"
         " as a data type. | Rename the data type to a name no prelude or "
         "built-in type uses (for example 'MyInt'), and update every use "
         "of it. If you meant the built-in 'Int', use it directly instead "
         "of declaring it."),
-    "E158.8": (
+    "E158.10": (
         "'Map' is a reserved built-in type name, so it cannot be declared"
         " as a type alias. | Rename the type alias to a name no prelude "
         "or built-in type uses (for example 'MyMap'), and update every "
         "use of it. If you meant the built-in 'Map', use it directly "
         "instead of declaring it."),
-    "E158.9": (
+    "E158.11": (
         "'Json' is a reserved prelude type name, so it cannot be declared"
         " as a type alias. | Rename the type alias to a name no prelude "
         "or built-in type uses (for example 'MyJson'), and update every "
         "use of it. If you meant the prelude 'Json', use it directly "
         "instead of declaring it."),
-    "E158.10": (
+    "E158.12": (
         "'Int' is a reserved built-in type name, so it cannot be declared"
         " as a type alias. | Rename the type alias to a name no prelude "
         "or built-in type uses (for example 'MyInt'), and update every "
         "use of it. If you meant the built-in 'Int', use it directly "
         "instead of declaring it."),
+    "E158.13": (
+        "'Future' is a reserved built-in type name, so it cannot be "
+        "declared as a type alias. | Rename the type alias to a name no "
+        "prelude or built-in type uses (for example 'MyFuture'), and "
+        "update every use of it. If you meant the built-in 'Future', use "
+        "it directly instead of declaring it."),
     "E180.1": (
         "Unknown ability 'Abi' in constraint. | Declare 'ability Abi<T> {"
         " ... }' or use a built-in ability like Eq."),
@@ -402,6 +470,18 @@ TEXT: dict[str, str] = {
         "and update the uses that mean it, or delete it if the two are "
         "meant to be the same data type."),
     "E184.9": (
+        "Duplicate type alias 'Future' in this file. | Rename this type "
+        "alias and update the uses that mean it, or delete it if the two "
+        "are meant to be the same type alias."),
+    "E184.10": (
+        "Duplicate data type 'Future' in this file. | Rename this data "
+        "type and update the uses that mean it, or delete it if the two "
+        "are meant to be the same data type."),
+    "E184.11": (
+        "Duplicate data type 'VeraFoo' in this file. | Rename this data "
+        "type and update the uses that mean it, or delete it if the two "
+        "are meant to be the same data type."),
+    "E184.12": (
         "Duplicate data type 'Int' in this file. | Rename this data type "
         "and update the uses that mean it, or delete it if the two are "
         "meant to be the same data type."),
@@ -662,16 +742,20 @@ EXPECTED: dict[str, str] = {
         "",
     "reserved-data Future-below":
         "2:E158.4",
-    "reserved-data Future-below-module":
-        "1:E136.3 2:E158.4",
     "reserved-data Future-below-prelude":
         "1:E133.6",
     "reserved-data Future-above":
         "1:E158.4",
-    "reserved-data Future-above-module":
-        "1:E158.4 2:E136.3",
     "reserved-data Future-above-prelude":
         "",
+    "reserved-data Future<Int>-below":
+        "2:E158.4",
+    "reserved-data Future<Int>-below-prelude":
+        "1:E135.2",
+    "reserved-data Future<Int>-above":
+        "1:E158.4",
+    "reserved-data Future<Int>-above-prelude":
+        "2:E135.2",
     "reserved-data Tuple-below":
         "2:E158.5",
     "reserved-data Tuple-below-prelude":
@@ -680,56 +764,88 @@ EXPECTED: dict[str, str] = {
         "1:E158.5",
     "reserved-data Tuple-above-prelude":
         "",
-    "reserved-data MdBlock<Int>-below":
-        "1:E135.2 2:E158.6",
-    "reserved-data MdBlock<Int>-below-module":
+    "reserved-nullary data Map<Int, Int>-below":
+        "2:E158.1",
+    "reserved-nullary data Map<Int, Int>-below-prelude":
+        "1:E135.3",
+    "reserved-nullary data Map<Int, Int>-above":
+        "1:E158.1",
+    "reserved-nullary data Map<Int, Int>-above-prelude":
+        "2:E135.3",
+    "reserved-nullary data Set<Int>-below":
         "2:E158.6",
-    "reserved-data MdBlock<Int>-below-prelude":
-        "1:E135.2",
-    "reserved-data MdBlock<Int>-above":
-        "1:E158.6 2:E135.2",
-    "reserved-data MdBlock<Int>-above-module":
+    "reserved-nullary data Set<Int>-below-prelude":
+        "1:E135.4",
+    "reserved-nullary data Set<Int>-above":
         "1:E158.6",
+    "reserved-nullary data Set<Int>-above-prelude":
+        "2:E135.4",
+    "reserved-nullary data Array<Int>-below":
+        "2:E158.7",
+    "reserved-nullary data Array<Int>-below-prelude":
+        "1:E135.5",
+    "reserved-nullary data Array<Int>-above":
+        "1:E158.7",
+    "reserved-nullary data Array<Int>-above-prelude":
+        "2:E135.5",
+    "reserved-nullary data Tuple<Int, Int>-below":
+        "2:E158.5",
+    "reserved-nullary data Tuple<Int, Int>-below-prelude":
+        "1:E135.6",
+    "reserved-nullary data Tuple<Int, Int>-above":
+        "1:E158.5",
+    "reserved-nullary data Tuple<Int, Int>-above-prelude":
+        "2:E135.6",
+    "reserved-data MdBlock<Int>-below":
+        "1:E135.7 2:E158.8",
+    "reserved-data MdBlock<Int>-below-module":
+        "2:E158.8",
+    "reserved-data MdBlock<Int>-below-prelude":
+        "1:E135.7",
+    "reserved-data MdBlock<Int>-above":
+        "1:E158.8 2:E135.7",
+    "reserved-data MdBlock<Int>-above-module":
+        "1:E158.8",
     "reserved-data MdBlock<Int>-above-prelude":
         "",
     "reserved-data Int-below":
-        "2:E158.7",
+        "2:E158.9",
     "reserved-data Int-below-prelude":
         "",
     "reserved-data Int-above":
-        "1:E158.7",
+        "1:E158.9",
     "reserved-data Int-above-prelude":
         "",
     "reserved-data Int<Bool>-below":
-        "2:E158.7",
+        "2:E158.9",
     "reserved-data Int<Bool>-below-prelude":
         "",
     "reserved-data Int<Bool>-above":
-        "1:E158.7",
+        "1:E158.9",
     "reserved-data Int<Bool>-above-prelude":
         "",
     "reserved-type Map-below":
-        "1:E133.7 2:E158.8",
+        "1:E133.7 2:E158.10",
     "reserved-type Map-below-prelude":
         "1:E133.7",
     "reserved-type Map-above":
-        "1:E158.8 2:E133.7",
+        "1:E158.10 2:E133.7",
     "reserved-type Map-above-prelude":
         "",
     "reserved-type Json<Int>-below":
-        "1:E135.1 2:E158.9",
+        "1:E135.1 2:E158.11",
     "reserved-type Json<Int>-below-prelude":
         "1:E135.1",
     "reserved-type Json<Int>-above":
-        "1:E158.9 2:E135.1",
+        "1:E158.11 2:E135.1",
     "reserved-type Json<Int>-above-prelude":
         "",
     "reserved-type Int<Bool>-below":
-        "1:E133.8 2:E158.10",
+        "1:E133.8 2:E158.12",
     "reserved-type Int<Bool>-below-prelude":
         "1:E133.8",
     "reserved-type Int<Bool>-above":
-        "1:E158.10 2:E133.8",
+        "1:E158.12 2:E133.8",
     "reserved-type Int<Bool>-above-prelude":
         "",
     "reserved-two types on a cycle-below":
@@ -825,45 +941,71 @@ EXPECTED: dict[str, str] = {
     "twice-data then type, Map-above-prelude":
         "1:E184.5",
     "twice-data then type, Int-below":
-        "2:E158.7 2:E184.6",
+        "2:E158.9 2:E184.6",
     "twice-data then type, Int-below-prelude":
         "2:E184.6",
     "twice-data then type, Int-above":
-        "1:E158.7 1:E184.6",
+        "1:E158.9 1:E184.6",
     "twice-data then type, Int-above-prelude":
         "1:E184.6",
     "twice-type then data, Json-below":
-        "1:E135.1 2:E158.9 2:E184.7",
+        "1:E135.1 2:E158.11 2:E184.7",
     "twice-type then data, Json-below-prelude":
         "1:E135.1 2:E184.7 1:E133.12",
     "twice-type then data, Json-above":
-        "1:E158.9 1:E184.7 2:E135.1",
+        "1:E158.11 1:E184.7 2:E135.1",
     "twice-type then data, Json-above-prelude":
         "1:E184.7 2:E133.12",
     "twice-type then data, Map-below":
-        "2:E158.8 2:E184.8",
-    # Only the compiler's own prelude is registered as the prelude, it declares
-    # no reserved name, and no user program reaches this cell: an alias of one
-    # is not read above its declaration there, so the built-in's E133 is said too.
+        "2:E158.10 2:E184.8",
+    # No user program reaches this cell: only the compiler's own prelude is
+    # checked as the prelude, and it declares no alias of a reserved name.  An
+    # alias of one is not read above its declaration there, so the built-in's
+    # E133 is said beside the alias's.
     "twice-type then data, Map-below-prelude":
         "1:E133.13 2:E184.8 1:E133.14",
     "twice-type then data, Map-above":
-        "1:E158.8 1:E184.8",
+        "1:E158.10 1:E184.8",
     "twice-type then data, Map-above-prelude":
         "1:E184.8 2:E133.14",
+    "twice-data then type, Future-below":
+        "2:E158.4 2:E184.9",
+    "twice-data then type, Future-below-prelude":
+        "2:E184.9 1:E135.2",
+    "twice-data then type, Future-above":
+        "1:E158.4 1:E184.9",
+    "twice-data then type, Future-above-prelude":
+        "1:E184.9 2:E135.2",
+    "twice-type then data, Future-below":
+        "2:E158.13 2:E184.10",
+    "twice-type then data, Future-below-prelude":
+        "2:E184.10 1:E133.15",
+    "twice-type then data, Future-above":
+        "1:E158.13 1:E184.10",
+    "twice-type then data, Future-above-prelude":
+        "1:E184.10 2:E133.15",
+    "twice-cyclic type then data, VeraFoo-below":
+        "2:E154.1 2:E154.2 2:E184.11 2:E132.3",
+    "twice-cyclic type then data, VeraFoo-below-prelude":
+        "2:E154.2 2:E184.11 2:E132.3",
+    "twice-cyclic type then data, VeraFoo-above":
+        "1:E154.1 1:E154.2 1:E184.11 1:E132.3",
+    "twice-cyclic type then data, VeraFoo-above-prelude":
+        "1:E154.2 1:E184.11 1:E132.3",
     # `type Int` is refused and the `data` is surplus (§8.5.5), so `Int` is the
     # primitive, which takes no type argument.
     "twice-type then data, Int-below":
-        "1:E133.8 2:E158.10 2:E184.9",
-    # Only the compiler's own prelude is registered as the prelude, it declares
-    # no reserved name, and no user program reaches this cell: an alias of one
-    # is not read above its declaration there, so the built-in's E133 is said too.
+        "1:E133.8 2:E158.12 2:E184.12",
+    # No user program reaches this cell: only the compiler's own prelude is
+    # checked as the prelude, and it declares no alias of a reserved name.  An
+    # alias of one is not read above its declaration there, so the built-in's
+    # E133 is said beside the alias's.
     "twice-type then data, Int-below-prelude":
-        "1:E133.8 2:E184.9 1:E133.15",
+        "1:E133.8 2:E184.12 1:E133.16",
     "twice-type then data, Int-above":
-        "1:E158.10 1:E184.9 2:E133.8",
+        "1:E158.12 1:E184.12 2:E133.8",
     "twice-type then data, Int-above-prelude":
-        "1:E184.9 2:E133.15",
+        "1:E184.12 2:E133.16",
 }
 
 
@@ -1007,6 +1149,37 @@ def test_repro_a_surplus_data_takes_no_use_from_a_cyclic_alias(
         tmp_path,
         "type Two = Array<Two>;\nprivate data Two<T> { Dc(T) }\n", "entry")
     assert [d.split(":")[0] for d in said] == ["E184 2", "E132 1"]
+
+
+@pytest.mark.parametrize("decl", [
+    "public data Future { Dc }",
+    "public data Future { Dc } type Future = Bool;",
+    "type Future = Bool; public data Future { Dc }",
+], ids=["data", "data then type", "type then data"])
+def test_repro_a_refused_builtin_name_is_the_builtin_in_a_module(
+    tmp_path: Path, decl: str,
+) -> None:
+    """`Future` is built in, so a module that takes the name is refused for
+    the declaration alone: the name was read as the module's own `Future`,
+    which was never registered, and each use said "nothing in scope declares
+    it" (E136)."""
+    said = _diagnostics(tmp_path, f"{decl}\n{_takes('Future<Int>')}\n",
+                        "module")
+    assert [d.split(":")[0] for d in said] == [
+        "E158 1", *(["E184 1"] if "type" in decl else [])]
+
+
+def test_an_importer_of_a_refused_builtin_name_owes_no_error(
+    tmp_path: Path,
+) -> None:
+    """A name an import supplies from a refused `data`: a use at an arity
+    the built-in does not take was written against that declaration, whose
+    E158 is the one error it owes (#1563)."""
+    diags = pipeline.check(pipeline.write_tree(tmp_path, {
+        "mid.vera": "public data Future { Dc }\n",
+        "main.vera": f"import mid(Future);\n{_takes('Future')}\n",
+    })).diagnostics
+    assert [d.split(":")[0] for d in _said(list(diags))] == ["E158 1"]
 
 
 def test_repro_a_surplus_data_takes_no_use_from_a_primitive(

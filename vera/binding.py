@@ -203,6 +203,12 @@ class Binding:
     #: and ability a namespace declares, as :attr:`decls` holds each function's.  A
     #: built-in type has none.
     type_decls: dict[DeclId, ast.Node] = field(default_factory=dict)
+    #: The identity of each ``data`` declaration that takes a built-in type's
+    #: name (:data:`vera.prelude.BUILTIN_TYPE_NAMES`), first or surplus.  The
+    #: check refuses it (E158, §8.4.1), so a use of the name denotes the
+    #: built-in type and never this declaration.  Empty for the prelude's own
+    #: namespace, which declares those names.
+    refused_types: set[DeclId] = field(default_factory=set)
     #: The occurrences themselves, so an ``id`` is never reused while the
     #: binding is alive.
     _nodes: list[ast.Node] = field(default_factory=list, repr=False)
@@ -608,7 +614,9 @@ class _Binder:
         builtin_ctors: frozenset[str] = frozenset(),
         refused: Container[int] = frozenset(),
         imports: Mapping[tuple[str, ...], ImportTable] | None = None,
+        reserved_types: Container[str] = frozenset(),
     ) -> None:
+        self.reserved_types = reserved_types
         self.builtins = builtins
         self.prelude_fns = prelude_fns
         self.modules = modules
@@ -640,9 +648,11 @@ class _Binder:
                 if types.setdefault(decl.name, alias) is alias:
                     self.out.type_decls[alias] = decl
             elif isinstance(decl, ast.DataDecl):
+                data = DeclId(ns.owner, decl.name, kind="data")
+                if decl.name in self.reserved_types:
+                    self.out.refused_types.add(data)
                 if decl.name in types:
                     continue
-                data = DeclId(ns.owner, decl.name, kind="data")
                 types[decl.name] = data
                 self.out.type_decls[data] = decl
                 for ctor in decl.constructors:
@@ -802,6 +812,7 @@ def bind_program(
     *,
     refused: Container[int] = frozenset(),
     imports: Mapping[tuple[str, ...], ImportTable] | None = None,
+    prelude_namespace: bool = False,
 ) -> Binding:
     """Run the pass over *program*, every module it reaches and the prelude
     declarations *prelude_decls* (those the program is compiled with).
@@ -810,9 +821,12 @@ def bind_program(
     E184): one takes no name, as it takes none in the checker, so on a
     refused program each call binds where the checker's own resolution
     would have put it.  Code generation and the verifier pass none, since
-    they run only on programs the check accepted."""
+    they run only on programs the check accepted.
+
+    *prelude_namespace* says that *program* is the prelude itself, in which
+    the built-in types' names are not reserved."""
     from vera.environment import TypeEnv
-    from vera.prelude import library_function_names
+    from vera.prelude import BUILTIN_TYPE_NAMES, library_function_names
 
     modules = {mod.path: mod for mod in resolved_modules}
     prelude_fns = {
@@ -829,6 +843,7 @@ def bind_program(
         refused=refused,
         imports=imports if imports is not None else import_tables(
             program, {path: mod.program for path, mod in modules.items()}),
+        reserved_types=() if prelude_namespace else BUILTIN_TYPE_NAMES,
     )
     namespaces = [binder.namespace(ENTRY, program, None)]
     namespaces.extend(

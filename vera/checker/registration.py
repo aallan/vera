@@ -322,15 +322,14 @@ class RegistrationMixin:
         self._ns_ctor_owners: dict[str, str] = {}
         # A `data` declaration taking a built-in type's name is refused and
         # never registered (E158, #1563), so its name is the built-in's
-        # everywhere.  The names are refused before any of this namespace
-        # resolves, so an alias or a signature ABOVE the declaration reads
-        # them as one below it does.
-        if not self._prelude_namespace:
-            self._refused_type_names.update(
-                tld.decl.name for tld in program.declarations
-                if isinstance(tld.decl, ast.DataDecl)
-                and tld.decl.name in BUILTIN_TYPE_NAMES
-            )
+        # everywhere.  The names are taken from the binding before any of
+        # this namespace resolves, so an alias or a signature ABOVE the
+        # declaration reads them as one below it does.
+        assert self._names is not None  # noqa: S101 — bound by `check_program`
+        here = self._namespace_owner()
+        self._refused_type_names.update(
+            ident.name for ident in self._names.refused_types
+            if ident.owner == here)
         # #1731: every name this namespace declares, which an E154's
         # suggested replacement must not take (`_library_name_suggestion`).
         self._namespace_names = _declared_names(program)
@@ -1719,8 +1718,6 @@ class RegistrationMixin:
             # use of one reports nothing further (the E151 posture).
             self._refused_decl_ids.add(id(decl))
             self._refused_ctor_names.update(c.name for c in decl.constructors)
-            if decl.name in BUILTIN_TYPE_NAMES:
-                self._refused_type_names.add(decl.name)
             return
         self._check_reserved_type_name(decl)
         self._check_reserved_type_params(decl)

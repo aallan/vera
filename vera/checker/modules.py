@@ -336,7 +336,9 @@ class ModulesMixin:
                         # #1563: and the name, where it is a built-in
                         # type's, as for a refused declaration of this
                         # namespace's own (`_refused_type_names`).
-                        if type_name in BUILTIN_TYPE_NAMES:
+                        if (self._names is not None
+                                and DeclId(mod.path, type_name, kind="data")
+                                in self._names.refused_types):
                             self._refused_type_names.add(type_name)
 
             # 4. C7c: refuse each listed name the import cannot bind.  A

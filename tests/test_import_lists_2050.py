@@ -533,8 +533,22 @@ def test_repro_2050_no_copy_is_offered_of_what_the_file_declares(
 # What settles a name two imports supply (spec §8.5.2.2, §8.5.5)
 # =====================================================================
 
-_CLASH = (
-    "public data T1 { T1(Int), K1 }\n"
+def test_an_imported_declaration_is_not_the_files_own(tmp_path: Path) -> None:
+    """`two` supplies a data type `Box`, which this file does not declare, so
+    the fix for `one`'s alias `Box` does not call it the file's own."""
+    said = pipeline.check(pipeline.write_tree(tmp_path, {
+        "one.vera": "module one;\ntype Box = Int;\n",
+        "two.vera": "module two;\npublic data Box { Bx }\n",
+        "main.vera": "import one(Box);\nimport two(Box);\n"
+                     f"public fn main(@Unit -> @Int){_C}{{ 1 }}\n",
+    })).diagnostics
+    assert [d.error_code for d in said] == ["E192"]
+    assert said[0].fix == (
+        "Declare your own copy in this file, 'type Box = Int;', and remove "
+        "this import of 'one'.")
+
+
+_CLASH = (    "public data T1 { T1(Int), K1 }\n"
     f"public fn f1(@Int -> @Int){_C}{{ @Int.0 }}\n"
 )
 _ALL = ["E155", "E156", "E157 K1", "E157 T1"]
