@@ -749,6 +749,7 @@ MARKED_FILES = (
     "test_library_where_helpers_1731.py",
     "test_literal_branch_join_1756.py",
     "test_literal_typing_from_context_1541_1565.py",
+    "test_locals_do_not_grow_2046.py",
     "test_lowering_boundary.py",
     "test_lsp_gate_status_1610.py",
     "test_lsp_positions_1788.py",

@@ -1386,6 +1386,11 @@ class CallsEncodingMixin:
         ins.append(f"local.set {has_query}")
         ins.append("i32.const 0")
         ins.append(f"local.set {has_frag}")
+        # The bounds the two flags guard, written on every path: a read of
+        # a local some path leaves unwritten is refused (#2046).
+        for bound in (query_start, query_end, frag_start):
+            ins.append("i32.const 0")
+            ins.append(f"local.set {bound}")
 
         # If has_auth: cursor = colon_pos + 3 (after ://)
         # Else: cursor = colon_pos + 1 (after :)
@@ -1959,14 +1964,12 @@ class CallsEncodingMixin:
         ins.append(f"  local.set {total}")
         ins.append("end")
 
-        # If total == 0: skip allocation, use empty string
-        empty_off2, empty_len2 = self.string_pool.intern("")
-        ins.append(f"local.get {total}")
-        ins.append("i64.eqz")
-        ins.append("if")
-        ins.append(f"  i32.const {empty_off2}")
-        ins.append(f"  local.set {dst}")
-        ins.append("end")
+        # The empty string, kept when total == 0 skips the allocation, and
+        # written on every path: a read of a local some path leaves
+        # unwritten is refused (#2046).
+        empty_off2, _ = self.string_pool.intern("")
+        ins.append(f"i32.const {empty_off2}")
+        ins.append(f"local.set {dst}")
 
         ins.append("i32.const 0")
         ins.append(f"local.set {k}")

@@ -784,7 +784,7 @@ class ClosureLiftingMixin:
         # overflow guard, a Map/Set op) rides the SAME merge the body's does (the
         # #808 fan-in rule).  `_emit_refinement_check` allocs no locals for the
         # predicate, but `ctx.translate_expr` may, so this must also precede the
-        # `ctx.extra_locals_wat()` read in the assembly below.  A CodegenSkip
+        # `ctx.finish_function()` call in the assembly below.  A CodegenSkip
         # while lowering a predicate is caught inside `_emit_refinement_check`
         # (E617, no guard); an AdtEq/CodegenInvariant escape propagates to
         # `_lift_pending_closures` -> a single [E699], exactly as the closure
@@ -1061,30 +1061,22 @@ class ClosureLiftingMixin:
             header += " " + " ".join(param_parts)
         header += result_part
 
-        lines = [header]
-        for local_decl in ctx.extra_locals_wat():
-            lines.append(f"    {local_decl}")
-        for instr in gc_prologue:
-            lines.append(f"    {instr}")
-        for instr in load_instrs:
-            lines.append(f"    {instr}")
         # Capture roots are pushed AFTER load_instrs so the locals
         # contain the loaded ptr (not the default 0) when shadow_push
         # snapshots their value — see the gc_prologue/gc_capture_pushes
         # split above for the rationale.
-        for instr in gc_capture_pushes:
-            lines.append(f"    {instr}")
         # #1024: refined-formal prologue guards run after all prologue setup (GC
         # roots + capture loads) and BEFORE the body, so a refinement-violating
         # argument traps at closure entry — the closure-side analogue of
         # `_compile_fn` prepending its refined-param guards to the body.
-        for instr in refine_guard_instrs:
-            lines.append(f"    {instr}")
-        for instr in body_instrs:
-            lines.append(f"    {instr}")
-        for instr in gc_epilogue:
-            lines.append(f"    {instr}")
-        lines.append("  )")
+        lines = [header, *ctx.finish_function([
+            *gc_prologue,
+            *load_instrs,
+            *gc_capture_pushes,
+            *refine_guard_instrs,
+            *body_instrs,
+            *gc_epilogue,
+        ]), "  )"]
 
         # #514: bubble inner-ctx state back to the worklist.
         # ``_closure_sigs`` is the module-level dict (shared by reference

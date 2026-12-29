@@ -538,28 +538,29 @@ def test_linked_chunks_keep_nothing_and_the_heap_reuses_what_they_held(
 
 
 def _stores_through_saved_sp(wat: str) -> tuple[set[str], set[str]]:
-    """In each function of *wat*: the locals a slot's address is read into
-    after its push (`global.get $gc_sp; i32.const 4; i32.sub; local.set X`),
-    and those that saved `$gc_sp` itself (`global.get $gc_sp; local.set X`)
-    and are then a store's address (`local.get X; local.get Y; i32.store`)."""
+    """The stores of *wat* (`local.get X; local.get Y; i32.store`) whose
+    address is a slot's: by what the last write before the store put in X,
+    those that hold the address read after the push (`global.get $gc_sp;
+    i32.const 4; i32.sub; local.set X`), and those that hold `$gc_sp` itself
+    (`global.get $gc_sp; local.set X`).  The question is of the value and not
+    of the local, which holds others before and after it (#2046)."""
     after, before = set(), set()
     for n, func in enumerate(wat.split("\n  (func ")[1:]):
         lines = [ln.strip() for ln in func.splitlines()]
-        saved: set[str] = set()
+        holds: dict[str, set[str] | None] = {}
         for i, ln in enumerate(lines):
-            if ln != "global.get $gc_sp" or i + 1 >= len(lines):
-                continue
-            nxt = lines[i + 1]
-            if nxt.startswith("local.set "):
-                saved.add(nxt.split()[1])
-            elif i + 3 < len(lines) and lines[i + 1:i + 3] == ["i32.const 4", "i32.sub"] \
-                    and lines[i + 3].startswith("local.set "):
-                after.add(f"{n}:{lines[i + 3].split()[1]}")
-        for i in range(len(lines) - 2):
-            a, b, c = lines[i:i + 3]
-            if a.startswith("local.get ") and b.startswith("local.get ") and c == "i32.store" \
-                    and a.split()[1] in saved:
-                before.add(f"{n}:{a.split()[1]}")
+            if ln.startswith(("local.set ", "local.tee ")):
+                if lines[i - 1] == "global.get $gc_sp":
+                    holds[ln.split()[1]] = before
+                elif lines[i - 3:i] == ["global.get $gc_sp", "i32.const 4", "i32.sub"]:
+                    holds[ln.split()[1]] = after
+                else:
+                    holds[ln.split()[1]] = None
+            elif ln == "i32.store" and all(x.startswith("local.get ") for x in lines[i - 2:i]):
+                local = lines[i - 2].split()[1]
+                found = holds.get(local)
+                if found is not None:
+                    found.add(f"{n}:{i}:{local}")
     return after, before
 
 
@@ -572,8 +573,8 @@ def test_repro_a_reserved_slot_is_addressed_after_its_push(
     lands outside the stack.  No value shows it while every callee also
     roots its own arguments (each closure's prologue pushes them, as
     `$hamt_insert` and the concatenation's result do), so this is read off
-    the module: no local holding a saved `$gc_sp` is a store's address, and
-    the shapes that reserve a slot (`fold`, `show`) address one."""
+    the module: no store's address is a saved `$gc_sp`, and the shapes that
+    reserve a slot (`fold`, `show`) store through one."""
     wat = _compile(_source(shape), helpers.GC_STACK_CHUNK, False, monkeypatch).result.wat
     after, before = _stores_through_saved_sp(wat)
     assert not before, before

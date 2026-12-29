@@ -1432,9 +1432,6 @@ class FunctionCompilationMixin:
         # #1694: a declaration's symbol is `$:` + its link name, which no
         # function code generation generates for itself can spell.
         header = f"  (func ${symbol(decl.name)}{export_part}{signature}"
-        # Extra locals (from let bindings + contract temps + GC saves)
-        local_lines = [f"    {d}" for d in ctx.extra_locals_wat()]
-
         # #1851: a split function's entry, under the declaration's symbol
         # and export.  It roots its pointer parameters (the check reads
         # them after the body returns, when the body's frame no longer
@@ -1443,41 +1440,26 @@ class FunctionCompilationMixin:
         # the body on what the body returns: the check every caller's value
         # passes.  It holds no `return_call`.  The body below is the
         # function as any function without that check compiles.
-        entry_lines: list[str] = []
+        entry_header = ""
+        entry: list[str] = []
         if split:
-            entry_lines = [header, *local_lines]
-            entry_lines.extend(f"    {i}" for i in gc_prologue)
-            entry_lines.extend(f"    {i}" for i in snapshot_instrs)
-            entry_lines.extend(
-                f"    local.get {i}" for i in range(len(param_parts)))
-            entry_lines.append(f"    call ${body_symbol(decl.name)}")
-            entry_lines.extend(f"    {i}" for i in post_instrs)
-            entry_lines.extend(f"    {i}" for i in gc_epilogue)
-            entry_lines.append("  )")
+            entry_header = header
+            entry = [
+                *gc_prologue,
+                *snapshot_instrs,
+                *(f"local.get {i}" for i in range(len(param_parts))),
+                f"call ${body_symbol(decl.name)}",
+                *post_instrs,
+                *gc_epilogue,
+            ]
             header = f"  (func ${body_symbol(decl.name)}{signature}"
             snapshot_instrs, post_instrs = [], []
 
-        lines = [header, *local_lines]
-
-        # GC prologue: save gc_sp, push pointer params
-        for instr in gc_prologue:
-            lines.append(f"    {instr}")
-
-        # Precondition checks (at function entry)
-        for instr in pre_instrs:
-            lines.append(f"    {instr}")
-
-        # Old state snapshots (for postcondition old() references)
-        for instr in snapshot_instrs:
-            lines.append(f"    {instr}")
-
-        # Body instructions
-        for instr in body_instrs:
-            lines.append(f"    {instr}")
-
-        # Postcondition checks (after body, wraps result)
-        for instr in post_instrs:
-            lines.append(f"    {instr}")
+        # In order: the GC prologue (save gc_sp, push pointer params), the
+        # precondition checks, the old() snapshots, the body, and the
+        # postcondition checks, which wrap its result.
+        whole = [*gc_prologue, *pre_instrs, *snapshot_instrs, *body_instrs,
+                 *post_instrs]
 
         # #1172: decreases-guard restores — every non-trap exit puts the
         # function's chain state back to what this activation saved, so a
@@ -1491,14 +1473,33 @@ class FunctionCompilationMixin:
         # unwinding `throw` covers nothing, which is why an
         # Exn-declaring function gets no guard at all (see
         # `_compile_decreases_entry`).
-        for instr in dec_restore_instrs:
-            lines.append(f"    {instr}")
+        whole.extend(dec_restore_instrs)
 
         # GC epilogue: save result, restore gc_sp, push result, return
-        for instr in gc_epilogue:
-            lines.append(f"    {instr}")
+        whole.extend(gc_epilogue)
 
-        lines.append("  )")
+        # #2046: each text declares the locals its own values need.
+        try:
+            entry_lines = (
+                [entry_header, *ctx.finish_function(entry), "  )"]
+                if split else [])
+            lines = [header, *ctx.finish_function(whole), "  )"]
+        except CodegenInvariantError as inv:
+            self._harvest_interp_inference_failures(ctx)
+            self._error(
+                decl,
+                f"Internal compiler error while compiling '{decl.name}': "
+                f"{inv.msg}",
+                rationale="This is a codegen invariant violation — every "
+                "function's locals are renumbered so that values never live "
+                "together share one, and the check that each read still "
+                "finds its own value refused this function (#2046).",
+                fix="No change to the program is the remedy: report it, "
+                "with this diagnostic, at https://github.com/aallan/vera/issues",
+                spec_ref='Chapter 0, Section 0.5.1 "Diagnostic Structure"',
+                error_code="E699",
+            )
+            return None
         # #1849: the tripwire behind `ObligationTable.tail_calls`.  No
         # recorded check may stand after a `return_call` on the path its
         # value leaves by (`checks_after`), where it would never run: a

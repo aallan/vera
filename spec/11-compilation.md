@@ -174,14 +174,18 @@ If both branches have type `Unit`, the `(result ...)` annotation is omitted.
 
 ### 11.3.6 Let Bindings and Blocks
 
-`LetStmt` allocates a new WASM local, evaluates the initialiser, and stores it:
+`LetStmt` evaluates the initialiser and stores it in a WASM local:
 
 ```
 [initialiser]
 local.set $N
 ```
 
-The new local is registered in the `WasmSlotEnv` so subsequent `SlotRef` nodes resolve to the correct local index.
+The local is registered in the `WasmSlotEnv` so subsequent `SlotRef` nodes resolve to the correct local index.
+
+Translation gives each value, a `let`'s or a temporary's, a number of its own. When the text of a declaration, a lifted closure or a derived `show` or `hash` is complete, the compiler renumbers its locals by where each value is live, so two values of one WASM type share a local when neither is live while the other is. The number of locals such a function declares therefore follows the number of values it holds at once, not the number it computes. A parameter keeps its index and its local. The renumbering changes the operand of `local.get`, `local.set` and `local.tee` and nothing else.
+
+The compiler then checks every function it renumbered: on every path, each `local.get` reads a value that some instruction wrote, and the value it read under the original numbers. A function that fails the check is a compiler defect reported as `E699`, and no module is produced.
 
 `Block` compiles each statement sequentially, then compiles the final expression. `ExprStmt` (side-effect statements like `IO.print(...)`) compile the expression and add `drop` if it produces a value.
 

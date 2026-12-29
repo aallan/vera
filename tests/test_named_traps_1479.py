@@ -205,9 +205,17 @@ def literal_sites_for_tree(
     return found
 
 
+#: The module that names every instruction to read them, and emits none: what
+#: it writes is the text it was given with its locals renumbered, which
+#: `test_nothing_but_the_operand_of_a_local_changes` (#2046) holds it to.
+READS_ONLY = "wasm/local_reuse.py"
+
+
 def literal_sites() -> Counter[tuple[str, str]]:
     found: Counter[tuple[str, str]] = Counter()
     for path in codegen_sources():
+        if _rel(path) == READS_ONLY:
+            continue
         tree = pyast.parse(path.read_text(encoding="utf-8"), filename=str(path))
         found.update(literal_sites_for_tree(tree, _rel(path)))
     return found
