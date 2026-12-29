@@ -32,6 +32,7 @@ from vera.codegen import (
     ExecuteResult,
 )
 from vera.codegen.api import WasmTrapError
+from vera.runtime import STATE_EXPORT, runtime_export
 from vera.trap_registry import NATIVE_TRAPPING_INSTRUCTIONS
 
 
@@ -412,6 +413,14 @@ public fn main({params} -> @{returns})
   }}
 }}
 """
+
+
+def state_exports(wasm: bytes) -> set[str]:
+    """The types a module's exported ``State`` cells are named for."""
+    prefix = runtime_export(STATE_EXPORT)
+    module = wasmtime.Module(exceptions_engine(), wasm)
+    return {export.name.removeprefix(prefix) for export in module.exports
+            if export.name.startswith(prefix)}
 
 
 def _run_state(

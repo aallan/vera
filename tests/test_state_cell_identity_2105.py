@@ -33,6 +33,7 @@ from typing import Any
 import pytest
 
 from tests import pipeline
+from tests.codegen_helpers import state_exports
 
 pytestmark = pytest.mark.matrix(decides=["vera/naming.py", "vera/types.py"])
 
@@ -306,7 +307,8 @@ def test_repro_2105_two_aliases_of_a_function_type_are_one_cell() -> None:
     """94645e88 prints 7: the callee calls the closure at address 0."""
     ran = pipeline.run(_SPLIT)
     assert (ran.trap, ran.stdout) == (None, "107")
-    assert set(ran.execution.state) == {"fn(Int -> Int) effects(pure)"}
+    assert state_exports(pipeline.compile(_SPLIT).result.wasm_bytes) == {
+        "fn(Int -> Int) effects(pure)"}
 
 
 @pytest.mark.parametrize("place", PLACES)

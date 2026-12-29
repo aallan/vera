@@ -24,7 +24,7 @@ import wasmtime
 
 from vera import command_errors
 from vera.builtins import HOST_FAMILIES, host_import
-from vera.runtime import STATE_EXPORT, runtime_export
+from vera.runtime import runtime_export
 from vera.runtime.async_http import register_async
 from vera.wasm.helpers import WORK_COUNTERS
 from vera.runtime.heap import (
@@ -195,12 +195,8 @@ class ExecuteResult:
     # What IO.print wrote: the captured bytes, read as UTF-8 by the one
     # function that does so (`vera.runtime.text.safe_utf8_decode`).
     stdout: str
-    state: dict[str, int | float] = field(default_factory=dict)
     exit_code: int | None = None  # Set by IO.exit
-    # stderr is last so the positional constructor shape pre-#463
-    # (value, stdout, state, exit_code) still works for external
-    # callers.  Default "" preserves backward compatibility — only
-    # populated when execute(capture_stderr=True).
+    # Populated only when execute(capture_stderr=True).
     stderr: str = ""
     # #573: post-execution snapshot of host-side store sizes so
     # tests can verify GC reclamation actually happened.  Populated
@@ -590,7 +586,7 @@ def execute(
 
     Uses wasmtime to instantiate the module with host bindings
     for IO and State effects.  Returns the function's return value,
-    any captured stdout output, and final state values.
+    and any captured stdout output.
 
     Parameters
     ----------
@@ -1139,21 +1135,6 @@ def execute(
     _async_executor = env.executor
     instance = linker.instantiate(store, module)
 
-    # The module's State cells: each exported global whose name says it is
-    # one, by the cell's type, which the rest of the name spells (#2105).
-    # The globals are the only store, so the final state is read from them.
-    cell_prefix = runtime_export(STATE_EXPORT)
-    cells: dict[str, wasmtime.Global] = {
-        name.removeprefix(cell_prefix): export
-        for name, export in instance.exports(store).items()
-        if name is not None and name.startswith(cell_prefix)
-        and isinstance(export, wasmtime.Global)
-    }
-
-    def _final_state() -> dict[str, int | float]:
-        """Each State cell's value, by the cell's type."""
-        return {key: cell.value(store) for key, cell in cells.items()}
-
     def _peak_heap_bytes() -> int:
         """Read the exported ``$heap_ptr`` global (bump high-water mark).
 
@@ -1321,14 +1302,13 @@ def execute(
 
     def _ended(*, exit_code: int) -> ExecuteResult:
         """The result of a program that ended without returning and without
-        failing: everything it wrote, its state, and its exit code.  The
+        failing: everything it wrote and its exit code.  The
         host stores' sizes are read here too (#573), so a test can see what
         was reclaimed before the program ended."""
         return ExecuteResult(
             value=None,
             stdout=_stdout_text(),
             stderr=_stderr_text(),
-            state=_final_state(),
             exit_code=exit_code,
             host_store_sizes={
                 k: len(v) for k, v in _host_store_refs.items()
@@ -1389,7 +1369,7 @@ def execute(
         # lands as a bare ``KeyboardInterrupt`` at this call site
         # rather than escaping the process or arriving wrapped in a
         # ``Trap``.  Map it to the conventional SIGINT exit code (130
-        # = 128 + signal-2), preserving captured stdout/stderr/state
+        # = 128 + signal-2), preserving captured stdout/stderr
         # exactly as an ``IO.exit`` does.
         #
         # #599: this single handler replaces four per-host-import
@@ -1542,7 +1522,6 @@ def execute(
         value=value,
         stdout=_stdout_text(),
         stderr=_stderr_text(),
-        state=_final_state(),
         host_store_sizes={k: len(v) for k, v in _host_store_refs.items()},
         peak_heap_bytes=_peak_heap_bytes(),
         work=_work_counts(),

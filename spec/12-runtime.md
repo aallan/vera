@@ -308,7 +308,7 @@ A byte held from a console key is returned before the console is read again, by 
 (global $state_Int (export "vera.state.Int") (mut i64) (i64.const 0))
 ```
 
-**State cells:** The module holds one mutable global per concrete `State<T>` type, and no host holds a cell. The global is the current cell: `get` reads it and `put` writes it. A cell has no default value: its first value is the one a handler in the program gives (Chapter 7, Section 7.5.1), and no host sets one. WebAssembly requires an initialiser on a global, so each has `const 0`. That is no value of the cell, and no program can read it: every `get` runs under a handler, which has set the global. A host reads the final state from the global after a call.
+**State cells:** The module holds one mutable global per concrete `State<T>` type, and no host holds a cell. The global is the current cell: `get` reads it and `put` writes it. A cell has no default value: its first value is the one a handler in the program gives (Chapter 7, Section 7.5.1), and no host sets one. WebAssembly requires an initialiser on a global, so each has `const 0`. That is no value of the cell, and no program can read it: every `get` runs under a handler, which has set the global. No host reads a cell either: a program gives a value out by returning it or printing it.
 
 **Type mapping:**
 | Vera State Type | WASM Type |
@@ -330,7 +330,7 @@ The export's name is `vera.state.` and the compiler's name for the cell's type:
 | A function type | Its parameters, result and effects | with `type F = fn(Int -> Int) effects(pure)`, `State<F>` exports `vera.state.fn(Int -> Int) effects(pure)` |
 | A `data` type that an imported module declares | `mod$`, the module's path and the declaration's name, joined by `$` | the type `Box` of module `box` exports `vera.state.mod$box$Box` |
 
-A host reads the names from the module's exports and never builds one. What follows `vera.state.` is the key a host reports the cell under, and no host adds to it: `ExecuteResult.state` of the reference runtime's `execute()` and the browser runtime's `getState()` both use it. A cell whose value is a `(ptr, len)` pair (`String`, `Array<T>`) or has no representation (`Unit`, `Never`) is refused at check (`E340`, Chapter 7, Section 7.5.1).
+A host reads the names from the module's exports and never builds one. A cell whose value is a `(ptr, len)` pair (`String`, `Array<T>`) or has no representation (`Unit`, `Never`) is refused at check (`E340`, Chapter 7, Section 7.5.1).
 
 **Handlers:** A `handle[State<T>]` saves the global's value on entry, sets the global to its own initial value, and puts the saved value back on each way out of its body (Chapter 11, Section 11.11.1). A nested handler of the same type therefore has its own cell, and after a call each global holds what it held before it, unless the program ended at `IO.exit` or at a trap inside a handler.
 
@@ -662,14 +662,14 @@ The browser runtime (`vera/browser/runtime.mjs`) is a self-contained JavaScript 
 
 The runtime uses **dynamic import introspection** to work with any compiled Vera program. At initialisation, it calls `WebAssembly.Module.imports(module)` to discover which host functions the module requires, then builds the import object containing only those bindings. This means the same runtime file works with every compiled Vera program, from a hello-world (1 import: `print`) to a markdown-heavy program (15+ imports).
 
-![Dynamic import introspection: the browser runtime asks the compiled module which host functions it needs via WebAssembly.Module.imports, builds an import object with only those bindings, and instantiates: one runtime file for every program, with each State cell read from the module's own exported global.](../assets/diagrams/browser-bindings.svg)
+![Dynamic import introspection: the browser runtime asks the compiled module which host functions it needs via WebAssembly.Module.imports, builds an import object with only those bindings, and instantiates: one runtime file for every program, with each State cell held in a global of the module itself.](../assets/diagrams/browser-bindings.svg)
 
-A `State<T>` cell needs no binding, since it is the module's own global (Section 12.4.2). `getState()` returns the current value of each exported cell under its type's name.
+A `State<T>` cell needs no binding, since it is the module's own global (Section 12.4.2).
 
 ### 12.9.2 Public API
 
 ```javascript
-import init, { call, getStdout, getStderr, getState } from './vera-runtime.mjs';
+import init, { call, getStdout, getStderr } from './vera-runtime.mjs';
 
 // Initialize with a WASM module (URL or ArrayBuffer)
 await init('module.wasm');
@@ -680,9 +680,6 @@ call('main');
 // Retrieve captured output
 const stdout = getStdout();
 const stderr = getStderr();  // IO.stderr writes (#463)
-
-// Read state
-const state = getState();
 ```
 
 The `init()` function follows the **init-then-use pattern**: async initialisation, synchronous calls after. The module is cached: calling `init()` again with the same URL is a no-op.

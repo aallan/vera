@@ -20,7 +20,7 @@
 //   init() introspects the WASM module's imports via WebAssembly.Module.imports()
 //   and dynamically builds the import object.  Only bindings for imports the
 //   module actually declares are registered.  A State<T> cell needs none: it
-//   is a global the module exports, which getState() reads.
+//   is a global of the module, and no host reads or sets it.
 //
 // CRITICAL: Never cache TypedArray views across WASM calls — memory.buffer
 // can detach on memory.grow.  Always re-read memory.buffer before each access.
@@ -1107,28 +1107,6 @@ export function getStderr() {
 /** Clear captured IO.stderr output. */
 export function clearStderr() {
   stderrCapture.clear();
-}
-
-// What the runtime's name for a State<T> cell's exported global starts with:
-// the name of the cell's type follows (spec §12.4.2).  Mirrors
-// `vera.runtime.STATE_EXPORT`.
-const STATE_EXPORT = 'state.';
-
-/** The module's State<T> cells: each exported global, with its type's name. */
-function* exportedCells() {
-  const prefix = RUNTIME_EXPORT_PREFIX + STATE_EXPORT;
-  for (const [name, cell] of Object.entries(wasm ?? {})) {
-    if (name.startsWith(prefix)) yield [name.slice(prefix.length), cell];
-  }
-}
-
-/** Return the current value of each State<T> cell, by the cell's type. */
-export function getState() {
-  const result = {};
-  for (const [type, { value }] of exportedCells()) {
-    result[type] = typeof value === 'bigint' ? Number(value) : value;
-  }
-  return result;
 }
 
 /** Return the exit code from IO.exit, or null if not called. */

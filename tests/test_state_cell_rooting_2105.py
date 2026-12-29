@@ -45,6 +45,7 @@ import pytest
 import wasmtime
 
 from tests import pipeline
+from tests.codegen_helpers import state_exports
 from tests.node_helpers import needs_node, run_harness
 from vera.codegen import execute
 from vera.codegen.api import HostBindingError
@@ -696,7 +697,7 @@ def test_repro_2105_a_handler_restores_the_cell_it_replaced() -> None:
 
 def test_repro_2105_a_cell_type_with_a_quote_in_it_exports_its_text() -> None:
     """A refinement's predicate is part of the cell's type, so its text is
-    the export's name and the host's key."""
+    the export's name."""
     refined = """\
 type Even = { @Int | string_length("é\\"q") == 4 };
 
@@ -708,12 +709,9 @@ public fn main(@Unit -> @Int)
   handle[State<Even>](@Even = 4) { get(@Unit) -> { resume(@Even.0) } } in { get(()) }
 }
 """
-    ran = pipeline.run(refined)
-    assert ran.trap is None
-    assert [key for key in ran.execution.state
-            if "é" in key and '"' in key] == (
-        list(ran.execution.state))
-    assert len(ran.execution.state) == 1
+    assert pipeline.run(refined).trap is None
+    [name] = state_exports(pipeline.compile(refined).result.wasm_bytes)
+    assert "é" in name and '"' in name
 
 
 #: A module with a private type, and an alias of a function type that shares
@@ -801,7 +799,7 @@ def test_repro_2105_each_cells_export_names_its_type(tmp_path: Path) -> None:
     main.write_text(_NAMES, encoding="utf-8")
     ran = pipeline.run(main)
     assert (ran.trap, ran.stdout) == (None, "6 4 yess7 104")
-    assert set(ran.execution.state) == {
+    assert state_exports(pipeline.compile(main).result.wasm_bytes) == {
         "Int", "{Int|@Int.0 > 0}", "fn(Int -> Int) effects(pure)",
         "mod$box$Box", "fn(Int -> String) effects(pure)"}
 
