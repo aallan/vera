@@ -1,0 +1,358 @@
+"""Class instrument for #2028 and #2106: `vera run --fn f -- ARGS` reads an
+argument by its parameter's declared type, with the language's own reader.
+
+The command line chose how to read an argument by the parameter's WebAssembly
+representation, so text for an `Array<Int>` was passed as a `String` and a
+number for an `Option` as an address, and it read a number with Python's
+`int()` and `float()`, so `1e400` was an infinity and `1_000` a number.
+
+The class: every parameter type, crossed with every spelling (`SPELLINGS`).
+
+- A type the command line can write (`READ_BY`): the function prints its
+  argument.  The oracle is a function of no argument that holds the same text
+  as a string literal, gives it to the type's `parse_` function (spec
+  §9.6.15) and prints the result, so no argument is read in making it.  Where
+  the oracle prints an `Err`, the call is refused.
+- Every other type: the call is refused, naming the parameter and its type,
+  whatever the text.
+
+The types are the compiler's own: every primitive of `PRIMITIVES`, every data
+type of `reserved_type_names()`, a function type and a declared `data`, each as written, behind an alias and
+refined.  `test_every_type_the_compiler_has_is_placed` fails for a new one.
+"""
+from __future__ import annotations
+
+import functools
+import json
+import math
+from pathlib import Path
+
+import pytest
+
+from tests import pipeline
+from vera import types
+from vera.codegen import CompileResult
+from vera.codegen.api import ArgumentRefusal, execute
+from vera.environment import TypeEnv
+from vera.prelude import reserved_type_names
+
+pytestmark = pytest.mark.matrix(decides=[
+    "vera/codegen/api.py", "vera/evaluate.py"])
+
+#: What reads each writable type's text (the spec's table), and how the
+#: function under test prints a value of it.
+READ_BY: dict[str, tuple[str, str]] = {
+    "Int": ("parse_int", "int_to_string"),
+    "Nat": ("parse_nat", "nat_to_string"),
+    "Byte": ("parse_int", "byte_to_string"),
+    "Bool": ("parse_bool", "bool_to_string"),
+    "Float64": ("parse_float64", "float_to_string"),
+}
+
+#: The primitives the table of readers does not hold, each with its own test
+#: or reason: a `String` is the text itself, a `Unit` takes no argument, and
+#: a function with a `Never` parameter is not compiled (E602).
+OTHER_PRIMITIVES = {"String", "Unit", "Never"}
+
+#: Every spelling in the two issues, and each edge of the grammars: a sign,
+#: an exponent, white space, a leading zero, a zero's sign, the ends of each
+#: type's range, and nothing.
+SPELLINGS = [
+    "42", "7", "5", "0", "1", "-5", "+5", "- 5", "-0", "+0", "007", "-", "",
+    " ", " 5 ", "\t5\n", "\u00a05", "5\u2003", "1_000", "\u0661\u0662",
+    "0x10", "255", "256", "-1", "9223372036854775807", "9223372036854775808",
+    "-9223372036854775808", "-9223372036854775809", "18446744073709551616",
+    "1.5", "+1.5", "-0.0", ".5", "5.", "1e3", "1.5E-3", "1e400", "-1e400",
+    "1e-400", "1_000.5", "Infinity", "inf", "nan", "-nan",
+    "true", "false", " true ", "TRUE", "True", "yes", "no", "FALSE", "abc",
+    "[1]", "Some(5)", "None", "()", "\u00e9",
+]
+
+_HEAD = "  requires(true)\n  ensures(true)\n"
+
+
+def _fn(name: str, params: str, result: str, body: str,
+        effects: str = "pure") -> str:
+    return (f"public fn {name}({params} -> {result})\n{_HEAD}"
+            f"  effects({effects})\n{{\n  {body}\n}}\n")
+
+
+def _forms(ty: str) -> dict[str, tuple[str, str]]:
+    """Each form *ty* is written in as a parameter: the declaration it needs,
+    and the slot type the function binds."""
+    return {
+        "plain": ("", ty),
+        "alias": (f"type Named = {ty};\n", "Named"),
+        "refined": (f"type Named = {{ @{ty} | true }};\n", "Named"),
+    }
+
+
+FORMS = ("plain", "alias", "refined")
+
+
+@functools.cache
+def _writable(ty: str, form: str) -> CompileResult:
+    _, shown = READ_BY[ty]
+    declares, slot = _forms(ty)[form]
+    return pipeline.compile(declares + _fn(
+        "f", f"@{slot}", "@Unit", f"IO.print({shown}(@{slot}.0))",
+        "<IO>")).result
+
+
+@functools.cache
+def _oracle(ty: str) -> CompileResult:
+    """One function for each spelling, which gives the text to the type's
+    `parse_` function as a string literal."""
+    parse, shown = READ_BY[ty]
+    good = f"IO.print({shown}(@{ty}.0))"
+    of = ty
+    if ty == "Byte":
+        of = "Int"
+        good = (f"match int_to_byte(@Int.0) {{ Some(@Byte) -> {good}, "
+                'None -> IO.print("Err range") }')
+    return pipeline.compile("".join(
+        _fn(f"o{i}", "@Unit", "@Unit",
+            f"match {parse}({_literal(text)}) {{ Ok(@{of}) -> {good}, "
+            'Err(@String) -> IO.print(string_concat("Err ", @String.0)) }',
+            "<IO>")
+        for i, text in enumerate(SPELLINGS))).result
+
+
+def _literal(text: str) -> str:
+    return '"' + "".join(
+        c if " " <= c <= "~" and c not in '"\\' else f"\\u{{{ord(c):x}}}"
+        for c in text) + '"'
+
+
+@pytest.mark.parametrize("text", SPELLINGS, ids=ascii)
+@pytest.mark.parametrize("form", FORMS)
+@pytest.mark.parametrize("ty", READ_BY)
+def test_a_written_argument_is_what_the_language_reads(
+        ty: str, form: str, text: str) -> None:
+    want = execute(_oracle(ty), fn_name=f"o{SPELLINGS.index(text)}").stdout
+    assert want, "the oracle printed nothing"
+    module = _writable(ty, form)
+    if want.startswith("Err "):
+        with pytest.raises(ArgumentRefusal, match=f"parameter type @{ty}"):
+            execute(module, fn_name="f", raw_args=[text])
+        return
+    assert execute(module, fn_name="f", raw_args=[text]).stdout == want
+
+
+# =====================================================================
+# The types the command line cannot write
+# =====================================================================
+
+
+def _arity(name: str) -> int:
+    """How many type arguments the built-in data type *name* takes."""
+    if name in types.BUILTIN_TYPE_ARGUMENTS:
+        arity = types.BUILTIN_TYPE_ARGUMENTS[name]
+        return 2 if arity is None else arity
+    return len(TypeEnv().data_types[name].type_params or ())
+
+
+def _applied(name: str) -> str:
+    arity = _arity(name)
+    return f"{name}<{', '.join(['Int'] * arity)}>" if arity else name
+
+
+#: Each type with no text form, and the declaration it needs: every data type
+#: the compiler has, a declared one, a function type, and the element types
+#: whose arrays a `String`'s bytes could pass for.
+UNWRITABLE: dict[str, str] = {
+    **{_applied(name): "" for name in sorted(reserved_type_names())},
+    "Array<String>": "", "Array<Byte>": "",
+    "Box": "private data Box { MkBox(Int) }\n",
+    "Fun": "type Fun = fn(Int -> Int) effects(pure);\n",
+}
+
+#: What the refusal calls a type, where that is not the text it was written
+#: with: an alias is resolved.
+CALLED = {"Fun": "fn(Int -> Int) effects(pure)"}
+
+
+@functools.cache
+def _unwritable(ty: str, form: str) -> CompileResult:
+    declares, slot = _forms(ty)[form]
+    return pipeline.compile(UNWRITABLE[ty] + declares + _fn(
+        "f", f"@Int, @{slot}", "@Int", "@Int.0")).result
+
+
+@pytest.mark.parametrize("text", SPELLINGS, ids=ascii)
+@pytest.mark.parametrize("form", FORMS)
+@pytest.mark.parametrize("ty", UNWRITABLE)
+def test_an_argument_with_no_text_form_is_refused(
+        ty: str, form: str, text: str) -> None:
+    with pytest.raises(ArgumentRefusal) as refused:
+        execute(_unwritable(ty, form), fn_name="f", raw_args=["3", text])
+    said = str(refused.value)
+    assert said.startswith(f"Parameter 2 of 'f' is of type @{CALLED.get(ty, ty)}, "), said
+
+
+def test_every_type_the_compiler_has_is_placed() -> None:
+    """A primitive or a kind of type the compiler gains fails here until the
+    command line says how it is read.  A data type needs no place: each one
+    is refused, and `UNWRITABLE` is made from the compiler's own list."""
+    assert READ_BY.keys() | OTHER_PRIMITIVES == types.PRIMITIVES.keys()
+    assert {kind.__name__ for kind in types.Type.__subclasses__()} == {
+        "PrimitiveType", "AdtType", "FunctionType", "RefinedType",
+        # No exported function has a parameter of either: a generic function
+        # is compiled only at its instances, and an unknown type is an error.
+        "TypeVar", "UnknownType",
+    }
+
+
+# =====================================================================
+# A `String`, a `Unit` and a `Never`
+# =====================================================================
+
+
+@pytest.mark.parametrize("form", FORMS)
+def test_a_string_argument_is_the_text_itself(form: str) -> None:
+    declares, slot = _forms("String")[form]
+    module = pipeline.compile(declares + _fn(
+        "f", f"@{slot}", "@Unit", f"IO.print(@{slot}.0)", "<IO>")).result
+    for text in SPELLINGS:
+        assert execute(module, fn_name="f", raw_args=[text]).stdout == text
+
+
+def test_a_unit_parameter_takes_no_argument() -> None:
+    module = pipeline.compile(_fn(
+        "f", "@Int, @Unit, @Bool, @Nat", "@Int",
+        "if @Bool.0 then { @Int.0 } else { 0 }")).result
+    assert execute(module, fn_name="f", raw_args=["9", "true", "1"]).value == 9
+    with pytest.raises(ArgumentRefusal, match="expects 3 arguments but 4"):
+        execute(module, fn_name="f", raw_args=["9", "()", "true", "1"])
+
+
+# =====================================================================
+# The issues' own rows
+# =====================================================================
+
+_ISSUES = (
+    _fn("g", "@Float64", "@Float64", "@Float64.0")
+    + _fn("h", "@Int", "@Int", "@Int.0")
+    + _fn("byte", "@Byte", "@Byte", "@Byte.0")
+    + _fn("first", "@Array<Int>", "@Int", "@Array<Int>.0[0]").replace(
+        "requires(true)", "requires(array_length(@Array<Int>.0) > 0)")
+    + _fn("count", "@Array<String>", "@Nat", "array_length(@Array<String>.0)")
+    + _fn("opt", "@Option<Int>", "@Int",
+          "match @Option<Int>.0 { Some(@Int) -> @Int.0, None -> 0 - 1 }")
+    + _fn("same", "@Bool", "@Bool", "@Bool.0 == true").replace(
+        "ensures(true)", "ensures(@Bool.result == (@Bool.0 == true))")
+    + _fn("pick", "@Bool", "@Int", "if @Bool.0 then { 1 } else { 0 }")
+)
+
+
+@functools.cache
+def _issues() -> CompileResult:
+    return pipeline.compile(_ISSUES).result
+
+
+@pytest.mark.parametrize("fn, text", [
+    ("g", "1e400"), ("g", "Infinity"), ("g", "-nan"), ("g", "1_000.5"),
+    ("h", "1_000"), ("h", "\u0661\u0662"), ("byte", "1_0"),
+    ("same", "yes"), ("same", "0"), ("same", "TRUE"),
+    ("first", "abc"), ("first", "5"), ("count", "abc"), ("opt", "5"),
+    ("pick", "7"), ("same", "7"),
+], ids=ascii)
+def test_repro_a_value_the_text_does_not_write_is_refused(
+        fn: str, text: str) -> None:
+    with pytest.raises(ArgumentRefusal):
+        execute(_issues(), fn_name=fn, raw_args=[text])
+
+
+def _run(tmp_path: Path, fn: str, text: str,
+         *options: str) -> tuple[int, str, str]:
+    path = tmp_path / "issues.vera"
+    path.write_text(_ISSUES, encoding="utf-8")
+    ran = pipeline.cli("run", *options, str(path), "--fn", fn, "--", text)
+    return ran.returncode, ran.stdout, ran.stderr
+
+
+def test_repro_the_command_refuses_an_argument_with_e909(
+        tmp_path: Path) -> None:
+    """Text for an `Array` is refused, saying what to do instead."""
+    code, out, err = _run(tmp_path, "first", "abc")
+    assert (code, out) == (1, "")
+    assert "[E909]" in err
+    assert ("Parameter 1 of 'first' is of type @Array<Int>, which the "
+            "command line cannot write.") in err
+    assert "main" in err and "Pass one argument per parameter" not in err
+
+    code, out, _ = _run(tmp_path, "g", "1e400", "--json")
+    [found] = json.loads(out)["diagnostics"]
+    assert (code, found["error_code"]) == (1, "E909")
+    assert found["description"] == (
+        "Argument '1e400' is not valid for parameter type @Float64: "
+        "out of range")
+    assert "Pass one argument per parameter" in found["fix"]
+
+
+def test_repro_the_command_runs_what_the_text_writes(
+        tmp_path: Path) -> None:
+    for fn, text, shown in (("h", "-5", "-5"), ("g", "1.5e3", "1500.0"),
+                            ("same", "true", "1"), ("byte", "255", "255")):
+        assert _run(tmp_path, fn, text) == (0, shown + "\n", "")
+
+
+def test_repro_a_refined_argument_is_held_to_its_predicate() -> None:
+    """The reader gives the base type's value; the function's entry check
+    refuses one the predicate does not hold of."""
+    module = pipeline.compile(
+        "type Odd = { @Int | @Int.0 % 2 == 1 };\n"
+        + _fn("f", "@Odd", "@Int", "@Odd.0")).result
+    assert execute(module, fn_name="f", raw_args=["7"]).value == 7
+    trap = pipeline.run(module, "f", raw_args=["8"]).trap
+    assert trap is not None and trap.kind == "contract_violation"
+
+
+def test_a_zero_s_sign_reaches_the_function() -> None:
+    value = execute(_issues(), fn_name="g", raw_args=["-0.0"]).value
+    assert isinstance(value, float) and math.copysign(1.0, value) == -1.0
+
+
+# =====================================================================
+# A caller with a value hands over the value
+# =====================================================================
+
+
+def test_a_typed_text_argument_is_passed_as_a_string() -> None:
+    module = pipeline.compile(_fn(
+        "f", "@String, @Nat, @Bool", "@Unit",
+        "IO.print(string_concat(@String.0, nat_to_string(@Nat.0)))",
+        "<IO>")).result
+    assert execute(module, fn_name="f", args=["é", 7, 1]).stdout == "é7"
+    with pytest.raises(ArgumentRefusal, match="out of range for parameter type @Nat"):
+        execute(module, fn_name="f", args=["é", -1, 1])
+    with pytest.raises(ArgumentRefusal, match="lone surrogate"):
+        execute(module, fn_name="f", args=["\ud800", 1, 1])
+
+
+def test_typed_text_is_no_argument_for_another_type() -> None:
+    for fn in ("first", "count", "h"):
+        with pytest.raises(ArgumentRefusal):
+            execute(_issues(), fn_name=fn, args=["abc"])
+
+
+@pytest.mark.parametrize("value", [math.inf, -math.inf, 1e16, 5e-324, -0.0])
+def test_a_trial_s_float_reaches_the_function_as_it_is(value: float) -> None:
+    """`vera test` made text of each argument, which the reader now refuses
+    for an infinity."""
+    from vera import ast
+    from vera.naming import EMPTY_ALIAS_ENV
+    from vera.parser import parse
+    from vera.tester import _run_trials
+    from vera.transform import transform
+
+    source = _fn("f", "@Float64, @String", "@Float64", "@Float64.0")
+    want = ("@Float64.0 < 0.0 || 1.0 / @Float64.0 < 0.0"
+            if math.copysign(1.0, value) < 0 else "@Float64.0 > 0.0")
+    source = source.replace("requires(true)", f"requires({want})")
+    decl = transform(parse(source)).declarations[0].decl
+    assert isinstance(decl, ast.FnDecl)
+    [trial] = _run_trials(
+        pipeline.compile(source).result, "f", [[value, "x"]],
+        [types.FLOAT64, types.STRING], decl, EMPTY_ALIAS_ENV)
+    assert (trial.status, trial.message) == ("pass", "")

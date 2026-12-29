@@ -1661,7 +1661,8 @@ def cmd_run(
     except ArgumentRefusal as exc:
         # `execute()` would not make the call: the arguments after `--` do
         # not fit the function's parameters (E909).
-        unfit = command_errors.arguments_do_not_fit(path, str(exc))
+        unfit = command_errors.arguments_do_not_fit(
+            path, str(exc), no_text=exc.no_text)
         if as_json:
             print(dump_envelope(run_refusal_envelope(path, [unfit]), indent=2))
             return 1

@@ -312,8 +312,22 @@ def target_requirement(path: str | None, description: str) -> Diagnostic:
     )
 
 
-def arguments_do_not_fit(path: str | None, description: str) -> Diagnostic:
-    """E909: the arguments ``vera run`` was given do not fit the function."""
+def arguments_do_not_fit(
+    path: str | None, description: str, *, no_text: bool = False,
+) -> Diagnostic:
+    """E909: the arguments ``vera run`` was given do not fit the function.
+
+    *no_text* is for a parameter whose type no argument can write."""
+    fix = (
+        "Pass one argument per parameter, each a value of its type:\n\n"
+        "  vera run program.vera --fn f -- 1 2"
+    )
+    if no_text:
+        fix = (
+            "Write a `main` that builds the value and calls the function, "
+            "and run that:\n\n"
+            "  vera run program.vera"
+        )
     return Diagnostic(
         description=description,
         location=_at(path),
@@ -322,10 +336,7 @@ def arguments_do_not_fit(path: str | None, description: str) -> Diagnostic:
             "calls, one per parameter, each read as its parameter's type and "
             "held to that type's range."
         ),
-        fix=(
-            "Pass one argument per parameter, each a value of its type:\n\n"
-            "  vera run program.vera --fn f -- 1 2"
-        ),
+        fix=fix,
         spec_ref='Chapter 0, Section 0.5.1 "Diagnostic Structure"',
         severity="error",
         error_code="E909",

@@ -60,6 +60,7 @@ from vera.runtime.heap import (
 )
 from vera.runtime.server import make_server, validate_handler
 from vera.typed import Handler
+from vera.types import value_width
 
 
 # A String return forces a `memory` export and pulls in no host imports,
@@ -244,7 +245,8 @@ class TestTheGuardReadsVeraTypes:
             result = _compile_ok(src)
             assert "Request" in result.adt_layouts
             assert "Response" in result.adt_layouts
-            assert result.fn_param_types.get("handle") == ["i32"]
+            [param] = result.fn_params["handle"]
+            assert value_width(param) == "i32"
 
 
 class TestOwnershipAware:
