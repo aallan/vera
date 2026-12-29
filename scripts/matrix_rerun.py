@@ -43,6 +43,27 @@ dropped cells and every job that needs them, ``matrix-gate`` and
 ``matrix-issue`` among them, as a new attempt of the same run.  Its
 completion brings this workflow back, with the attempt's number one higher.
 
+GitHub's API sometimes fails for a reason that passes: on 29 December 2026
+it answered most reads of one attempt's job listing with HTTP 502 (#2148).
+Every read goes through :class:`Reads`, the one place that says which
+failures pass (:func:`passes`), and tries such a read again, up to
+:data:`TRIES` times, :data:`WAIT` seconds apart.  A read that fails for a
+reason that stays, or on its last try, leaves the run alone.
+
+The request for the re-run is not a read, and is made once.  One that fails
+for a reason that stays (a refusal) started nothing.  One that fails for a
+reason that passes may have started the re-run before its answer was lost,
+and asking again could start a second, so the script reads the run's latest
+attempt instead: a later attempt than the one that completed is the re-run,
+and without one the script fails and leaves the run to a person.
+
+The script ends whatever GitHub does.  No read starts later than
+:data:`BUDGET` seconds after the first, so the reads end within
+``BUDGET + TIMEOUT``; the request takes at most ``TIMEOUT``; and the read
+after a failed request starts ``WAIT`` later and takes at most
+``TRIES * TIMEOUT + (TRIES - 1) * WAIT``.  That is :data:`WORST_CASE`, 3,160
+seconds, inside the 360 minutes GitHub gives a job that sets no limit.
+
 Everything read from the run is compared, and none of it is put into a
 command line, a shell or an expression: the job names and annotation text
 come from GitHub's API, and the workflow that runs this holds a token that
@@ -52,13 +73,15 @@ they go into an API path.
 
 from __future__ import annotations
 
+import itertools
 import json
 import os
 import re
 import subprocess
 import sys
+import time
 from collections.abc import Callable, Mapping, Sequence
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, TypeVar
 
 #: The annotation GitHub puts on the check run of a job it dropped unrun.
 DROPPED = "The job was not acquired by Runner of type hosted even after multiple attempts"
@@ -93,6 +116,33 @@ _NUMBER = re.compile(r"[1-9][0-9]*")
 
 #: How long one `gh` call has to answer, in seconds.
 TIMEOUT = 120
+
+#: How many times one read is made before its failure stands.  On 29 December
+#: 2026, 9 of 15 reads of the listings of attempts 2 and 3 of run 52488201741,
+#: made as this script makes them, answered HTTP 502, up to four in a row.
+TRIES = 8
+
+#: The seconds between two tries of a read.  Each of those 502s took 10 or 11
+#: seconds to come, and reads 20 seconds apart failed and succeeded by turns.
+WAIT = 20
+
+#: The seconds after the first read in which another try may start, over all
+#: the reads: a run has one read of annotations for each job that may have
+#: been dropped, so the tries of one read do not bound them all.
+BUDGET = 1800
+
+#: The longest the script's calls and waits can take, in seconds: the reads,
+#: the request, and the read after a request that failed.
+WORST_CASE = (BUDGET + TIMEOUT) + TIMEOUT + WAIT + (TRIES * TIMEOUT + (TRIES - 1) * WAIT)
+
+#: The status in what `gh` prints of an answer that is an error:
+#: ``gh: Server Error (HTTP 502)``.
+_STATUS = re.compile(r"\bHTTP ([1-5][0-9]{2})\b")
+
+#: `gh`'s exit status when it has no token to send.
+_NO_TOKEN = 4
+
+_T = TypeVar("_T")
 
 
 class Job(NamedTuple):
@@ -131,6 +181,10 @@ class Decision(NamedTuple):
 
 class ApiError(Exception):
     """A GitHub API call failed or answered with something unreadable."""
+
+
+class NotSent(ApiError):
+    """`gh` could not make the call: it did not start, or has no token."""
 
 
 def bare(name: str) -> str:
@@ -258,6 +312,61 @@ def read_jobs(
     return jobs
 
 
+def _listing(text: str) -> list[object]:
+    """The jobs of a listing, one JSON object a line, each one readable."""
+    rows = _lines(text)
+    for row in rows:
+        parse_job(row)
+    return rows
+
+
+def passes(error: ApiError) -> bool:
+    """Whether a failed call may succeed if it is made again.  An answer that
+    is an error passes when its status is 5xx, and no other status does.  A
+    call without a status passes (it ran out of time, its connection did not
+    open or broke, or `gh` could not read the body), unless `gh` never sent it."""
+    if isinstance(error, NotSent):
+        return False
+    status = _STATUS.search(str(error))
+    return status is None or status[1].startswith("5")
+
+
+class Reads:
+    """The reads of GitHub's API, each tried again while its failure passes.
+
+    No try starts later than BUDGET seconds after this was made."""
+
+    def __init__(
+        self, api: Callable[..., str], sleep: Callable[[float], None], clock: Callable[[], float],
+    ) -> None:
+        self._api, self._sleep, self._clock = api, sleep, clock
+        self._end = clock() + BUDGET
+
+    def read(self, parse: Callable[[str], _T], *args: str) -> _T:
+        """What *parse* makes of the answer to `gh api` with these arguments,
+        or the ApiError of the last try.  An answer *parse* refuses is not the
+        JSON asked for, which passes."""
+        if self._clock() > self._end:
+            raise ApiError(f"the reads have taken {BUDGET} seconds, and `gh api {' '.join(args)}` is still to make")
+        for tried in itertools.count(1):
+            try:
+                answer = self._api(*args)
+            except ApiError as exc:
+                if not passes(exc):
+                    raise
+                error = exc
+            else:
+                try:
+                    return parse(answer)
+                except ApiError as exc:
+                    error = ApiError(f"`gh api {' '.join(args)}` answered, but {exc}")
+            if tried == TRIES or self._clock() + WAIT > self._end:
+                break
+            say(f"Read {tried} of at most {TRIES} failed, and is made again in {WAIT} seconds: ", str(error))
+            self._sleep(WAIT)
+        raise ApiError(f"{error} (read {tried} times)")
+
+
 def gh(*args: str) -> str:
     """`gh api` with these arguments, its output, or ApiError.  The arguments
     go to the process as a list, through no shell."""
@@ -266,10 +375,13 @@ def gh(*args: str) -> str:
         result = subprocess.run(
             command, capture_output=True, text=True, encoding="utf-8", check=False, timeout=TIMEOUT,
         )
-    except (OSError, subprocess.SubprocessError) as exc:
-        raise ApiError(f"`{' '.join(command)}` did not run: {exc}") from None
+    except OSError as exc:
+        raise NotSent(f"`{' '.join(command)}` did not run: {exc}") from None
+    except (subprocess.SubprocessError, UnicodeDecodeError) as exc:
+        raise ApiError(f"`{' '.join(command)}` gave no answer: {exc}") from None
     if result.returncode != 0:
-        raise ApiError(f"`{' '.join(command)}` failed: {result.stderr.strip() or result.returncode}")
+        kind = NotSent if result.returncode == _NO_TOKEN else ApiError
+        raise kind(f"`{' '.join(command)}` failed: {result.stderr.strip() or result.returncode}")
     return result.stdout
 
 
@@ -287,9 +399,24 @@ def say(prefix: str, text: str) -> None:
     print(prefix + re.sub(r"[\r\n]+", " ", text))
 
 
-def main(api: Callable[..., str] = gh) -> int:
+def pause(seconds: float) -> None:
+    """Wait this long."""
+    time.sleep(seconds)
+
+
+def main(
+    api: Callable[..., str] = gh,
+    sleep: Callable[[float], None] = pause,
+    clock: Callable[[], float] = time.monotonic,
+) -> int:
     env = os.environ
     repository = env.get("GITHUB_REPOSITORY", "")
+
+    def latest_attempt(reads: Reads) -> int:
+        return reads.read(
+            lambda text: _number(text.strip(), "the run's latest attempt"), base, "--jq", ".run_attempt",
+        )
+
     try:
         with open(env.get("GITHUB_EVENT_PATH", ""), encoding="utf-8") as handle:
             payload = json.load(handle)
@@ -299,12 +426,16 @@ def main(api: Callable[..., str] = gh) -> int:
         run_id = _number(workflow_run.get("id"), "the run's id")
         attempt = _number(workflow_run.get("run_attempt"), "the run's attempt")
         base = f"repos/{repository}/actions/runs/{run_id}"
-        latest = _number(api(base, "--jq", ".run_attempt").strip(), "the run's latest attempt")
-        run = run_of(payload, repository, latest)
-        rows = _lines(api("--paginate", f"{base}/attempts/{attempt}/jobs?per_page=100", "--jq", ".jobs[]"))
-        jobs = read_jobs(rows, lambda job_id: parse_annotations(
-            api("--paginate", f"repos/{repository}/check-runs/{job_id}/annotations", "--jq", ".[]")
+        reads = Reads(api, sleep, clock)
+        rows = reads.read(
+            _listing, "--paginate", f"{base}/attempts/{attempt}/jobs?per_page=100", "--jq", ".jobs[]",
+        )
+        jobs = read_jobs(rows, lambda job_id: reads.read(
+            parse_annotations, "--paginate", f"repos/{repository}/check-runs/{job_id}/annotations", "--jq", ".[]",
         ))
+        # Last, because the reads before it can take minutes, in which someone
+        # may have re-run the run.
+        run = run_of(payload, repository, latest_attempt(reads))
     except (OSError, ValueError, ApiError) as exc:
         say("::error::the run cannot be read, so it is left alone: ", str(exc))
         return 1
@@ -315,10 +446,24 @@ def main(api: Callable[..., str] = gh) -> int:
     say(f"Re-running the failed jobs of attempt {run.attempt}: ", decision.why)
     try:
         api("--method", "POST", f"{base}/rerun-failed-jobs")
+        return 0
     except ApiError as exc:
-        say("::error::the re-run was not started: ", str(exc))
+        refused = exc
+    if not passes(refused):
+        say("::error::the re-run was not started: ", str(refused))
         return 1
-    return 0
+    # The request may have started the re-run, so it is not made again.
+    sleep(WAIT)
+    try:
+        latest = latest_attempt(Reads(api, sleep, clock))
+    except ApiError as exc:
+        say("::error::the re-run may not have started: ", f"{refused}; then {exc}")
+        return 1
+    if latest > run.attempt:
+        say(f"The run is at attempt {latest} now, though the request failed: ", str(refused))
+        return 0
+    say(f"::error::the run is still at attempt {latest}, and the request is not made twice: ", str(refused))
+    return 1
 
 
 if __name__ == "__main__":
