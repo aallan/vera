@@ -349,6 +349,12 @@ class ModulesMixin:
                     continue
                 if fn_name in supplied.functions:
                     self.env.functions.setdefault(fn_name, fn_info)
+        # #2050: a use of a refused name is the import's error restated.
+        self._refused_import_names = frozenset(
+            name for module in imports.values()
+            for listed in module.names.values() if listed.refused
+            for name in (listed.name, *listed.brings))
+        self._refused_ctor_names.update(self._refused_import_names)
         # 5b. #1694: the data type and constructor names an import supplies
         #     are what the resolver pass binds them to (the type names were
         #     taken before registration, `_take_type_names`): one supplier

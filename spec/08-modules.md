@@ -72,6 +72,8 @@ Error: Cannot import 'magnitud' from module 'vera.math': the module declares not
 
 A constructor is one such name: importing its data type is what makes it available (§8.5.4). The others are a type alias, an effect and an effect's operations, which are module-local (§8.4.1), and an ability and its operations, which are not importable (§8.5.5). The rule holds for every name in every list, beside a whole-module import of the same module as well.
 
+A name an import is refused for, by E150 or by E192, is reported once, at the import that lists it. A use of the name draws no error of its own, and nor does a use of a constructor or an operation the declaration would have brought with it.
+
 **Design note.** Vera does not support wildcard exclusion syntax (e.g., `import m hiding(x)`). When a module exports names that conflict with local definitions or other imports, the canonical mechanism is selective import: list exactly the names needed. That is advice for the local-definition case (§8.5.2), and a requirement for the two-import case (§8.5.2.2). Wildcard exclusion would be a semantic equivalent of selective import (the same import set expressible two ways), violating the one-canonical-form principle (§0.2.3). When wildcard import causes a name clash, the local definition shadows the import (§8.5.2), and the imported version remains accessible via module-qualified call syntax (§8.5.3). Both mechanisms address a clashing data type or constructor name as well: each module's declaration is a type of its own (§8.5.4), and where a value of one must reach code expecting the other, the remedy is to declare the type once, in one module, and import it in the other (§8.5.2.2).
 
 ### 8.3.3 Grammar

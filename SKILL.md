@@ -2141,7 +2141,7 @@ Import paths resolve to files on disk: `import vera.math;` looks for `vera/math.
 
 Imported functions can be called by name (bare calls): `import vera.math(magnitude); magnitude(-5)` resolves `magnitude` from the imported module. Selective imports restrict available names; wildcard imports (`import m;`) make all declarations available. Local definitions shadow imported names. Imported ADT constructors are also available: `import col(List); Cons(1, Nil)`.
 
-Each name in an import list must be a `public` function or data type of the module. `vera check` refuses a private one (E150) and any other name (E192) at the import: a misspelt name, a constructor (import its data type, which brings the constructors), a type alias, an effect, or an ability (declare your own copy).
+Each name in an import list must be a `public` function or data type of the module. `vera check` refuses a private one (E150) and any other name (E192) at the import: a misspelt name, a constructor (import its data type, which brings the constructors), a type alias, an effect, or an ability (declare your own copy). A use of the refused name adds no second error.
 
 Imported function contracts are verified at call sites by the SMT solver. Preconditions of imported functions are checked at each call site; postconditions are assumed. This means `magnitude(x)` with `ensures(@Int.result >= 0)` lets the caller rely on the result being non-negative.
 

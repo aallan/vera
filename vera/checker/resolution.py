@@ -685,6 +685,8 @@ class ResolutionMixin:
     def _report_unknown_type(self, te: ast.NamedType) -> None:
         """E136: a type name that resolves to no declaration in scope."""
         name = te.name
+        if name in self._refused_import_names:
+            return  # the import that lists it was refused for it (#2050)
         why, fix = self._unknown_type_advice(name)
         self._error(
             te,
@@ -705,13 +707,13 @@ class ResolutionMixin:
     def _unknown_type_advice(self, name: str) -> tuple[str, str]:
         """(rationale suffix, fix) for an unknown type name (E136).
 
-        The instruction depends on WHY the name is unknown here, and six
+        The instruction depends on WHY the name is unknown here, and five
         causes have a better answer than "declare it or import it": the
         ``Fn`` a function-typed slot is referenced by, a clash between two
         imports, an import that did not resolve, a module that declares the
-        type (privately, or without this file importing it), a module that
-        declares it as an ALIAS, which no import can reach (§8.4.1), and an
-        import list naming a type its module does not declare.
+        type (privately, or without this file importing it), and a module that
+        declares it as an ALIAS, which no import can reach (§8.4.1).  A name
+        an import list was refused for is not reported here at all (#2050).
         """
         if name == "Fn":
             # The one spelling a program has seen without writing it: a
@@ -730,8 +732,7 @@ class ResolutionMixin:
                 f"Resolve the E156 clash: import at most one supplier of "
                 f"'{name}', or declare '{name}' in this file.",
             )
-        imports = self._import_table().modules
-        for path, imported in imports.items():
+        for path, imported in self._import_table().modules.items():
             if not imported.resolved and imported.admits(name):
                 label = ".".join(path)
                 return (
@@ -778,16 +779,6 @@ class ResolutionMixin:
                     f"no other file can import it.",
                     f"Declare your own copy of the alias in this file — "
                     f"'{text}' — or write the type it stands for.",
-                )
-        for path, imported in imports.items():
-            if not imported.wildcard and imported.admits(name):
-                label = ".".join(path)
-                return (
-                    f"  'import {label}(...)' lists it, but module '{label}' "
-                    f"declares no data type of that name.",
-                    f"Correct '{name}' in the import of '{label}' and here "
-                    f"to a data type that module declares public, or "
-                    f"declare '{name}' in this file.",
                 )
         return (
             "",
@@ -898,6 +889,8 @@ class ResolutionMixin:
             )
             return
         name = ref.name
+        if name in self._refused_import_names:
+            return  # the import that lists it was refused for it (#2050)
         owners = sorted(
             ".".join(mod.path) for mod in self._resolved_modules
             if any(isinstance(tld.decl, ast.EffectDecl)

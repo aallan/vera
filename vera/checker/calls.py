@@ -982,6 +982,12 @@ class CallsMixin:
         if ab_op:
             return self._check_ability_op_call(ab_op, args, node)
 
+        if name in self._refused_import_names:
+            # #2050: the import that lists the name was refused for it.
+            for arg in args:
+                self._synth_expr(arg)
+            return UnknownType()
+
         # #1307: the name resolves to nothing HERE, but the program does
         # declare it — as a `where` helper of another declaration, which
         # spec §5.8 makes local to its parent.  Reported as its own error
@@ -3849,6 +3855,13 @@ class CallsMixin:
                 self._synth_expr(arg)
             return UnknownType()
 
+        if self._refused_import_names & {expr.qualifier, expr.name}:
+            # #2050: the import that lists the effect or the operation was
+            # refused for it.
+            for arg in expr.args:
+                self._synth_expr(arg)
+            return UnknownType()
+
         # Unresolved — an error (#1513): code generation has no operation
         # to call, and used to fail in the WAT assembler instead.
         self._error(
@@ -3927,6 +3940,12 @@ class CallsMixin:
 
         # 2. Selective import filter
         imported = self._import_table().modules.get(mod_path)
+        if imported is not None and fn_name in imported.names:
+            # #2050: a listed name that binds nothing was refused at the
+            # import, or its declaration was, where it is made.
+            for arg in expr.args:
+                self._synth_expr(arg)
+            return UnknownType()
         if imported is not None and not imported.admits(fn_name):
             self._error(
                 expr,

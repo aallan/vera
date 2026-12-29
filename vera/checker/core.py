@@ -687,6 +687,11 @@ class TypeChecker(
         # constructor name two imports supply is refused the same way, at
         # the import (E157, #1513).
         self._refused_ctor_names: set[str] = set()
+        # #2050: every name this namespace's import lists were refused for
+        # (E150, E192), with the constructors or operations the declaration
+        # would have brought.  A use of one that resolves to nothing else
+        # adds no error to the import's.
+        self._refused_import_names: frozenset[str] = frozenset()
         # #1563: the built-in type names a refused `data` declaration took
         # (E158).  A use of the name at an arity the built-in does not take
         # was written against the declaration, so it reports nothing beyond
@@ -1864,7 +1869,10 @@ class TypeChecker(
         if decl.forall_constraints:
             for constraint in decl.forall_constraints:
                 # E180: ability must exist
-                if not self.env.abilities.get(constraint.ability_name):
+                if (constraint.ability_name in self._refused_import_names
+                        and constraint.ability_name not in self.env.abilities):
+                    pass  # the import's E192 is the error it owes (#2050)
+                elif not self.env.abilities.get(constraint.ability_name):
                     self._error(
                         constraint,
                         f"Unknown ability '{constraint.ability_name}' "

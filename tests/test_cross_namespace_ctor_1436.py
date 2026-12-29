@@ -1865,12 +1865,10 @@ public fn go(@Unit -> @Int)
         """The checker's answer, which the tables must not contradict.
 
         Naming the CONSTRUCTOR in the import list does not bring it into
-        scope, while naming its TYPE does.  Since #1513 a constructor of a
-        type the file does not import still resolves when it denotes one
-        declaration, with a warning naming the type's import (E210 for the
-        construction, E320 for each pattern), so the admission shows as
-        those warnings: drawn under the constructor's name, and absent under
-        the type's.
+        scope, while naming its TYPE does: the import is refused for it
+        (E192, #2050), and its uses add nothing.  `Circ`, which the list does
+        not name, still draws the warning of a constructor whose type the
+        file does not import (#1513).
         """
         from vera.checker import typecheck
         from vera.parser import parse_to_ast
@@ -1886,11 +1884,9 @@ public fn go(@Unit -> @Int)
             program, ctor_dir / "main.vera")
         diags = typecheck(program, source, resolved_modules=resolved)
         assert [(d.severity, d.error_code) for d in diags] == [
-            ("error", "E192"), ("warning", "E210"), ("warning", "E320"), ("warning", "E320")], (
-            "naming the constructor admitted it", diags)
-        # The import to write lists the type and drops the name that binds
-        # nothing (#2050).
+            ("error", "E192"), ("warning", "E320")], diags
         assert all("'import ilib(Shape);'" in d.fix for d in diags), diags
+        assert "'Circ'" in diags[1].description, diags
         verify_errors, result, cg_errors = build_multi_module(
             tmp_path / "type",
             {"ilib.vera": self._LIB, "main.vera": self._USE % "Shape"})

@@ -161,7 +161,7 @@ _UNUSED = _fn("1")
 CELLS = [
     (kind, shape, used, holder)
     for kind in KINDS for shape in SHAPES
-    for used in ("unused",)
+    for used in ("unused", "bare", "qualified")
     if used != "qualified" or KINDS[kind].name[0].islower()
     for holder in ("entry", "module")
 ]
