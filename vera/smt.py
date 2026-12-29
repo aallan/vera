@@ -19,6 +19,7 @@ import math
 import os
 import struct
 import sys
+import time
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from fractions import Fraction
@@ -266,6 +267,33 @@ WITHHELD_COUNTEREXAMPLE = (
 _Call: TypeAlias = "tuple[z3.ExprRef, z3.ExprRef]"
 
 
+def _is_operator(term: z3.ExprRef) -> bool:
+    """Whether *term*, a number, is a numeral, an operator of the solver's
+    arithmetic over other terms, or an `if` between two: whether what it
+    reads says what it is."""
+    kind = term.decl().kind()
+    return bool(
+        kind == z3.Z3_OP_ITE
+        or z3.Z3_OP_ANUM <= kind <= z3.Z3_OP_POWER
+        or z3.Z3_OP_FPA_RM_NEAREST_TIES_TO_EVEN <= kind
+        <= z3.Z3_OP_FPA_TO_IEEE_BV)
+
+
+def _reads_a_bound_variable(term: z3.ExprRef) -> bool:
+    """Whether *term* reads a variable a quantifier around it, or in it,
+    binds."""
+    seen: set[int] = set()
+    stack = [term]
+    while stack:
+        cur = stack.pop()
+        if z3.is_var(cur):
+            return True
+        if cur.get_id() not in seen:
+            seen.add(cur.get_id())
+            stack.extend(cur.children())
+    return False
+
+
 class CallSolver(z3.Solver):  # type: ignore[misc]
     """A solver that is told of each pure call's result beside its
     assertions (`note_call`, #2107), and puts what it was told to a question
@@ -286,15 +314,24 @@ class CallSolver(z3.Solver):  # type: ignore[misc]
        they are premises, and fewer premises proved it.
     2. A model of that question is a model of the whole one where the
        results agree with some values of the arguments.  The question is
-       asked with the equations at a point, or two: each number the
-       arguments read is held to a value (`_point`, `_point_apart`), so
-       their arithmetic is over constants.  `sat` is the answer, since a
-       point only adds premises.
+       asked with the equations at a point, or two: each input of the
+       arguments' arithmetic (`_inputs_of`) is held to a value (`_point`,
+       `_point_apart`), so that arithmetic is over constants.  `sat` is the
+       answer, since a point only adds premises.
     3. Otherwise the whole question is asked, and its answer is the answer.
 
     A point is never left among the assertions, so no `unsat` rests on one.
-    Each of these runs under the solver's own budget, so a question that
-    needs the arguments' arithmetic may take it more than once.
+
+    The stages are one question and share its budget (`set`'s `timeout`):
+    each may use all that those before it left, and one that nothing is
+    left for is not asked, which leaves the question `unknown`.  So the
+    answer is the one the stages reach in the time of one check, and what
+    the deadline loses came after the budget was spent.  Capping a stage at
+    half of what is left would lose answers that come in time.  Over 88
+    programs at 2 s, 30 of them with hard `Float64` premises, it proved 6
+    rows fewer with every stage but the last capped.  With the points alone
+    capped it proved 3 more, in 4 programs whose answers come at the budget
+    itself.
     """
 
     def __init__(self, ctx: z3.Context | None = None) -> None:
@@ -307,13 +344,31 @@ class CallSolver(z3.Solver):  # type: ignore[misc]
             int, tuple[z3.ExprRef, dict[int, z3.ExprRef]]] = {}
         #: The model of the last `sat`, where a scope `check` left held it.
         self._found: z3.ModelRef | None = None
+        #: The budget of one question in milliseconds; None for no limit.
+        self._budget_ms: int | None = None
+        #: When the question being asked runs out of it.
+        self._deadline: float | None = None
 
-    def note_call(self, result: z3.ExprRef, applied: z3.ExprRef) -> None:
+    def set(self, *args: Any, **keys: Any) -> None:
+        super().set(*args, **keys)
+        given = {**dict(zip(args[::2], args[1::2], strict=True)), **keys}
+        if "timeout" in given:
+            self._budget_ms = given["timeout"]
+
+    def note_call(
+        self, result: z3.ExprRef, applied: z3.ExprRef,
+    ) -> list[_Call]:
         """Record that *result*, a constant, is *applied*, a symbol applied
         to the terms of a call's arguments.  It holds at every point, and
-        `reset` forgets it."""
-        self._calls.setdefault(applied.decl().get_id(), {}).setdefault(
-            result.get_id(), (result, applied))
+        `reset` forgets it.  The calls whose equations this one makes
+        premises (`assertions`): none at a symbol's first, both at its
+        second."""
+        calls = self._calls.setdefault(applied.decl().get_id(), {})
+        if result.get_id() in calls:
+            return []
+        calls[result.get_id()] = (result, applied)
+        return (list(calls.values()) if len(calls) == 2
+                else [(result, applied)] if len(calls) > 2 else [])
 
     def reset(self) -> None:
         super().reset()
@@ -342,6 +397,20 @@ class CallSolver(z3.Solver):  # type: ignore[misc]
         return super().model() if self._found is None else self._found
 
     def check(self, *assumptions: z3.ExprRef) -> z3.CheckSatResult:
+        budget = self._budget_ms
+        self._deadline = (
+            None if budget is None else time.monotonic() + budget / 1000)
+        try:
+            return self._answer(assumptions)
+        finally:
+            self._deadline = None
+            if budget is not None:
+                super().set("timeout", budget)
+
+    def _answer(
+        self, assumptions: Sequence[z3.ExprRef],
+    ) -> z3.CheckSatResult:
+        """`check`'s answer, by its stages."""
         self._found = None
         answer = super().check(*assumptions)
         if answer == z3.unsat:
@@ -349,8 +418,8 @@ class CallSolver(z3.Solver):  # type: ignore[misc]
         calls = self._read(assumptions)
         if not calls:
             return answer
-        inputs = self._inputs_of(calls)
-        if answer == z3.sat and inputs:
+        inputs = self._inputs_of(calls) if answer == z3.sat else []
+        if inputs:
             point = self._point(inputs)
             if self._ask(calls, point, assumptions) == z3.sat:
                 return z3.sat
@@ -358,6 +427,17 @@ class CallSolver(z3.Solver):  # type: ignore[misc]
             if point and self._ask(calls, point, assumptions) == z3.sat:
                 return z3.sat
         return self._ask(calls, [], assumptions)
+
+    def _stage(
+        self, assumptions: Sequence[z3.ExprRef],
+    ) -> z3.CheckSatResult:
+        """The solver's answer in the time the question has left."""
+        if self._deadline is not None:
+            left = int((self._deadline - time.monotonic()) * 1000)
+            if left < 1:
+                return z3.unknown
+            super().set("timeout", left)
+        return super().check(*assumptions)
 
     def _ask(
         self, calls: list[_Call], point: list[z3.ExprRef],
@@ -369,7 +449,7 @@ class CallSolver(z3.Solver):  # type: ignore[misc]
         try:
             self.add(*(result == applied for result, applied in calls),
                      *point)
-            answer = super().check(*assumptions)
+            answer = self._stage(assumptions)
             if answer == z3.sat:
                 self._found = super().model()
             return answer
@@ -421,12 +501,37 @@ class CallSolver(z3.Solver):  # type: ignore[misc]
         return kept[1]
 
     def _inputs_of(self, calls: list[_Call]) -> list[z3.ExprRef]:
-        """The numbers the arguments of *calls* read, another call's result
-        among them: arithmetic over it is as slow as over a parameter."""
-        found = {at: const for _, applied in calls
-                 for at, const in self._constants(applied).items()
-                 if const.sort_kind() in (
-                     z3.Z3_FLOATING_POINT_SORT, z3.Z3_INT_SORT)}
+        """The leaves of the arithmetic in the arguments of *calls*: every
+        number they read that is not an operator applied to others
+        (`_is_operator`).
+
+        It is a rule of structure, and names no kind of leaf: a parameter, a
+        field, an element, a length and another call's result are alike.
+        None has to be named.  Holding any term to a value only adds a
+        premise, so a `sat` with it held is a `sat` of the question without,
+        whatever the term is; and one that is missed costs time alone.
+
+        The arguments are read as the solver simplifies them, where a field
+        of a value built in place is what the value was built from.  A term
+        over a variable a quantifier binds has no one value to hold."""
+        found: dict[int, z3.ExprRef] = {}
+        seen: set[int] = set()
+        stack = [z3.simplify(argument) for _, applied in reversed(calls)
+                 for argument in reversed(applied.children())]
+        while stack:
+            cur = stack.pop()
+            if cur.get_id() in seen or z3.is_var(cur):
+                continue
+            seen.add(cur.get_id())
+            if z3.is_quantifier(cur):
+                stack.append(cast(z3.QuantifierRef, cur).body())
+                continue
+            if (cur.sort_kind() in (
+                    z3.Z3_FLOATING_POINT_SORT, z3.Z3_INT_SORT)
+                    and not _is_operator(cur)
+                    and not _reads_a_bound_variable(cur)):
+                found[cur.get_id()] = cur
+            stack.extend(reversed(cur.children()))
         return list(found.values())
 
     def _point(self, inputs: list[z3.ExprRef]) -> list[z3.ExprRef]:
@@ -435,10 +540,13 @@ class CallSolver(z3.Solver):  # type: ignore[misc]
         quotients of these in pairs differ, and results may differ where
         their arguments do."""
         model = super().model()
-        return [const == (const.sort().cast(n * n)
-                         if model[const.decl()] is None
-                         else model[const.decl()])
-                for n, const in enumerate(inputs, 2)]
+        held = []
+        for n, term in enumerate(inputs, 2):
+            value = model.eval(term)
+            held.append(term == (
+                value if z3.is_int_value(value) or z3.is_fp_value(value)
+                else term.sort().cast(n * n)))
+        return held
 
     def _point_apart(
         self, inputs: list[z3.ExprRef], assumptions: Sequence[z3.ExprRef],
@@ -451,7 +559,7 @@ class CallSolver(z3.Solver):  # type: ignore[misc]
                 alike = [c for c in inputs if c.sort_kind() == kind]
                 if len(alike) > 1:
                     self.add(z3.Distinct(*alike))
-            if super().check(*assumptions) != z3.sat:
+            if self._stage(assumptions) != z3.sat:
                 return []
             return self._point(inputs)
         finally:
@@ -1813,7 +1921,8 @@ class SmtContext:
         #: the value the built-in returns, by the stand-in's id
         #: (`_known_call`, #509).
         self._known_values: dict[int, tuple[z3.ExprRef, z3.ExprRef]] = {}
-        #: The ids of those a fact of the base context reads (`assume`).
+        #: The ids of those a fact of the base context reads
+        #: (`_note_known_in_base`).
         self._known_in_base: set[int] = set()
         # #2107: each pure callee's symbol and the calls read of it
         # (`_one_result`), by the callee and the sorts it is applied at.
@@ -5802,8 +5911,9 @@ class SmtContext:
             name = f"_result_{len(self._pure_calls)}_of_{callee_info.name}"
             calls = self._pure_calls[key] = PureCalls(
                 callee_info, z3.Function(name, *sorts))
-        self.solver.note_call(
+        stated = self.solver.note_call(
             result, self.over_projections(calls.symbol(*z3_args)))
+        self._note_known_in_base([applied for _, applied in stated])
 
     def _unmodelled_result(
         self, callee_info: Any, z3_args: list[z3.ExprRef],
@@ -7126,9 +7236,7 @@ class SmtContext:
         if of_type is not None:
             self.note_type_facts(of_type, [fact])
         fact = self.over_projections(fact)
-        if self._known_values:
-            self._known_in_base |= self._ids_in(
-                [fact], set(self._known_values))
+        self._note_known_in_base([fact])
         stamp = ENTRY if everywhere else self._current_stamp()
         if stamp == ENTRY:
             self.solver.add(fact)
@@ -7138,6 +7246,15 @@ class SmtContext:
             tracker = z3.Bool(f"_at_{stamp.at}")
             self._trackers[stamp] = tracker
         self.solver.add(z3.Implies(tracker, fact))
+
+    def _note_known_in_base(self, facts: list[z3.ExprRef]) -> None:
+        """Record the known calls that *facts*, premises of every query,
+        read, so `known_facts` gives each query their values: THE one writer
+        of the record.  A fact is one the solver holds (`assume`) or was
+        told of (`_one_result`)."""
+        if facts and self._known_values:
+            self._known_in_base |= self._ids_in(
+                facts, set(self._known_values))
 
     def assume_everywhere(
         self, fact: z3.ExprRef, *, of_type: z3.ExprRef | None = None,

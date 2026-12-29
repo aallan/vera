@@ -21,6 +21,9 @@ row may not be reported as proved.
 
 What the rule costs is `CallSolver`'s: the last section holds the questions Z3
 is asked, and compares the answers with a solver that holds every equation.
+`SOURCES` is where a number an argument computes with comes from, since the
+solver is slow at arithmetic over a number it has to choose, whatever the
+number is.
 """
 from __future__ import annotations
 
@@ -34,6 +37,7 @@ import pytest
 import z3
 
 from tests import pipeline
+from vera import smt as smt_module
 from vera.obligations.session import VerificationSession
 from vera.smt import CallSolver, SmtContext
 from vera.types import PureEffectRow
@@ -787,11 +791,18 @@ def _constants(term: z3.ExprRef) -> set[str]:
     return {name for child in term.children() for name in _constants(child)}
 
 
+def _operands(term: z3.ExprRef, operator: int) -> set[str]:
+    """What the applications of *operator* in *term* are over, bar numerals,
+    each as Z3 simplifies and writes it."""
+    found: set[str] = set()
+    if z3.is_app_of(term, operator):
+        sides = [z3.simplify(s) for s in term.children() if z3.is_fp(s)]
+        found = {s.sexpr() for s in sides if not z3.is_fp_value(s)}
+    return found.union(*(_operands(c, operator) for c in term.children()))
+
+
 def _divided(term: z3.ExprRef) -> set[str]:
-    """The constants the `Float64` divisions in *term* read."""
-    if z3.is_app_of(term, z3.Z3_OP_FPA_DIV):
-        return _constants(term)
-    return {name for child in term.children() for name in _divided(child)}
+    return _operands(term, z3.Z3_OP_FPA_DIV)
 
 
 def _questions(
@@ -818,13 +829,17 @@ QUOTIENTS = [f"seen(@Float64.{i + 1} / @Float64.{i})" for i in (4, 2, 0)]
 SIX = ", ".join(["@Float64"] * 6)
 
 
+def _unknown(question: list[z3.ExprRef], operator: int) -> set[str]:
+    """The operands of *operator* in *question* that it holds to no value."""
+    held = {z3.simplify(side).sexpr() for term in question if z3.is_eq(term)
+            for side, value in (term.children(), term.children()[::-1])
+            if z3.is_fp_value(value)}
+    return set().union(*(_operands(t, operator) for t in question)) - held
+
+
 def _divides_unknown(question: list[z3.ExprRef]) -> set[str]:
     """The operands of *question*'s quotients that it holds to no value."""
-    divided = {name for term in question for name in _divided(term)}
-    held = {side.decl().name() for term in question if z3.is_eq(term)
-            for side, value in (term.children(), term.children()[::-1])
-            if z3.is_const(side) and not _constants(value)}
-    return divided - held
+    return _unknown(question, z3.Z3_OP_FPA_DIV)
 
 
 def test_repro_2107_no_question_divides_unknown_floats(
@@ -901,7 +916,10 @@ def _asked_both_ways(seed: int) -> tuple[z3.CheckSatResult, bool]:
     rng = random.Random(seed)
     symbols = [z3.Function(f"f{i}", z3.IntSort(), z3.IntSort())
                for i in range(2)]
-    inputs = [z3.Int(f"x{i}") for i in range(3)]
+    pair, _, (first, second) = z3.TupleSort(
+        "Pair", [z3.IntSort(), z3.IntSort()])
+    held = z3.Const("pair", pair)
+    inputs = [z3.Int("x"), first(held), second(held)]
     terms: list[z3.ExprRef] = [*inputs, z3.IntVal(4)]
     solver, whole = CallSolver(), z3.Solver()
     for i in range(rng.randint(2, 5)):
@@ -937,3 +955,308 @@ def test_repro_2107_a_call_solver_answers_as_one_that_holds_the_equations(
     found = [_asked_both_ways(seed) for seed in range(300)]
     for answer in (z3.sat, z3.unsat):
         assert sum(f == (answer, True) for f in found) > 30, found
+
+
+VEC = "private data Vec {\n  Vec(Float64, Float64)\n}\n\n"
+BOX = VEC + "private data Box {\n  Box(Vec)\n}\n\n"
+BIG = fn("big(@Float64 -> @Bool)", "  @Float64.0 > 1.0")
+
+
+def _matched(value: str, pattern: str) -> str:
+    """A call over the two fields *pattern* binds, as `Source` writes one."""
+    return (f"match {value} {{{{ {pattern} -> "
+            "big(@Float64.0 {op} @Float64.1) }}")
+
+
+@dataclass(frozen=True)
+class Source:
+    """Where the numbers of an argument come from: the caller's parameters,
+    and the callee's call over the first of them and over the second, with
+    `{op}` for the operator."""
+
+    params: str
+    first: str
+    second: str
+    declares: str = ""
+    requires: str = "true"
+
+
+SOURCES: dict[str, Source] = {
+    "a_parameter": Source(
+        SIX, "big(@Float64.0 {op} @Float64.1)",
+        "big(@Float64.2 {op} @Float64.3)"),
+    "a_constant": Source(
+        SIX, "big(@Float64.0 {op} 3.0)", "big(@Float64.1 {op} 3.0)"),
+    "a_let": Source(
+        "@Float64, @Float64",
+        "{{ let @Float64 = @Float64.0; big(@Float64.0 {op} 3.0) }}",
+        "{{ let @Float64 = @Float64.1; big(@Float64.0 {op} 3.0) }}"),
+    "a_field": Source(
+        "@Vec, @Vec", _matched("@Vec.0", "Vec(@Float64, @Float64)"),
+        _matched("@Vec.1", "Vec(@Float64, @Float64)"), VEC),
+    "a_nested_field": Source(
+        "@Box, @Box", _matched("@Box.0", "Box(Vec(@Float64, @Float64))"),
+        _matched("@Box.1", "Box(Vec(@Float64, @Float64))"), BOX),
+    "a_field_of_a_value_built_in_place": Source(
+        SIX,
+        _matched("Vec(@Float64.0, @Float64.1)", "Vec(@Float64, @Float64)"),
+        _matched("Vec(@Float64.2, @Float64.3)", "Vec(@Float64, @Float64)"),
+        VEC),
+    "an_element": Source(
+        "@Array<Float64>",
+        "big(@Array<Float64>.0[0] {op} @Array<Float64>.0[1])",
+        "big(@Array<Float64>.0[2] {op} @Array<Float64>.0[3])",
+        requires="array_length(@Array<Float64>.0) > 3"),
+    "a_calls_result": Source(
+        SIX, "big(seen(@Float64.0) {op} seen(@Float64.1))",
+        "big(seen(@Float64.2) {op} seen(@Float64.3))", SEEN),
+    "a_field_of_a_calls_result": Source(
+        SIX,
+        _matched("vec(@Float64.0, @Float64.1)", "Vec(@Float64, @Float64)"),
+        _matched("vec(@Float64.2, @Float64.3)", "Vec(@Float64, @Float64)"),
+        VEC + fn("vec(@Float64, @Float64 -> @Vec)",
+                 "  Vec(@Float64.0, @Float64.1)")),
+}
+OPERATORS = {"/": z3.Z3_OP_FPA_DIV, "*": z3.Z3_OP_FPA_MUL,
+             "+": z3.Z3_OP_FPA_ADD, "-": z3.Z3_OP_FPA_SUB}
+
+
+def _sourced(source: str, op: str, *, alike: bool) -> str:
+    """The claim that two calls over numbers of *source* agree: one call
+    twice, or a call over each of two."""
+    a = SOURCES[source]
+    first = a.first.format(op=op)
+    second = first if alike else a.second.format(op=op)
+    # A `let` for each, since a `match` is no operand.
+    return BIG + a.declares + fn(
+        f"same({a.params} -> @Bool)",
+        f"  let @Bool = {first};\n  let @Bool = {second};\n"
+        "  @Bool.0 == @Bool.1",
+        requires=a.requires, ensures="@Bool.result")
+
+
+@pytest.mark.parametrize("op", OPERATORS)
+@pytest.mark.parametrize("source", SOURCES)
+def test_no_question_computes_with_an_unknown_number(
+    source: str, op: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two calls over two numbers may differ, and a question that finds where
+    holds both to a value, wherever they come from."""
+    asked = _questions(monkeypatch, _sourced(source, op, alike=False))
+    kind = OPERATORS[op]
+    assert any(_operands(term, kind) for q in asked for term in q)
+    assert not any(_unknown(q, kind) for q in asked)
+    assert _rows(_sourced(source, op, alike=False), "ensures") == [
+        ("violated", "")]
+    assert _rows(_sourced(source, op, alike=True), "ensures") == [
+        ("verified", "")]
+
+
+def _repro_of_a_source(
+    monkeypatch: pytest.MonkeyPatch, program: str, kind: str, code: str,
+) -> None:
+    asked = _questions(monkeypatch, program)
+    assert any(_divided(term) for q in asked for term in q)
+    assert not any(map(_divides_unknown, asked))
+    monkeypatch.setenv("VERA_Z3_TIMEOUT_MS", "2000")
+    assert _rows(program, kind) == [("violated", code)]
+
+
+def test_repro_2107_two_quotients_of_fields(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A false `ensures` that is refuted at once where the results stand
+    alone ran out of a budget of two seconds."""
+    _repro_of_a_source(
+        monkeypatch, _sourced("a_field", "/", alike=False), "ensures", "")
+
+
+def test_repro_2107_two_quotients_of_elements(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _repro_of_a_source(
+        monkeypatch, _sourced("an_element", "/", alike=False), "ensures", "")
+
+
+def test_repro_2107_a_float_clamp_of_quotients_of_fields(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    lets = "".join(
+        f"  let @Float64 = match @Vec.{i} {{ Vec(@Float64, @Float64) -> "
+        "seen(@Float64.0 / @Float64.1) };\n" for i in range(3))
+    _repro_of_a_source(monkeypatch, VEC + SEEN + fn(
+        "same(@Vec, @Vec, @Vec -> @Float64)",
+        lets + "  float_clamp(@Float64.0, @Float64.1, @Float64.2)"),
+        "call_pre", "E501")
+
+
+IS_65 = fn("f(@String -> @Bool)", '  @String.0 == "65"')
+
+
+def test_repro_2107_a_known_built_in_value_in_an_argument() -> None:
+    """`nat_to_string(65)` is `"65"` to the verifier, so these are two calls
+    on one value (spec §6.4.2).  No row reads the built-in's result: a
+    call's argument alone does."""
+    program = IS_65 + fn(
+        "same(@Unit -> @Bool)", '  f(nat_to_string(65)) == f("65")',
+        ensures="@Bool.result", visibility="public ")
+    assert _rows(program, "ensures") == [("verified", "")]
+    assert pipeline.run(program, "same", []).value == 1
+
+
+def test_repro_2107_a_known_built_in_value_meets_a_requires() -> None:
+    program = IS_65 + fn(
+        "need(@Bool -> @Bool)", "  true", requires="@Bool.0") + fn(
+        "same(@Unit -> @Bool)", "  need(f(nat_to_string(65)))",
+        requires='f("65")', visibility="public ")
+    assert _rows(program, "call_pre") == [("verified", "")]
+    assert pipeline.run(program, "same", []).ok
+
+
+def test_repro_2107_another_known_value_is_another_argument() -> None:
+    program = IS_65 + fn(
+        "same(@Unit -> @Bool)", '  f(nat_to_string(65)) == f("66")',
+        ensures="@Bool.result", visibility="public ")
+    assert pipeline.run(program, "same", []).trap is not None
+    assert all(s != "verified" for s, _ in _rows(program, "ensures"))
+
+
+def test_repro_2107_an_argument_a_refined_pattern_binds() -> None:
+    """The value a refined pattern binds is the field it is read from, so a
+    call on it is the call the `requires` makes on the field.  Without that
+    the claim is refuted, and it holds."""
+    def matched(binder: str, reads: str) -> str:
+        return (f"match @Option<Int>.0 {{ Some({binder}) -> {reads}, "
+                "None -> true }")
+
+    program = "type Pos = { @Int | @Int.0 > 0 };\n\n" + POS + fn(
+        "same(@Option<Int> -> @Bool)", "  " + matched("@Pos", "pos(@Pos.0)"),
+        requires=matched("@Int", "@Int.0 > 0 && pos(@Int.0)"),
+        ensures="@Bool.result", visibility="public ") + fn(
+        "go(@Unit -> @Bool)", "  same(Some(5))", visibility="public ")
+    assert _rows(program, "ensures") == [("verified", "")]
+    assert pipeline.run(program, "go", []).value == 1
+
+
+def _two_calls(solver: CallSolver) -> tuple[z3.ExprRef, z3.ExprRef]:
+    """Two calls that agree, though no point shows it, told to *solver*."""
+    f = z3.Function("f", z3.IntSort(), z3.IntSort())
+    x, y, *results = z3.Ints("x y r0 r1")
+    solver.note_call(results[0], f(x + y))
+    solver.note_call(results[1], f(y + x))
+    return results[0], results[1]
+
+
+def _run_on_a_clock(
+    monkeypatch: pytest.MonkeyPatch, budget: int, wanted: int,
+) -> tuple[z3.CheckSatResult, int, float, int]:
+    """One question of five stages on a clock of the test's own, each stage
+    of which takes *wanted* ms, or its budget and no answer where that is
+    less: the answer, how many stages were asked, the ms they took, and the
+    budget the solver has after it."""
+    solver = CallSolver()
+    now, asked, budgets = 0.0, 0, [0]
+    check, configure = z3.Solver.check, z3.Solver.set
+
+    def timed(self: z3.Solver, *extra: z3.ExprRef) -> z3.CheckSatResult:
+        nonlocal now, asked
+        asked += 1
+        now += min(wanted, budgets[-1]) / 1000
+        return check(self, *extra) if wanted <= budgets[-1] else z3.unknown
+
+    def noted(self: z3.Solver, *args: object, **keys: object) -> None:
+        budgets.append(int(args[1]))  # type: ignore[call-overload]
+
+    first, second = _two_calls(solver)
+    solver.add(first != second)
+    monkeypatch.setattr(
+        smt_module, "time", SimpleNamespace(monotonic=lambda: now),
+        raising=False)
+    monkeypatch.setattr(z3.Solver, "check", timed)
+    monkeypatch.setattr(z3.Solver, "set", noted)
+    solver.set("timeout", budget)
+    answer = solver.check()
+    left = budgets[-1]
+    monkeypatch.setattr(z3.Solver, "check", check)
+    monkeypatch.setattr(z3.Solver, "set", configure)
+    return answer, asked, now * 1000, left
+
+
+def test_repro_2107_the_stages_of_a_question_share_its_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A question costs what one check may, however many of its stages run:
+    each was given a budget of its own, and one question cost five."""
+    seen = {}
+    for wanted in (1, 150, 199, 240, 300, 450, 900, 2000):
+        answer, asked, spent, left = _run_on_a_clock(
+            monkeypatch, 1000, wanted)
+        assert spent <= 1000.001, (wanted, spent)
+        assert left == 1000, "the next question has a whole budget"
+        assert answer == (z3.unsat if wanted < 200 else z3.unknown), wanted
+        seen[wanted] = asked
+    assert seen[1] == 5, "the question no longer has its five stages"
+    assert seen[2000] == 1, "a stage was asked with no time left"
+
+
+def test_repro_2107_a_model_is_the_last_questions() -> None:
+    """A `sat` found at a point keeps its model, and the next question's
+    model is its own."""
+    solver = CallSolver()
+    f = z3.Function("f", z3.IntSort(), z3.IntSort())
+    x, y, a, b, later = z3.Ints("x y a b later")
+    solver.note_call(a, f(x))
+    solver.note_call(b, f(y))
+    solver.push()
+    solver.add(a != b)
+    assert solver.check() == z3.sat
+    assert not z3.is_true(solver.model().eval(x == y, model_completion=True))
+    solver.pop()
+    solver.add(later == 7)
+    assert solver.check() == z3.sat
+    assert solver.model()[later].as_long() == 7
+
+
+def test_repro_2107_the_premises_hold_every_equation() -> None:
+    """What reads the premises (a stored refutation is compared by them)
+    reads the equations a question may be asked with: those of a symbol with
+    two calls."""
+    solver = CallSolver()
+    f = z3.Function("f", z3.IntSort(), z3.IntSort())
+    x, a, b, c = z3.Ints("x a b c")
+    solver.add(x > 0)
+    assert solver.note_call(a, f(x)) == []
+    assert [t.sexpr() for t in solver.assertions()] == ["(> x 0)"]
+    both = solver.note_call(b, f(x + 1))
+    assert [r.sexpr() for r, _ in both] == ["a", "b"]
+    assert solver.note_call(b, f(x + 1)) == []
+    assert [r.sexpr() for r, _ in solver.note_call(c, f(x + 2))] == ["c"]
+    assert {t.sexpr() for t in solver.assertions()} == {
+        "(> x 0)", "(= a (f x))", "(= b (f (+ x 1)))", "(= c (f (+ x 2)))"}
+    assert [t.sexpr() for t in solver.own_assertions()] == ["(> x 0)"]
+
+
+def test_repro_2107_a_result_read_under_a_quantifier_is_read() -> None:
+    """Without its equations the question is `sat`, which would refute a
+    claim that holds."""
+    solver = CallSolver()
+    first, second = _two_calls(solver)
+    n = z3.Int("n")
+    solver.add(z3.ForAll([n], z3.Implies(n == n, first + n != second + n)))
+    assert solver.check() == z3.unsat
+
+
+def test_repro_2107_an_input_is_a_term_with_one_value() -> None:
+    """A term over a variable a quantifier binds has a value for each, so no
+    point holds it; the numbers around it are inputs all the same."""
+    solver = CallSolver()
+    f = z3.Function("f", z3.IntSort(), z3.IntSort())
+    g = z3.Function("g", z3.IntSort(), z3.IntSort())
+    n, x, y, a, b = z3.Ints("n x y a b")
+    for result, number in ((a, x), (b, y)):
+        solver.note_call(result, f(z3.If(
+            z3.ForAll([n], g(n) > number), number, 0)))
+    solver.add(a != b)
+    inputs = solver._inputs_of(solver.noted_calls())
+    assert {term.sexpr() for term in inputs} == {"x", "y"}
+    assert solver.check() == z3.sat
