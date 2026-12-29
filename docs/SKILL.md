@@ -95,7 +95,7 @@ vera errors [--json]              # List the diagnostic-code registry (no file n
 pytest tests/ -v                  # Run the test suite
 ```
 
-`vera run --fn f -- ...` reads each argument by its parameter's declared type, as `parse_int`, `parse_nat`, `parse_float64` and `parse_bool` read text: `-5`, `1.5e3` and `true`, never `1_000`, `inf`, `TRUE` or `1` for a `Bool`. A `Byte` is a whole number from 0 to 255 and a `String` is the text itself. A parameter of any other type (an `Array`, an `Option`, a `data` value, a function) cannot be written on the command line (E909), so call that function from a `main` that builds the value.
+`vera run file.vera --fn f -- ...` reads each argument by its parameter's declared type, as `parse_int`, `parse_nat`, `parse_float64` and `parse_bool` read text: `-5`, `1.5e3` and `true`, never `1_000`, `inf`, `TRUE` or `1` for a `Bool`. A `Byte` is a whole number from 0 to 255 and a `String` is the text itself. A parameter of any other type (an `Array`, an `Option`, a `data` value, a function) cannot be written on the command line (E909), so call that function from a `main` that builds the value.
 
 Errors are natural language instructions explaining what went wrong and how to fix it. Feed them back into your context to correct the code.
 

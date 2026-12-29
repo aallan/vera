@@ -40,6 +40,7 @@ from typing import Any
 import pytest
 
 from tests import pipeline
+from tests.kept import kept
 from tests.node_helpers import (
     EXNREF_FLAG, HARNESS, fn_call, needs_node, node_command, run_harness,
 )
@@ -82,6 +83,17 @@ SPELLINGS = [
     "[1]", "Some(5)", "None", "()", "\u00e9",
 ]
 
+
+def _named(text: str) -> str:
+    """The id of a cell given *text*: quoted, and each character that is not
+    printable ASCII by its code.  It holds no backslash.  pytest escapes one
+    in an id, keeps the escaped id and escapes it again at the next collection
+    in the process, so mutmut's second session does not find the cell."""
+    return "'" + "".join(
+        c if " " <= c <= "~" and c != "\\" else f"<{ord(c):x}>"
+        for c in text) + "'"
+
+
 _HEAD = "  requires(true)\n  ensures(true)\n"
 
 
@@ -104,7 +116,7 @@ def _forms(ty: str) -> dict[str, tuple[str, str]]:
 FORMS = ("plain", "alias", "refined")
 
 
-@functools.cache
+@kept
 def _writable(ty: str, form: str) -> CompileResult:
     _, shown = READ_BY[ty]
     declares, slot = _forms(ty)[form]
@@ -113,7 +125,7 @@ def _writable(ty: str, form: str) -> CompileResult:
         "<IO>")).result
 
 
-@functools.cache
+@kept
 def _oracle(ty: str) -> CompileResult:
     """One function for each spelling, which gives the text to the type's
     `parse_` function as a string literal."""
@@ -162,7 +174,7 @@ def _printed(front: str, module: CompileResult, text: str,
 FRONTS = ("run", pytest.param("harness", marks=needs_node))
 
 
-@pytest.mark.parametrize("text", SPELLINGS, ids=ascii)
+@pytest.mark.parametrize("text", SPELLINGS, ids=_named)
 @pytest.mark.parametrize("form", FORMS)
 @pytest.mark.parametrize("ty", READ_BY)
 @pytest.mark.parametrize("front", FRONTS)
@@ -211,14 +223,14 @@ UNWRITABLE: dict[str, str] = {
 CALLED = {"Fun": "fn(Int -> Int) effects(pure)"}
 
 
-@functools.cache
+@kept
 def _unwritable(ty: str, form: str) -> CompileResult:
     declares, slot = _forms(ty)[form]
     return pipeline.compile(UNWRITABLE[ty] + declares + _fn(
         "f", f"@Int, @{slot}", "@Int", "@Int.0")).result
 
 
-@pytest.mark.parametrize("text", SPELLINGS, ids=ascii)
+@pytest.mark.parametrize("text", SPELLINGS, ids=_named)
 @pytest.mark.parametrize("form", FORMS)
 @pytest.mark.parametrize("ty", UNWRITABLE)
 def test_an_argument_with_no_text_form_is_refused(
@@ -323,7 +335,7 @@ def _issues() -> CompileResult:
     ("first", "abc"), ("first", "5"), ("count", "abc"), ("opt", "5"),
     ("fut", "5"),
     ("pick", "7"), ("same", "7"),
-], ids=ascii)
+], ids=_named)
 def test_repro_a_value_the_text_does_not_write_is_refused(
         fn: str, text: str) -> None:
     with pytest.raises(ArgumentRefusal):
