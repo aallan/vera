@@ -565,21 +565,32 @@ def test_e177_writes_the_effect_and_its_row_as_written(
     assert _clean(pasted), d.fix
 
 
-@pytest.mark.parametrize("outer", ["<State<Int>>", "<IO, State<Int>>"])
 @pytest.mark.parametrize("form", ["old", "new"])
-def test_e177_in_a_closure_writes_the_closure_row(form: str,
-                                                  outer: str) -> None:
-    """A form inside a closure is held to the closure's row, which is the
-    row the description and the fix write, not the function's around it:
-    a `pure` closure under a function that declares the cell."""
-    source = _fn("f", "@Int", "@Int", "@Int.0", vis="public", effects=outer,
-                 ensures=("forall(@Int, 1, fn(@Int -> @Bool) effects(pure) "
-                          f"{{ {form}(State<Int>) == 0 }})"))
-    d = _the("E177", source)
-    assert d.description == (f"{form}(State<Int>) names an effect this "
-                             "function does not declare. Declared: pure."), (
+@pytest.mark.parametrize("cell", sorted(E177_CELLS))
+def test_e191_in_a_closure_writes_the_binding_as_written(
+        cell: str, form: str) -> None:
+    """A form in a closure is refused for its place, whatever row the
+    closure writes (#2113; it was E177, held to the closure's row, whose fix
+    led to E187).  The fix's `let` writes the cell's type as the program
+    does, and pasted outside the closure it passes the check."""
+    decls, written = E177_CELLS[cell]
+    effect = f"State<{written}>"
+    closure = ("forall(@Int, 1, fn(@Int -> @Bool) effects(pure) {{ {} }})")
+    named = f"{form}({effect})"
+
+    def program(clause: str) -> str:
+        return decls + _fn("f", "@Int", "@Int", "@Int.0", vis="public",
+                           effects=f"<{effect}>", ensures=clause)
+
+    d = _the("E191", program(closure.format(f"{named} == {named}")))
+    assert d.description.startswith(
+        f"{named} is written in the body of an anonymous function"), (
         d.description)
-    assert "effects(<State<Int>>) — or" in d.fix, d.fix
+    binding = f"let @{written} = {named};"
+    assert f"`{binding}`" in d.fix, d.fix
+    assert _clean(program(
+        "{ " + binding + " " + closure.format("@Int.0 >= 0") + " }")), d.fix
+
 
 # =====================================================================
 # E009: a character with no glyph is named

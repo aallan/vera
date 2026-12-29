@@ -499,6 +499,35 @@ The argument to `old` and `new` MUST be an *effect reference* (the name of a sta
 
 `old` and `new` MUST appear inside an `ensures` clause. A `requires` or `decreases` clause is evaluated before the body runs, so every expression in it already observes the pre-state, and the after-state that `new` names does not yet exist.
 
+Both forms name the cell of the function's **own** row. The row the function declares MUST hold the effect (**E177**); a cell that only a handler in the clause has is not one. A form is refused (**E191**) wherever the clause cannot read the function's cell:
+
+- in a type written in the clause, a refinement's predicate included: a predicate reads the value it refines and nothing else (Section 2.6);
+- in the body of an anonymous function, a quantifier's predicate included: the body runs under the row the anonymous function declares;
+- in the handled body or a clause of a `handle[State<T>]` for the same `T`: the handler's cell hides the function's until the handler ends. The same holds in a clause of another `State` handler whose handled body contains such a handler, because a clause runs where its operation is performed (Section 7.5.2).
+
+A handler's initial value is evaluated before the handler's cell exists, so either form may be written there. Elsewhere, bind the value outside and use the binding:
+
+```
+private fn add_two(@Unit -> @Unit)
+  requires(true)
+  ensures({
+    let @Int = new(State<Int>);
+    handle[State<Int>](@Int = old(State<Int>)) {
+      get(@Unit) -> { resume(@Int.0) },
+      put(@Int) -> { resume(()) } with @Int = @Int.0
+    } in {
+      put(get(()) + 2);
+      get(()) == @Int.0
+    }
+  })
+  effects(<State<Int>>)
+{
+  put(get(()) + 2)
+}
+```
+
+A condition that would stand in a type's predicate is written in the clause itself, beside the binding.
+
 ## 7.10 Effect Composition
 
 When a function calls other functions, the effects compose via row union:

@@ -1175,6 +1175,7 @@ ERROR_CODES: dict[str, str] = {
     "E188": "Missing visibility on a top-level declaration",
     "E189": "old()/new() names an effect with no state",
     "E190": "Function value whose parameter is narrower, or result wider, than its function type's",
+    "E191": "old()/new() where the clause cannot read the function's cell",
     # E2xx — Type Checker: Calls
     "E200": "Unresolved function",
     "E201": "Wrong argument count",

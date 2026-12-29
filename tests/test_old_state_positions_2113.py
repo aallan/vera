@@ -16,6 +16,13 @@ one.  A cell runs `bump`, which takes the cell from 4 to 5, under two clauses:
 one that is true of the state it names, and one that is not, which must trap,
 so a wrong snapshot cannot pass.  `new(State<T>)` is searched for by nothing:
 its read is lowered where it stands.  The same cells hold it.
+
+Both forms name a cell of the function's own row (spec §7.9.2).  Where the
+clause cannot read that cell the checker refuses the form (E191): in a type,
+in a closure, and where a handler's cell of the same family is the innermost.
+`PLACES` are those, each holding every clause of `CELLS`, so every cell of the
+class either runs and agrees with the contract or is refused at check.  None
+is E699.
 """
 
 from __future__ import annotations
@@ -32,7 +39,8 @@ from tests import pipeline
 from vera import ast, fold
 
 pytestmark = pytest.mark.matrix(
-    decides=["vera/codegen/contracts.py", "vera/fold.py"])
+    decides=["vera/codegen/contracts.py", "vera/fold.py",
+             "vera/checker/expressions.py"])
 
 _LIB = """\
 module lib;
@@ -48,6 +56,14 @@ public fn same(@Int -> @Int)
 
 _MAIN = """\
 import lib(same);
+
+type Reads = fn(Int -> Bool) effects(<State<Int>>);
+
+type Tests = fn(Int -> Bool) effects(pure);
+
+type Count = Int;
+
+type Pos = { @Int | @Int.0 > 0 };
 
 private fn bump(@Unit -> @Unit)
   requires(true)
@@ -207,24 +223,66 @@ FALSE: dict[tuple[str, str], int | None] = {
     ("AssumeExpr", "expr"): None,
 }
 
-#: The positions whose every clause the checker refuses, with each clause
-#: and its code: a closure's body reads the row the closure writes, so a pure
-#: one names no state (E177), and calling one that is not pure is an effect
-#: in a contract (E187).
-REFUSED: dict[tuple[str, str], tuple[tuple[str, str], ...]] = {
+#: The positions whose every clause the checker refuses: a predicate and a
+#: closure's body are lifted or run once an index, and read no cell of the
+#: function's (E191).  A predicate whose row names the state is refused for
+#: that too: it performs an effect in a contract (E187).
+REFUSED: dict[tuple[str, str], tuple[tuple[str, set[str]], ...]] = {
     ("ForallExpr", "predicate"): (
         ("forall(@Int, 3, fn(@Int -> @Bool) effects(pure) { S == V })",
-         "E177"),
+         {"E191"}),
         ("forall(@Int, 3, fn(@Int -> @Bool) effects(<State<Int>>) "
-         "{ S == V })", "E187")),
+         "{ S == V })", {"E187", "E191"})),
     ("ExistsExpr", "predicate"): (
         ("exists(@Int, 3, fn(@Int -> @Bool) effects(pure) { S == V })",
-         "E177"),
+         {"E191"}),
         ("exists(@Int, 3, fn(@Int -> @Bool) effects(<State<Int>>) "
-         "{ S == V })", "E187")),
+         "{ S == V })", {"E187", "E191"})),
     ("AnonFn", "body"): (
         ("array_fold([1], 0, fn(@Int, @Int -> @Int) effects(pure) { S }) "
-         "== V", "E177"),),
+         "== V", {"E191"}),),
+}
+
+
+def _int_handler(cell: str = "Int", init: str = "77",
+                 get: str = "resume(@<cell>.0)", with_: str = "@<cell>.0",
+                 body: str = "get(()) == 77") -> str:
+    """A `handle` of a cell of the clause's own, which starts at 77."""
+    return ("handle[State<<cell>>](@<cell> = <init>) { get(@Unit) -> "
+            "{ <get> }, put(@<cell>) -> { resume(()) } with @<cell> = <with> "
+            "} in { <body> }").replace("<init>", init).replace(
+                "<get>", get).replace("<with>", with_).replace(
+                "<body>", body).replace("<cell>", cell)
+
+
+#: The places in a clause where neither form can name the function's cell:
+#: each holds a Bool expression at `B`, and the words its refusal says.
+PLACES: dict[str, tuple[str, str]] = {
+    "type": ("{ let @{ @Int | B } = 4; true }", "in a type"),
+    "closure-pure": (
+        "{ let @Tests = fn(@Int -> @Bool) effects(pure) { B }; true }",
+        "in the body of an anonymous function"),
+    "closure-state": (
+        "{ let @Reads = fn(@Int -> @Bool) effects(<State<Int>>) { B }; true }",
+        "in the body of an anonymous function"),
+    "handler-body": (_int_handler(body="B"), "inside handle[State<Int>]"),
+    "handler-clause": (
+        _int_handler(get="resume(if B then { 1 } else { 0 })"),
+        "inside handle[State<Int>]"),
+    "handler-with": (
+        _int_handler(with_="if B then { 1 } else { 0 }",
+                     body="put(1); get(()) == 1"),
+        "inside handle[State<Int>]"),
+    "handler-of-an-alias": (
+        _int_handler("Count", body="B"), "inside handle[State<Count>]"),
+    # The clause of an outer handler runs where its operation is performed:
+    # here, in a clause of the nested handler, under the nested cell.
+    "clause-run-under-a-handler": (
+        _handler(get="resume(B)", body=_int_handler(
+            get="resume(if get(()) then { 1 } else { 0 })",
+            body="get(()) == 1")),
+        "in a clause of handle[State<Bool>], which encloses "
+        "handle[State<Int>]"),
 }
 
 
@@ -348,10 +406,122 @@ def test_the_state_form_is_read_at_every_position(
 def test_a_closure_that_names_the_state_is_refused(
     position: tuple[str, str], form: str, tmp_path: Path,
 ) -> None:
-    for template, code in REFUSED[position]:
+    for template, codes in REFUSED[position]:
         checked = pipeline.check(
             _write(tmp_path, _clause(template, form, VALUE[form])))
-        assert [d.error_code for d in checked.errors] == [code], template
+        assert {d.error_code for d in checked.errors} == codes, template
+
+
+@pytest.mark.parametrize("place", list(PLACES))
+@pytest.mark.parametrize(("form", "position", "template"), _ROWS)
+def test_the_state_form_is_refused_at_every_position_of_a_refused_place(
+    form: str, position: tuple[str, str], template: str, place: str,
+    tmp_path: Path,
+) -> None:
+    """The form is found under every kind of expression in each place, and
+    refused once, for the place it is in."""
+    holder, words = PLACES[place]
+    bool_ = "(" + template + ")" if template[0] not in "{h" else template
+    checked = pipeline.check(_write(
+        tmp_path, _clause(holder.replace("B }", bool_ + " }").replace(
+            "if B ", f"if {bool_} ").replace("(B)", f"({bool_})"),
+            form, VALUE[form])))
+    refused = [d for d in checked.errors if d.error_code == "E191"]
+    assert len(refused) == 1, [d.format() for d in checked.errors]
+    assert refused[0].description.startswith(
+        f"{form}(State<Int>) is written {words}"), refused[0].description
+    assert "E699" not in [d.error_code for d in checked.errors]
+
+
+@pytest.mark.parametrize("form", list(VALUE))
+@pytest.mark.parametrize("clause", [
+    _int_handler(init="S", body="get(()) == V"),
+    _int_handler("Pos", body="S == V"),
+    "handle[Exn<Int>] { throw(@Int) -> { S == V } } in { "
+    + _int_handler(body="throw(1)") + " }",
+    _handler(get="resume(S == V)") + " && " + _int_handler(),
+], ids=["initial-value", "another-family", "exn-clause", "handler-beside"])
+def test_a_form_beside_a_handler_reads_the_function_s_cell(
+    clause: str, form: str, tmp_path: Path,
+) -> None:
+    """What is not refused: a handler's initial value is evaluated before its
+    cell is, a refined cell is another cell, and a `throw` leaves the nested
+    handler before its clause runs.  Each reads the function's cell."""
+    true = _write(tmp_path, _clause(clause, form, VALUE[form]))
+    checked = pipeline.check(true)
+    assert checked.ok, [d.format() for d in checked.errors]
+    assert pipeline.run(true, "main").value == 5
+    for wrong in (77, VALUE["new" if form == "old" else "old"]):
+        trap = pipeline.run(
+            _write(tmp_path, _clause(clause, form, wrong)), "main").trap
+        assert trap is not None and trap.kind == "contract_violation", wrong
+
+
+@pytest.mark.parametrize("form", list(VALUE))
+@pytest.mark.parametrize("clause", [
+    "{ let @Int = S; forall(@Int, 3, fn(@Int -> @Bool) effects(pure) "
+    "{ @Int.1 == V }) }",
+    "{ let @Int = S; " + _int_handler(body="@Int.0 == V") + " }",
+    "{ let @Int = S; " + _handler(get="resume(@Int.0 == V)") + " }",
+    "{ let @{ @Int | @Int.0 > 0 } = V; S == V }",
+], ids=["closure", "handler", "clause", "type"])
+def test_what_the_fix_says_compiles_and_reads_the_function_s_cell(
+    clause: str, form: str, tmp_path: Path,
+) -> None:
+    true = _write(tmp_path, _clause(clause, form, VALUE[form]))
+    assert pipeline.run(true, "main").value == 5
+    trap = pipeline.run(
+        _write(tmp_path, _clause(clause, form, 9)), "main").trap
+    assert trap is not None and trap.kind == "contract_violation"
+
+
+#: A program that writes the form outside every `ensures`, at `S`, by where.
+OUTSIDE: dict[str, str] = {
+    "requires": "requires(S == 1)",
+    "decreases": "requires(true)\n  ensures(true)\n  decreases(S)",
+    "parameter": "{ @Int | @Int.0 == S }",
+    "return": "{ @Unit | S == 1 }",
+    "body": "S;",
+    "closure": "let @Tests = fn(@Int -> @Bool) effects(pure) { S == 1 };",
+    "local-type": "let @{ @Int | @Int.0 == S } = 1;",
+    "alias": "type Odd = { @Int | @Int.0 == S };",
+    "constructor": "private data Box { MkBox({ @Int | @Int.0 == S }) }",
+    "invariant": "private data Box invariant(S == 1) { MkBox(Int) }",
+    "operation": "effect Ask { op ask({ @Int | @Int.0 == S } -> Unit); }",
+}
+
+
+@pytest.mark.parametrize("form", list(VALUE))
+@pytest.mark.parametrize("where", list(OUTSIDE))
+def test_a_form_outside_every_ensures_is_refused(where: str, form: str) -> None:
+    written = OUTSIDE[where]
+    program = """\
+type Tests = fn(Int -> Bool) effects(pure);
+
+<top>
+
+public fn f(@<parameter> -> @<return>)
+  <contract>
+  effects(<State<Int>>)
+{
+  <body>
+  ()
+}
+"""
+    holes = {"top": "", "parameter": "Int", "return": "Unit", "body": "",
+             "contract": "requires(true)\n  ensures(true)"}
+    holes[{"requires": "contract", "decreases": "contract",
+           "closure": "body", "local-type": "body", "alias": "top",
+           "constructor": "top", "invariant": "top", "operation": "top",
+           }.get(where, where)] = (
+        written + "\n  ensures(true)" if where == "requires" else written)
+    for name, text in holes.items():
+        program = program.replace(f"<{name}>", text)
+    errors = pipeline.check(_clause(program, form, 0)).errors
+    code = "E174" if form == "old" else "E175"
+    assert [d.error_code for d in errors].count(code) == 1, [
+        d.format() for d in errors]
+    assert "E191" not in [d.error_code for d in errors]
 
 
 # =====================================================================
@@ -421,47 +591,77 @@ def test_repro_a_compound_cell_taken_apart_by_a_match() -> None:
 
 
 # =====================================================================
-# What is no child of the clause
+# Where the clause cannot read the function's cell
 # =====================================================================
 
-def test_a_cell_the_row_lacks_is_never_snapshotted(tmp_path: Path) -> None:
-    """The checker reads `old()` inside a clause's own `handle` against the
-    row the handler extends, so it accepts a cell `bump` does not declare.
-    The walk now finds that `old()`.  The cell has no value at entry, and a
-    snapshot of it would be a default nobody wrote: the program is refused,
-    as `new()` of the same cell is, and does not run."""
-    for form in VALUE:
-        compiled = pipeline.compile(_write(
-            tmp_path, _handler(init="true", body=f"{form}(State<Bool>)")))
-        assert compiled.checked.ok
-        assert [d.error_code for d in compiled.errors] == ["E699"], form
+def _codes(path: Path) -> list[str | None]:
+    return [d.error_code for d in pipeline.check(path).errors]
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "a refinement type's predicate is no child expression, so an old() in "
-    "one written in an ensures has no snapshot unless another old() of the "
-    "cell is found: E699"))
-def test_old_in_a_refinement_written_in_the_clause(tmp_path: Path) -> None:
-    path = _write(tmp_path, "{ let @{ @Int | @Int.0 == old(State<Int>) } = 4; "
-                            "true }")
-    errors = pipeline.compile(path).errors
-    assert "E699" not in [d.error_code for d in errors]
-
-
-@pytest.mark.xfail(strict=True, reason=(
-    "a closure is lifted to a function of its own, which holds none of the "
-    "enclosing function's snapshots: E699"))
-def test_old_in_a_closure_the_clause_builds_and_does_not_call(
+def test_repro_old_in_a_refinement_written_in_the_clause(
     tmp_path: Path,
 ) -> None:
-    path = _write(tmp_path, "{ let @Reads = fn(@Int -> @Int) "
-                            "effects(<State<Int>>) { old(State<Int>) }; true }")
-    source = path.read_text(encoding="utf-8").replace(
-        "import lib(same);\n",
-        "import lib(same);\n\n"
-        "type Reads = fn(Int -> Int) effects(<State<Int>>);\n")
-    compiled = pipeline.compile(pipeline.write_tree(
-        tmp_path, {"main.vera": source}))
-    if not compiled.checked.ok:
-        return
-    assert "E699" not in [d.error_code for d in compiled.errors]
+    """`vera check` accepted it, and it was E699."""
+    assert _codes(_write(
+        tmp_path, "{ let @{ @Int | @Int.0 == old(State<Int>) } = 4; true }",
+    )) == ["E191"]
+
+
+def test_repro_old_in_a_closure_the_clause_builds_and_does_not_call(
+    tmp_path: Path,
+) -> None:
+    """`vera check` accepted it, and it was E699."""
+    assert _codes(_write(
+        tmp_path, "{ let @Reads = fn(@Int -> @Bool) effects(<State<Int>>) "
+                  "{ old(State<Int>) == 4 }; true }")) == ["E191"]
+
+
+@pytest.mark.parametrize("form", list(VALUE))
+def test_repro_a_cell_only_the_clause_s_own_handler_has(
+    form: str, tmp_path: Path,
+) -> None:
+    """The row check read the row the handler extends, so `vera check`
+    accepted a cell `bump` does not declare, and it was E699."""
+    path = _write(tmp_path, _handler(init="true", body=f"{form}(State<Bool>)"))
+    [error] = pipeline.check(path).errors
+    assert error.error_code == "E177"
+    assert "Declared: State<Int>." in error.description
+
+
+@pytest.mark.parametrize("value", [77, 5, 78])
+def test_repro_new_under_the_clause_s_own_handler(
+    value: int, tmp_path: Path,
+) -> None:
+    """`new` read the handler's cell: `== 77` passed at run time, where the
+    state after the call is 5, and `== 5` trapped."""
+    assert _codes(_write(tmp_path, _int_handler(
+        body=f"new(State<Int>) == {value}"))) == ["E191"]
+
+
+def test_repro_new_in_a_clause_run_under_a_nested_handler(
+    tmp_path: Path,
+) -> None:
+    """The `Bool` handler's `get` clause runs where the nested handler's
+    clause performs it, so `new` read the nested cell: `== 77` passed."""
+    holder, _ = PLACES["clause-run-under-a-handler"]
+    assert _codes(_write(tmp_path, holder.replace(
+        "(B)", "(new(State<Int>) == 77)"))) == ["E191"]
+
+
+def test_a_type_parameter_s_cell_may_be_the_function_s() -> None:
+    """At `T = Int` the handler's cell is the function's family."""
+    program = """\
+private forall<T> fn keep(@T -> @Unit)
+  requires(true)
+  ensures(handle[State<<cell>>](@<cell> = <init>) {
+    get(@Unit) -> { resume(@<cell>.0) },
+    put(@<cell>) -> { resume(()) }
+  } in { new(State<Int>) == 77 })
+  effects(<State<Int>>)
+{
+  ()
+}
+"""
+    for cell, init, codes in (("T", "@T.0", ["E191"]), ("Bool", "true", [])):
+        source = program.replace("<cell>", cell).replace("<init>", init)
+        assert [d.error_code for d in pipeline.check(source).errors] == codes

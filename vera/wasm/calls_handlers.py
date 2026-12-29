@@ -1626,11 +1626,10 @@ class CallsHandlersMixin:
         # scope, handler body included.
         # No `_row_cells` (#1285) replacement rides along here, and that
         # is deliberate: the family-keyed table exists for
-        # `new(State<T>)`, which is legal only in an `ensures` clause, and a
-        # contract is compiled outside the handled body this restores around
-        # — so a handler-scoped entry would be unreachable.  The declared
-        # effect row, registered in `codegen/functions.py`, is the whole
-        # population.
+        # `new(State<T>)`, which names a cell of the function's own row, and
+        # the checker refuses it wherever a handler's cell of the family is
+        # the innermost (E191, #2113).  The declared effect row, registered
+        # in `codegen/functions.py`, is the whole population.
         # #976 option C: register the clauses so each get/put CALL SITE in
         # the body inlines its clause body (intrinsic-hybrid semantics)
         # instead of the cell's read or store alone.  Start from an EMPTY registry:

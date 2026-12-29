@@ -2142,13 +2142,12 @@ class OperatorsMixin:
         local_idx = self.get_old_state_local(
             self._state_effect_family(expr.effect_ref))
         if local_idx is None:
-            # The checker refuses a family the row in force lacks (E177,
-            # #1298).  What still arrives here is an `old()` that is no child
-            # expression of the `ensures` evaluated in the function's own
-            # frame: one in the predicate of a refinement type written there,
-            # one in the body of a closure whose own row declares the state
-            # (lifted, so it holds none of these locals), and one that names
-            # only the state of a `handle` in the clause.  Pinned in
+            # An invariant: the checker refuses each `old()` that has no
+            # snapshot (`_check_state_forms`).  One outside an `ensures` is
+            # E174, a family the function's row lacks E177 (#1298), and one
+            # in a type or in a closure, which holds none of these locals,
+            # E191 (#2113).  Every other is found by
+            # `_find_old_state_families`.  Pinned in
             # `tests/test_old_state_positions_2113.py`.
             raise CodegenInvariantError(
                 "old(State<T>) has no saved pre-execution state local", expr)
