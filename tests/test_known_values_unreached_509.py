@@ -231,6 +231,13 @@ def _status_of(cell: Cell, rows: list[tuple[str, str, str]]) -> str:
     return own[0][1]
 
 
+#: The budget of a test that verifies one program of every cell of a kind.
+#: One such verification took 77 s on a Windows runner and over 120 s, the
+#: default budget of a stage call, on a slower one, which ended the worker.
+WHOLE_KIND_BUDGET_S = 600
+
+
+@pytest.mark.budget(WHOLE_KIND_BUDGET_S)
 @pytest.mark.parametrize("kind", KINDS)
 def test_a_goal_no_run_reaches_is_judged_by_the_rule(kind: str) -> None:
     cells = _cells(kind)
@@ -374,6 +381,7 @@ def _differs(source: str) -> list[str]:
             if a != b]
 
 
+@pytest.mark.budget(WHOLE_KIND_BUDGET_S)
 @pytest.mark.parametrize("kind", KINDS)
 def test_a_withheld_value_is_no_value(kind: str) -> None:
     assert not _differs(_program(_cells(kind)))
