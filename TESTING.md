@@ -37,8 +37,8 @@ The measures [ROADMAP.md](ROADMAP.md)'s Stage 29 holds v0.3.0 to, each beside th
 <!-- render_status:begin scorecard -->
 | Measure | v0.2.0, the audit (2026-10-06) | Now | Measured over |
 |---------|---------------------------|-----|---------------|
-| Open `soundness` bugs | 14 (≥17 by definition) | 5 | the tracker, 2026-12-29 00:45 UTC |
-| Open bugs | 82 | 22 | the tracker, 2026-12-29 00:45 UTC |
+| Open `soundness` bugs | 14 (≥17 by definition) | 5 | the tracker, 2026-12-29 03:18 UTC |
+| Open bugs | 82 | 22 | the tracker, 2026-12-29 03:18 UTC |
 | Backend `_infer_*` functions | 29 | 0 | the tree |
 | Pipeline entry points with an optional semantic table | 3 | 0 | the tree |
 | Same-named `Nat`/`Int` helpers in `vera/verifier.py` and `vera/wasm/` | 12 | 1 | the tree |
@@ -47,10 +47,10 @@ The measures [ROADMAP.md](ROADMAP.md)'s Stage 29 holds v0.3.0 to, each beside th
 | Functions over 500 lines | 17 | 8 | the tree |
 | Host built-ins hand-mirrored across hosts | 53 × 2, plus WASI | 0 | the tree |
 | Gate scripts that exist only to sync copies | 8 of 23 | 4 of 27 | the tree |
-| CI wall time per pull-request push | 57 min | 108.3 min | 20 pull-request runs, 2026-12-27 to 2026-12-28 |
-| Runner-minutes per pull-request push | 375 | 406 | 20 pull-request runs, 2026-12-27 to 2026-12-28 |
-| Fix pull requests, median: CI runs | 6 | 3 | 91 pull requests merged since v0.2.11 (2026-12-10), to 2026-12-29 |
-| Fix pull requests, median: hours to merge | 11.0 | 6.2 | 91 pull requests merged since v0.2.11 (2026-12-10), to 2026-12-29 |
+| CI wall time per pull-request push | 57 min | 101.3 min | 20 pull-request runs, 2026-12-27 to 2026-12-29 |
+| Runner-minutes per pull-request push | 375 | 450 | 20 pull-request runs, 2026-12-27 to 2026-12-29 |
+| Fix pull requests, median: CI runs | 6 | 3 | 92 pull requests merged since v0.2.11 (2026-12-10), to 2026-12-29 |
+| Fix pull requests, median: hours to merge | 11.0 | 6.4 | 92 pull requests merged since v0.2.11 (2026-12-10), to 2026-12-29 |
 | Suite in the pull-request gate: tests | 30,095 | 51,370 | the tree |
 | Suite in the pull-request gate: worker-seconds | 9,037 | 7,206 | a run of 50,803 tests, 2026-12-28 23:38 UTC |
 | Subprocess share of suite time | 52% | 15.5% | a run of 50,803 tests, 2026-12-28 23:38 UTC |
@@ -58,7 +58,7 @@ The measures [ROADMAP.md](ROADMAP.md)'s Stage 29 holds v0.3.0 to, each beside th
 | Program generator with differentials | none | every pull request, nightly | the tree |
 | `vera test` executes proved functions | no | yes, in CI | the tree |
 | Statement coverage | 96.2% | 97.14% | Codecov, the post-merge run of `f597ca1` (2026-12-28) |
-| Spec words | 86,558 | 130,298 | the tree |
+| Spec words | 86,558 | 130,289 | the tree |
 | Issue links in the spec | 175 | 144 | the tree |
 
 What each row counts, as the v0.2.0 column counted it:
