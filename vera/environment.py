@@ -471,84 +471,6 @@ class TypeEnv:
         for c in self.data_types["Future"].constructors.values():
             self.constructors[c.name] = c
 
-        # MdInline — inline Markdown elements (§9.3.5 / §9.7.3)
-        _MD_INLINE = AdtType("MdInline", ())
-        _ARR_MD_INLINE = AdtType("Array", (_MD_INLINE,))
-        self.data_types["MdInline"] = AdtInfo(
-            name="MdInline",
-            type_params=(),
-            constructors={
-                "MdText": ConstructorInfo(
-                    "MdText", "MdInline", (), (STRING,),
-                ),
-                "MdCode": ConstructorInfo(
-                    "MdCode", "MdInline", (), (STRING,),
-                ),
-                "MdEmph": ConstructorInfo(
-                    "MdEmph", "MdInline", (), (_ARR_MD_INLINE,),
-                ),
-                "MdStrong": ConstructorInfo(
-                    "MdStrong", "MdInline", (), (_ARR_MD_INLINE,),
-                ),
-                "MdLink": ConstructorInfo(
-                    "MdLink", "MdInline", (),
-                    (_ARR_MD_INLINE, STRING),
-                ),
-                "MdImage": ConstructorInfo(
-                    "MdImage", "MdInline", (), (STRING, STRING),
-                ),
-            },
-        )
-        for c in self.data_types["MdInline"].constructors.values():
-            self.constructors[c.name] = c
-
-        # MdBlock — block-level Markdown elements (§9.3.6 / §9.7.3)
-        _MD_BLOCK = AdtType("MdBlock", ())
-        _ARR_MD_BLOCK = AdtType("Array", (_MD_BLOCK,))
-        _ARR_ARR_MD_BLOCK = AdtType("Array", (_ARR_MD_BLOCK,))
-        _ARR_ARR_ARR_MD_INLINE = AdtType(
-            "Array", (AdtType("Array", (_ARR_MD_INLINE,)),),
-        )
-        self.data_types["MdBlock"] = AdtInfo(
-            name="MdBlock",
-            type_params=(),
-            constructors={
-                "MdParagraph": ConstructorInfo(
-                    "MdParagraph", "MdBlock", (),
-                    (_ARR_MD_INLINE,),
-                ),
-                "MdHeading": ConstructorInfo(
-                    "MdHeading", "MdBlock", (),
-                    (NAT, _ARR_MD_INLINE),
-                ),
-                "MdCodeBlock": ConstructorInfo(
-                    "MdCodeBlock", "MdBlock", (),
-                    (STRING, STRING),
-                ),
-                "MdBlockQuote": ConstructorInfo(
-                    "MdBlockQuote", "MdBlock", (),
-                    (_ARR_MD_BLOCK,),
-                ),
-                "MdList": ConstructorInfo(
-                    "MdList", "MdBlock", (),
-                    (BOOL, _ARR_ARR_MD_BLOCK),
-                ),
-                "MdThematicBreak": ConstructorInfo(
-                    "MdThematicBreak", "MdBlock", (), (),
-                ),
-                "MdTable": ConstructorInfo(
-                    "MdTable", "MdBlock", (),
-                    (_ARR_ARR_ARR_MD_INLINE,),
-                ),
-                "MdDocument": ConstructorInfo(
-                    "MdDocument", "MdBlock", (),
-                    (_ARR_MD_BLOCK,),
-                ),
-            },
-        )
-        for c in self.data_types["MdBlock"].constructors.values():
-            self.constructors[c.name] = c
-
         # HtmlNode — HTML document nodes (§9.7.4)
         _HTML_NODE = AdtType("HtmlNode", ())
         _MAP_STR_STR = AdtType("Map", (STRING, STRING))
@@ -576,11 +498,15 @@ class TypeEnv:
         for c in self.data_types["HtmlNode"].constructors.values():
             self.constructors[c.name] = c
 
-        # Decimal — decimal numbers (§9.7.2), read off its declaration.  Its
-        # constructor is the library's own (§8.4.1), so it is not among the
-        # constructors a program's name may denote.
+        # Decimal (§9.7.2), MdInline and MdBlock (§9.7.3), read off their
+        # declarations.  Decimal's constructor is the library's own (§8.4.1),
+        # so it is not among the constructors a program's name may denote;
+        # the Markdown types' constructors are.
         from vera.prelude import library_adt_info
         self.data_types["Decimal"] = library_adt_info("Decimal")
+        for name in ("MdInline", "MdBlock"):
+            self.data_types[name] = library_adt_info(name)
+            self.constructors.update(self.data_types[name].constructors)
 
         # Request / Response — HTTP server handler types (#305, §9.5.6).
         # Single-constructor ADTs so a `vera serve` handler is an

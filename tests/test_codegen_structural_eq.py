@@ -504,7 +504,7 @@ public fn main(@Unit -> @Bool) requires(true) ensures(true) effects(pure)
 
 
 def test_direct_eq_md_builtin_is_refused_at_check() -> None:
-    """Direct `==` on an Md builtin (empty field_types) is refused at check.
+    """Direct `==` on an Md builtin (an array field) is refused at check.
 
     The #872 shape: `MdText("a") == MdText("a")` passed check and crashed
     codegen with an invariant; the direct-path gate rejected it cleanly, and

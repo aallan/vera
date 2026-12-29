@@ -1779,9 +1779,9 @@ class CodeGenerator(
         GLOBAL INFRASTRUCTURE is a member of every namespace, and is derived
         rather than snapshotted: any registered layout that NO namespace
         declares.  The ``_register_builtin_adts`` set (``Option``, ``Result``,
-        ``Tuple``, …) is only half of it — ``Json``, ``HtmlNode``, ``Request``
-        and ``Response`` are registered by the PRELUDE injection in Pass 1.2,
-        after ``_register_modules`` computes these sets in Pass 0.5, so a
+        ``Tuple``, …) is only half of it — ``Json``, ``HtmlNode``, ``MdInline``,
+        ``MdBlock``, ``Request`` and ``Response`` are registered by the
+        PRELUDE injection in Pass 1.2, after ``_register_modules`` computes these sets in Pass 0.5, so a
         snapshot taken there necessarily misses them (the checker's
         ``TypeEnv`` carries all of them from the start, so the miss was an
         asymmetry between the two sides' notions of "builtin").  Subtracting
@@ -1795,9 +1795,10 @@ class CodeGenerator(
           ``_register_builtin_adts`` (``Option``, ``Result``, ``Tuple``, …).
         - :func:`~vera.prelude.prelude_adt_names` — every ADT the PRELUDE
           can provide, which is the half the snapshot cannot hold: ``Json``,
-          ``HtmlNode``, ``Decimal``, ``Request`` and ``Response`` register in
-          Pass 1.2, after this membership is computed, while the checker's ``TypeEnv``
-          carries the name in every namespace unconditionally.
+          ``HtmlNode``, ``MdInline``, ``MdBlock``, ``Decimal``, ``Request``
+          and ``Response`` register in Pass 1.2, after this membership is
+          computed, while the checker's ``TypeEnv`` carries the name in every
+          namespace unconditionally.
 
         Naming a prelude ADT the program never demanded is inert, so this
         floor does not condition on demand where the checker does not: no

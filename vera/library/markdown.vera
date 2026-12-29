@@ -15,6 +15,28 @@
 -- the heap does.  The frames' types are aliases in the library's reserved
 -- namespace.
 
+-- Inline content (spec 9.7.3).
+data MdInline {
+  MdText(String),
+  MdCode(String),
+  MdEmph(Array<MdInline>),
+  MdStrong(Array<MdInline>),
+  MdLink(Array<MdInline>, String),
+  MdImage(String, String)
+}
+
+-- Block content (spec 9.7.3).
+data MdBlock {
+  MdParagraph(Array<MdInline>),
+  MdHeading(Nat, Array<MdInline>),
+  MdCodeBlock(String, String),
+  MdBlockQuote(Array<MdBlock>),
+  MdList(Bool, Array<Array<MdBlock>>),
+  MdThematicBreak,
+  MdTable(Array<Array<Array<MdInline>>>),
+  MdDocument(Array<MdBlock>)
+}
+
 -- A container md_parse has open: its kind (0 the document, 1 a quote, 2 a
 -- list item), the index of its first line in the document's lines, where
 -- each of its lines starts (a container's lines are a run of the

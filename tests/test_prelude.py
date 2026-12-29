@@ -34,6 +34,28 @@ def test_builtin_constructor_names_are_the_ones_two_stages_register() -> None:
     assert {c.parent_type for c in env.constructors.values()} <= reserved_type_names()
 
 
+def test_the_markdown_types_are_declared_once() -> None:
+    """`MdInline` and `MdBlock` are declared in `library/markdown.vera` and
+    written nowhere else (#2102).  The checker's record is the one read off
+    the declaration, constructor by constructor and field by field, and code
+    generation holds no layout of its own before the declaration is
+    registered."""
+    from vera.codegen.core import CodeGenerator
+    from vera.environment import TypeEnv
+    from vera.prelude import library_adt_info, prelude_data_decls
+
+    env = TypeEnv()
+    generator = CodeGenerator(pipeline.typed())
+    generator._register_builtin_adts()
+    for name in ("MdInline", "MdBlock"):
+        assert name in prelude_data_decls()
+        assert env.data_types[name] == library_adt_info(name)
+        for ctor in prelude_data_decls()[name].constructors:
+            assert env.constructors[ctor.name] is (
+                env.data_types[name].constructors[ctor.name])
+        assert name not in generator._adt_layouts
+
+
 def _make_program(src: str) -> ast.Program:
     return pipeline.parse(src).program
 

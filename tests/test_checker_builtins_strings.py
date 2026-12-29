@@ -848,6 +848,15 @@ private fn f(@String, @Bool -> @String)
 class TestMarkdownBuiltins:
     """Type-checking for md_parse, md_render, md_has_heading, etc."""
 
+    def test_repro_the_thematic_break_is_a_bare_name(self) -> None:
+        """Spec §9.7.3 declares `MdThematicBreak` with no fields, so it is
+        written as a bare name, as any such constructor is (§2.4)."""
+        _check_ok("""
+private fn f(@Unit -> @MdBlock)
+  requires(true) ensures(true) effects(pure)
+{ MdThematicBreak }
+""")
+
     def test_md_parse_ok(self) -> None:
         _check_ok("""
 private fn f(@String -> @MdBlock)

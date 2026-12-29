@@ -1,0 +1,2 @@
+- **`MdThematicBreak` is written as a bare name**, as spec §9.7.3 declares it.  The type checker refused it (`E215`) and took only `MdThematicBreak()`, which it still takes.
+- **`show` and `hash` take an `MdInline` or an `MdBlock`.**  Each passed `vera check` and then stopped the compiler with an internal error (`E699`).

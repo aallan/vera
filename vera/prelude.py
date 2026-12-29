@@ -3,10 +3,10 @@
 The prelude makes ``Option<T>``, ``Result<T, E>``, ``Ordering``, and
 ``UrlParts`` available in every program without explicit ``data``
 declarations, with the Option and Result combinators, and ``Json``,
-``HtmlNode``, ``Decimal``, ``Request`` and ``Response`` with their
-functions in a program that uses them.  Every declaration is Vera source in the
-package's ``library/`` directory (:data:`LIBRARY_DIR`), which this module
-reads.
+``HtmlNode``, ``MdInline``, ``MdBlock``, ``Decimal``, ``Request`` and
+``Response`` with their functions in a program that uses them.  Every
+declaration is Vera source in the package's ``library/`` directory
+(:data:`LIBRARY_DIR`), which this module reads.
 
 All prelude declarations are prepended to the program's AST.  The prelude
 is a module whose names are reserved (#1469): a declaration that takes one
@@ -218,10 +218,6 @@ def library_function_names() -> frozenset[str]:
 # (E151 for a function, E158 for a type) and the rendered lists in
 # KNOWN_ISSUES.md and SKILL.md all read it.
 
-#: The built-in data types the type checker registers itself rather than
-#: from prelude source (spec §9.7.3).
-BUILTIN_ADT_NAMES: tuple[str, ...] = ("MdBlock", "MdInline")
-
 #: The built-in type names code generation recognises by name (spec §9.4):
 #: how a value of one is rendered, compared and laid out.
 BUILTIN_TYPE_NAMES: tuple[str, ...] = (
@@ -308,33 +304,28 @@ def reserved_function_names() -> frozenset[str]:
 
 @functools.lru_cache(maxsize=1)
 def reserved_type_names() -> frozenset[str]:
-    """The type names no declaration may take: the prelude's data types,
-    the built-in data types and the built-in type names (#1469).  A
-    ``data`` declaration, a ``type`` alias or a type parameter of one of
-    these names is refused at check (E158).  A library data type in the
+    """The type names no declaration may take: the prelude's data types
+    and the built-in type names (#1469).  A ``data`` declaration, a
+    ``type`` alias or a type parameter of one of these names is refused at
+    check (E158).  A library data type in the
     reserved namespace is not here, as a function there is not in
     :func:`reserved_function_names`: E154 refuses any name there."""
     return (frozenset(n for n in prelude_adt_names() if not in_library_namespace(n))
-            | frozenset(BUILTIN_ADT_NAMES) | frozenset(BUILTIN_TYPE_NAMES))
+            | frozenset(BUILTIN_TYPE_NAMES))
 
 
 @functools.lru_cache(maxsize=1)
 def builtin_constructor_names() -> frozenset[str]:
     """Every constructor in scope in a program that declares none: those of
-    the prelude's data types, of the built-in data types, and of the
-    built-in types that are their own constructors, bar one in the
-    library's reserved namespace, which no program names.  The type of each is
-    one of :func:`reserved_type_names`.  A name here is not reserved by
+    the prelude's data types, and of the built-in types that are their own
+    constructors, bar one in the library's reserved namespace, which no
+    program names.  The type of each is one of :func:`reserved_type_names`.  A name here is not reserved by
     being here: a program's own data type may have a constructor called
     ``Some``."""
-    from vera.environment import TypeEnv
-
-    registered = TypeEnv().data_types
     return frozenset(itertools.chain(
         (ctor.name for decl in prelude_data_decls().values()
          for ctor in decl.constructors
          if not in_library_namespace(ctor.name)),
-        *(registered[name].constructors for name in BUILTIN_ADT_NAMES),
         BUILTIN_TYPE_CONSTRUCTORS,
     ))
 
@@ -361,28 +352,24 @@ _HTML_NAMES = frozenset({
     "html_parse", "html_to_string", "html_query", "html_text",
     "html_attr",
 })
-#: The Markdown file's functions.  Its data types are the checker's own
-#: (:data:`BUILTIN_ADT_NAMES`), so a program that only builds an ``MdBlock``
-#: demands nothing.
-_MD_NAMES = frozenset({
-    "md_parse", "md_render", "md_has_heading", "md_has_code_block",
-    "md_extract_code_blocks",
-})
 
 
 @functools.lru_cache(maxsize=None)
 def _file_names(name: str) -> frozenset[str]:
-    """The functions and data types the library file *name* declares, its
-    `vera_` helpers among them, read off the file, so a declaration joins by
-    being written there.  No other library file names one of the maths
-    file's, the `Decimal` file's, the regular expressions' or the Unicode
-    file's, so a program is compiled with one only when it, or a module it
-    imports, does (#1731, #509): the maths file is about 1,500 lines, and
-    checking it into every program made a trivial program's compile nine
-    times slower."""
-    return frozenset(
-        head.name for head in _library_file(name).heads
-        if isinstance(head, (FnHead, ast.DataDecl)))
+    """The functions, the data types and their constructors the library file
+    *name* declares, its `vera_` helpers among them, read off the file, so a
+    declaration joins by being written there.  No other library file names
+    one of the maths file's, the Markdown file's, the `Decimal` file's, the
+    regular expressions' or the Unicode file's, so a program is compiled
+    with one only when it, or a module it imports, does (#1731, #509): the
+    maths file is about 1,500 lines, and checking it into every program made
+    a trivial program's compile nine times slower."""
+    heads = _library_file(name).heads
+    return frozenset(itertools.chain(
+        (head.name for head in heads
+         if isinstance(head, (FnHead, ast.DataDecl))),
+        (ctor.name for head in heads if isinstance(head, ast.DataDecl)
+         for ctor in head.constructors)))
 
 
 _HTTP_SERVER_NAMES = frozenset({"Request", "Response", "HttpServer"})
@@ -612,8 +599,8 @@ def library_operation_signatures(effect: str) -> Mapping[str, Signature]:
 
 @functools.lru_cache(maxsize=1)
 def _library_type_names() -> AliasEnv:
-    """What a type name means in the library's own files: its aliases, its
-    data types and the built-in data types."""
+    """What a type name means in the library's own files: its aliases and its
+    data types."""
     from vera.naming import AliasEnv, alias_env_of_decls
 
     decls = list(_library_heads())
@@ -621,9 +608,8 @@ def _library_type_names() -> AliasEnv:
         d for d in decls if isinstance(d, ast.TypeAliasDecl))
     return AliasEnv(
         aliases=aliases.aliases, alias_params=aliases.alias_params,
-        data_types={**{name: -1 for name in BUILTIN_ADT_NAMES},
-                    **{d.name: index for index, d in enumerate(decls)
-                       if isinstance(d, ast.DataDecl)}})
+        data_types={d.name: index for index, d in enumerate(decls)
+                    if isinstance(d, ast.DataDecl)})
 
 
 def library_adt_info(name: str) -> AdtInfo:
@@ -780,8 +766,9 @@ def prelude_adt_names() -> frozenset[str]:
     per-namespace ADT membership (#1253) has to say the same, or the two
     sides disagree about what a NAME MEANS.  Its Pass-0.5 built-in
     snapshot covers only ``_register_builtin_adts``, which is taken
-    before Pass 1.2 injects ``Json``, ``HtmlNode``, ``Decimal``,
-    ``Request`` and ``Response``; this set is the floor that completes it.
+    before Pass 1.2 injects ``Json``, ``HtmlNode``, ``MdInline``,
+    ``MdBlock``, ``Decimal``, ``Request`` and ``Response``; this set is the
+    floor that completes it.
 
     Unconditional, deliberately: whether a given program DEMANDS a block
     is `inject_prelude`'s question, and membership must not condition on
@@ -871,8 +858,9 @@ def prelude_declarations(
     # are its own.
     #
     # A file outside EVERY_PROGRAM is taken when the program or a module it
-    # imports names a function or a data type the file declares.  The blocks
-    # here ask by names of their own: a constructor's, or an effect's (#305).
+    # imports names a function, a data type or a constructor the file
+    # declares.  The other blocks ask by names of their own, an effect's
+    # among them (#305).
     # A module's HttpServer demand is per type (PR #1508 review).
     entry_http = _source_mentions_http_server(program)
     demanded = {
@@ -880,8 +868,6 @@ def prelude_declarations(
                  or _modules_demand(modules, _JSON_NAMES)),
         "html": (_source_mentions_html(program)
                  or _modules_demand(modules, _HTML_NAMES)),
-        "markdown": (_mentions(program, _MD_NAMES)
-                     or _modules_demand(modules, _MD_NAMES)),
         **{
             http_type.lower(): entry_http or _modules_demand(
                 modules, _HTTP_SERVER_TYPE_NAMES[http_type])
