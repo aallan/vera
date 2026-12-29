@@ -46,7 +46,7 @@ from collections.abc import (
 )
 from dataclasses import dataclass, field, fields, replace
 from enum import Enum
-from typing import Any, TypeVar, cast
+from typing import Any, Literal, TypeVar, cast
 
 from vera import ast
 from vera.module_view import reachable_paths
@@ -86,15 +86,15 @@ _HANDLER_OPERATORS = frozenset({"resume"})
 @dataclass(frozen=True)
 class DeclId:
     """One declaration's identity: a function, a ``where`` helper, a data
-    type, a type alias or a constructor."""
+    type, a type alias, a constructor, an effect or an ability."""
 
     owner: tuple[str, ...]
     name: str
     #: The functions a ``where`` helper is nested in, outermost first; empty
     #: for a top-level declaration.  For a constructor, its data type's name.
     scope: tuple[str, ...] = ()
-    #: ``"fn"`` (a function or a ``where`` helper), ``"data"``, ``"alias"``
-    #: or ``"ctor"``.  A function's name is a lower-case identifier and a
+    #: ``"fn"`` (a function or a ``where`` helper), ``"data"``, ``"alias"``,
+    #: ``"ctor"``, ``"effect"`` or ``"ability"``.  A function's name is a lower-case identifier and a
     #: type's or a constructor's an upper-case one (spec §1.7), so a function
     #: and a type of one owner never share a link name.
     kind: str = "fn"
@@ -195,8 +195,8 @@ class Binding:
     #: to the declaration it names or the reason it names none (#2050).
     imports: Mapping[tuple[str, ...], ImportTable] = field(
         default_factory=dict)
-    #: The declaration of each data type, type alias and constructor a
-    #: namespace declares, as :attr:`decls` holds each function's.  A
+    #: The declaration of each data type, type alias, constructor, effect
+    #: and ability a namespace declares, as :attr:`decls` holds each function's.  A
     #: built-in type has none.
     type_decls: dict[DeclId, ast.Node] = field(default_factory=dict)
     #: The occurrences themselves, so an ``id`` is never reused while the
@@ -210,6 +210,22 @@ class Binding:
     def declaration(self, ident: DeclId) -> ast.Node | None:
         """The node that declares *ident*, or ``None`` for a built-in."""
         return self.decls.get(ident) or self.type_decls.get(ident)
+
+    def declares(
+        self, owner: tuple[str, ...], name: str,
+        namespace: Literal[
+            "function", "type", "constructor", "effect", "ability"],
+    ) -> bool:
+        """Whether the namespace *owner* declares the bare name *name* at
+        its top level, in one of the namespaces of §8.5.5.  A ``data`` and a
+        ``type`` share the namespace of types."""
+        if namespace == "function":
+            return DeclId(owner, name) in self.decls
+        if namespace in ("effect", "ability"):
+            return DeclId(owner, name, kind=namespace) in self.type_decls
+        names = self.types if namespace == "type" else self.ctors
+        ident = names.get(owner, {}).get(name)
+        return ident is not None and ident.owner == owner
 
     def uses(
         self, program: ast.Program, owner: tuple[str, ...] = ENTRY,
@@ -294,6 +310,17 @@ def _calls_under(root: object) -> Iterator[ast.FnCall | ast.ModuleCall]:
             stack.extend(node)
 
 
+def _helpers_named(name: str, program: ast.Program) -> Iterator[ast.FnDecl]:
+    """Each ``where`` helper *name* of *program*, however deep, in source
+    order."""
+    stack = [tld.decl for tld in reversed(program.declarations)
+             if isinstance(tld.decl, ast.FnDecl)]
+    while stack:
+        helpers = stack.pop().where_fns or ()
+        yield from (h for h in helpers if h.name == name)
+        stack.extend(reversed(helpers))
+
+
 class Listed(Enum):
     """What a name in an import list names (:class:`ListedName`)."""
 
@@ -333,15 +360,18 @@ class ListedName:
     #: What the module declares of the name, as a message says it; empty
     #: for a name it declares nothing of.
     kind: str = ""
-    #: The declaration itself, for a function's, a data type's or a type
-    #: alias's name.
-    decl: ast.FnDecl | ast.DataDecl | ast.TypeAliasDecl | None = None
+    #: The declaration itself, or the one that declares it: a constructor's
+    #: data type, an operation's effect or ability.
+    decl: ast.Decl | None = None
     #: What it is declared in: a helper's parents, a constructor's data
     #: type, an operation's effect or ability.
     owners: tuple[str, ...] = ()
     #: The names that come with the declaration: a data type's constructors,
     #: an effect's or an ability's operations.
     brings: tuple[str, ...] = ()
+    #: The public declarations an import can name instead: a constructor's
+    #: data type, the functions a helper is declared in.
+    instead: tuple[str, ...] = ()
 
     @property
     def refused(self) -> bool:
@@ -412,11 +442,13 @@ class _Exports:
         declaration of a name is the one it names (§8.5.5), and a function
         or a data type comes before the declarations no import names, which
         may share its name (`data Box { Box(Int) }`)."""
-        def entry(outcome: Listed, kind: str, *, decl: ast.FnDecl
-                  | ast.DataDecl | ast.TypeAliasDecl | None = None,
+        def entry(outcome: Listed, kind: str, *,
+                  decl: ast.Decl | None = None,
                   owners: tuple[str, ...] = (),
-                  brings: tuple[str, ...] = ()) -> ListedName:
-            return ListedName(name, outcome, site, kind, decl, owners, brings)
+                  brings: tuple[str, ...] = (),
+                  instead: tuple[str, ...] = ()) -> ListedName:
+            return ListedName(
+                name, outcome, site, kind, decl, owners, brings, instead)
 
         for tld in self.program.declarations:
             decl = tld.decl
@@ -436,24 +468,32 @@ class _Exports:
             tld.decl for tld in self.program.declarations
             if isinstance(tld.decl, ast.FnDecl)).get(name)
         if parents:
-            return entry(Listed.HELPER, "where helper",
-                         owners=tuple(sorted(parents)))
+            return entry(
+                Listed.HELPER, "where helper",
+                decl=next(_helpers_named(name, self.program)),
+                owners=tuple(sorted(parents)),
+                instead=tuple(sorted(
+                    fn.name for fn in self.functions.values()
+                    if any(h.name == name for h in fn.where_fns or ()))))
         for tld in self.program.declarations:
             decl = tld.decl
             if isinstance(decl, ast.DataDecl):
                 if any(ctor.name == name for ctor in decl.constructors):
-                    return entry(Listed.NOT_IMPORTABLE, "constructor",
-                                 owners=(decl.name,))
+                    return entry(
+                        Listed.NOT_IMPORTABLE, "constructor", decl=decl,
+                        owners=(decl.name,),
+                        instead=((decl.name,) if tld.visibility == "public"
+                                 else ()))
             elif isinstance(decl, (ast.EffectDecl, ast.AbilityDecl)):
                 what = ("effect" if isinstance(decl, ast.EffectDecl)
                         else "ability")
                 operations = tuple(op.name for op in decl.operations)
                 if decl.name == name:
-                    return entry(Listed.NOT_IMPORTABLE, what,
+                    return entry(Listed.NOT_IMPORTABLE, what, decl=decl,
                                  brings=operations)
                 if name in operations:
                     return entry(Listed.NOT_IMPORTABLE,
-                                 f"operation of the {what}",
+                                 f"operation of the {what}", decl=decl,
                                  owners=(decl.name,))
         return entry(Listed.ABSENT, "")
 
@@ -599,6 +639,13 @@ class _Binder:
                         ns.owner, ctor.name, (decl.name,), kind="ctor")
                     ctors.setdefault(ctor.name, ident)
                     self.out.type_decls.setdefault(ident, ctor)
+            elif isinstance(decl, (ast.EffectDecl, ast.AbilityDecl)):
+                # Local to the file (§8.4.1, §8.5.5), so no use is bound to
+                # one across files and none is renamed.
+                kind = ("effect" if isinstance(decl, ast.EffectDecl)
+                        else "ability")
+                self.out.type_decls.setdefault(
+                    DeclId(ns.owner, decl.name, kind=kind), decl)
         for into, supplied, owned in (
             (types, ns.imports.data_types, self.builtin_types),
             (ctors, ns.imports.constructors, self.builtin_ctors),

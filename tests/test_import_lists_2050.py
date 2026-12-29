@@ -15,6 +15,7 @@ warnings included, with the file and line of each.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import NamedTuple
 
@@ -317,6 +318,24 @@ def test_a_whole_module_import_refuses_nothing_and_a_use_reports(
             if Path(d.location.file or "?").name == "main.vera"] == codes
 
 
+def test_repro_2050_e231_suggests_no_name_the_list_cannot_bind(
+    tmp_path: Path,
+) -> None:
+    """The import E231 suggests, and the names it says are imported, are the
+    bound ones: written out, it leaves no error."""
+    files = {
+        "sup.vera": _SUP,
+        "main.vera": "import sup(other, nope, PubC);\n"
+                     + _call("sup::pub_fn")}
+    diags = _check(tmp_path, files)
+    assert [d.error_code for d in diags] == ["E192", "E192", "E231"]
+    assert "Imported names: ['other']." in diags[2].description
+    line = "import sup(other, pub_fn);"
+    assert diags[2].fix == f"Change the import to include 'pub_fn': {line}"
+    files["main.vera"] = f"{line}\n" + _call("sup::pub_fn")
+    assert _check(tmp_path, files) == []
+
+
 def test_a_qualified_call_outside_the_list_is_e231(tmp_path: Path) -> None:
     diags = _check(tmp_path, {
         "sup.vera": _SUP,
@@ -357,3 +376,223 @@ def test_the_fix_names_what_to_write(
         if d.error_code == "E192"]
     assert len(diags) == 1
     assert fix in diags[0].fix, diags[0].fix
+
+
+#: The module the fixes below are applied against: `_SUP`, and kinds of
+#: declaration it lacks.
+_FIX_SUP = _SUP + (
+    f"private fn lone(@Nat -> @Nat){_C}{{ deep(@Nat.0) }}\n"
+    f"where {{ fn deep(@Nat -> @Nat){_C}{{ @Nat.0 }} }}\n"
+    "type Pair<A, B> = Tuple<A, B>;\n"
+    "type Held = Array<PubT>;\n"
+    "type Small = { @Nat | other(@Nat.0) < 9 };\n"
+    "effect Cel<T> { op grab(Unit -> T); }\n"
+    "effect Made { op make(Unit -> PubT); }\n"
+    "ability Named<A> { op name_op(A -> Int); }\n"
+)
+
+#: Each kind of name E150 and E192 are raised on, as an import lists it.
+FIXABLE = [
+    "priv_fn", "other, priv_fn", "PrivT", "hlp", "other, hlp", "deep",
+    "PubC", "other, PubC", "PrivC",
+    "Ali", "other, Ali", "Pair", "Held", "Held, PubT", "Small",
+    "Eff", "Cel", "Made", "ping", "grab", "Abi", "Named", "abi_op", "name_op",
+    "pub_fnn", "PubTt", "zzzzzz", "other, zzzzzz", "abs", "other, IO",
+]
+
+
+def _follow(fix: str, sup: str, main: str) -> tuple[str, str]:
+    """*sup* and *main* with what *fix* says first written into them."""
+    header, body = main.split("\n", 1)
+    for name in re.findall(r"^Mark '(\w+)' as public", fix):
+        return re.sub(rf"private (fn|data) {name}\b",
+                      rf"public \1 {name}", sup), main
+    if fix.startswith("Lift 'deep' out"):
+        block = f"where {{ fn deep(@Nat -> @Nat){_C}{{ @Nat.0 }} }}\n"
+        assert block in sup
+        return sup.replace(block, "public " + block[8:-3] + "\n"), main
+    for name in re.findall(r"declare it 'public data (\w+)'", fix):
+        sup = sup.replace(f"private data {name}", f"public data {name}")
+    line = re.search(r"'(import [^']*;)'", fix)
+    assert line or "remove this import" in fix, fix
+    header = line.group(1) if line else ""
+    for copy in re.findall(r"your own copy in this file, '([^']*)'", fix):
+        head, elided, _ = copy.partition("{ ... }")
+        if elided:
+            # The reader writes the declaration's body out.
+            copy = next(ln for ln in sup.splitlines() if ln.startswith(head))
+        body = f"{copy}\n{body}"
+    names = re.search(r"It names (.*), which this file has to import", fix)
+    for name in re.findall(r"'(\w+)'", names.group(1)) if names else ():
+        header += f"\nimport sup({name});"
+    return sup, f"{header}\n{body}"
+
+
+@pytest.mark.parametrize("listed", FIXABLE)
+def test_repro_2050_following_the_fix_leaves_no_error(
+    tmp_path: Path, listed: str,
+) -> None:
+    main = f"import sup({listed});\n" + _UNUSED
+    diags = _check(tmp_path, {"sup.vera": _FIX_SUP, "main.vera": main})
+    assert [d.error_code in ("E150", "E192") for d in diags] == [True]
+    sup, main = _follow(diags[0].fix, _FIX_SUP, main)
+    after = _check(tmp_path, {"sup.vera": sup, "main.vera": main})
+    assert after == [], (diags[0].fix, main, [d.format() for d in after])
+
+
+@pytest.mark.parametrize(("listed", "without"), [
+    ("priv_fn", "remove this import of 'sup'"),
+    ("other, priv_fn", "write the import as 'import sup(other);'"),
+    ("PrivT", "remove this import of 'sup'"),
+    ("deep", "remove this import of 'sup'"),
+])
+def test_repro_2050_e150_offers_an_import_without_the_name(
+    tmp_path: Path, listed: str, without: str,
+) -> None:
+    """The grammar writes no empty list (§8.3.3), so a list of the one
+    refused name goes with its import."""
+    diags = _check(tmp_path, {
+        "sup.vera": _FIX_SUP,
+        "main.vera": f"import sup({listed});\n" + _UNUSED})
+    assert diags[0].fix.endswith(f", or {without}.")
+
+
+@pytest.mark.parametrize(("listed", "head"), [
+    ("Cel", "effect Cel<T> { ... }"),
+    ("grab", "effect Cel<T> { ... }"),
+    ("Named", "ability Named<A> { ... }"),
+    ("name_op", "ability Named<A> { ... }"),
+    ("Pair", "type Pair<A, B> = Tuple<A, B>;"),
+])
+def test_repro_2050_a_copy_has_the_declared_head(
+    tmp_path: Path, listed: str, head: str,
+) -> None:
+    diags = _check(tmp_path, {
+        "sup.vera": _FIX_SUP,
+        "main.vera": f"import sup({listed});\n" + _UNUSED})
+    assert diags[0].fix == (
+        f"Declare your own copy in this file, '{head}', and remove this "
+        f"import of 'sup'.")
+
+
+@pytest.mark.parametrize(("decl", "listed", "code", "refused"), [
+    ("public data Option<T> { Nope(T) }", "Nope", "E158", "Option"),
+    ("private data Option<T> { Nope(T) }", "Nope", "E158", "Option"),
+    ("data Loose { Nope }", "Nope", "E188", "Loose"),
+    ("public data VeraBox { Nope }", "Nope", "E154", "VeraBox"),
+    ("type T = Int;\npublic data T { Nope }", "Nope", "E184", "T"),
+    ("type Option = Int;", "Option", "E158", "Option"),
+    ("type Twice<A, A> = Array<A>;", "Twice", "E184", "Twice"),
+    ("effect IO { op ping(Unit -> Unit); }", "IO", "E152", "IO"),
+    ("effect IO { op ping(Unit -> Unit); }", "ping", "E152", "IO"),
+    ("effect Lib { op vera_x(Unit -> Unit); }", "Lib", "E154", "Lib"),
+    ("ability Eq<T> { op eq(T, T -> Bool); }", "Eq", "E185", "Eq"),
+    ("ability Eq<T> { op eq(T, T -> Bool); }", "eq", "E185", "Eq"),
+    ("ability Own<T> { op eq(T, T -> Bool); }", "Own", "E185", "Own"),
+    (f"public fn f(@Nat -> @Nat){_C}{{ @Nat.0 }}\n"
+     f"where {{ fn abs(@Nat -> @Nat){_C}{{ @Nat.0 }} }}",
+     "abs", "E151", "abs"),
+])
+def test_repro_2050_a_refused_declaration_is_the_error_to_fix(
+    tmp_path: Path, decl: str, listed: str, code: str, refused: str,
+) -> None:
+    """The module's own check refuses the declaration, so neither a copy nor
+    an import of it is offered, and nothing is said of its visibility."""
+    diags = _check(tmp_path, {
+        "bad.vera": f"module bad;\n{decl}\n",
+        "main.vera": f"import bad({listed});\n" + _UNUSED})
+    assert code in [d.error_code for d in diags]
+    [imported] = [d for d in diags
+                  if Path(d.location.file or "?").name == "main.vera"]
+    assert imported.error_code in ("E150", "E192")
+    assert imported.fix == (
+        f"Module 'bad' has an error in its declaration of '{refused}' "
+        f"({code}).  Correct that first.")
+
+
+@pytest.mark.parametrize(("own", "listed", "name"), [
+    ("type Ali = Bool;", "Ali", "Ali"),
+    ("private data Ali { Mine }", "Ali", "Ali"),
+    ("effect Eff { op pong(Unit -> Unit); }", "Eff", "Eff"),
+    ("effect Eff { op pong(Unit -> Unit); }", "ping", "Eff"),
+    ("ability Abi<T> { op my_op(T -> Int); }", "Abi", "Abi"),
+])
+def test_repro_2050_no_copy_is_offered_of_what_the_file_declares(
+    tmp_path: Path, own: str, listed: str, name: str,
+) -> None:
+    """A second declaration of the name would be E184."""
+    diags = _check(tmp_path, {
+        "sup.vera": _SUP,
+        "main.vera": f"import sup({listed});\n{own}\n" + _UNUSED})
+    assert _where(diags) == [("E192", "main.vera", 1)]
+    assert diags[0].fix == (
+        f"This file declares its own '{name}': remove this import of 'sup'.")
+
+
+# =====================================================================
+# What settles a name two imports supply (spec §8.5.2.2, §8.5.5)
+# =====================================================================
+
+_CLASH = (
+    "public data T1 { T1(Int), K1 }\n"
+    f"public fn f1(@Int -> @Int){_C}{{ @Int.0 }}\n"
+)
+_ALL = ["E155", "E156", "E157 K1", "E157 T1"]
+
+#: Each kind of local declaration, and the clashes of `_CLASH`'s names it
+#: leaves.  A `data` and a `type` share one namespace, a constructor has its
+#: own, and no other declaration names a function, a type or a constructor
+#: of the file.
+SETTLES: dict[str, tuple[str, list[str]]] = {
+    "nothing": ("", _ALL),
+    "type": ("type T1 = Int;", ["E155", "E157 K1", "E157 T1"]),
+    "generic type": (
+        "type T1<A> = Array<A>;", ["E155", "E157 K1", "E157 T1"]),
+    "data": ("private data T1 { Mine }", ["E155", "E157 K1", "E157 T1"]),
+    "constructor": ("private data Own { T1 }", ["E155", "E156", "E157 K1"]),
+    "data and constructor": (
+        "private data T1 { K1 }", ["E155", "E157 T1"]),
+    "effect": ("effect T1 { op go_op(Unit -> Unit); }", _ALL),
+    "effect operation": ("effect Own { op f1(Unit -> Unit); }", _ALL),
+    "ability": ("ability T1<A> { op go_op(A -> Int); }", _ALL),
+    "ability operation": ("ability Own<A> { op f1(A -> Int); }", _ALL),
+    "function": (f"private fn f1(@Int -> @Int){_C}{{ @Int.0 }}",
+                 ["E156", "E157 K1", "E157 T1"]),
+    "where helper": (
+        f"private fn own(@Int -> @Int){_C}{{ f1(@Int.0) }}\n"
+        f"where {{ fn f1(@Int -> @Int){_C}{{ @Int.0 }} }}", _ALL),
+}
+
+
+@pytest.mark.parametrize("holder", ["entry", "module"])
+@pytest.mark.parametrize("kind", SETTLES)
+def test_what_a_local_declaration_settles(
+    tmp_path: Path, kind: str, holder: str,
+) -> None:
+    own, left = SETTLES[kind]
+    text = f"import two;\nimport three;\n{own}\n" + _UNUSED
+    files = {"two.vera": "module two;\n" + _CLASH,
+             "three.vera": "module three;\n" + _CLASH, "main.vera": text}
+    if holder == "module":
+        files |= {"mid.vera": text, "main.vera":
+                  "import mid;\n" + _fn("1").replace("go", "top")}
+    diags = _check(tmp_path, files)
+    found = [
+        f"E157 {d.description.split(chr(39))[1]}"
+        if d.error_code == "E157" else d.error_code for d in diags]
+    assert found == left, [d.format() for d in diags]
+
+
+def test_repro_2050_a_type_alias_settles_a_clashing_type(
+    tmp_path: Path,
+) -> None:
+    """The alias is what the name means, through to the value."""
+    path = pipeline.write_tree(tmp_path, {
+        "a.vera": "module a;\npublic data T1 { A1 }\n",
+        "b.vera": "module b;\npublic data T1 { B1 }\n",
+        "main.vera":
+            "import a;\nimport b;\ntype T1 = Int;\n"
+            f"private fn ff(@T1 -> @Int){_C}{{ @T1.0 + 1 }}\n"
+            f"public fn main(@Unit -> @Int){_C}{{ ff(3) }}\n"})
+    assert list(pipeline.check(path).diagnostics) == []
+    assert pipeline.run(path).value == 4

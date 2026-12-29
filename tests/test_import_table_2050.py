@@ -71,6 +71,35 @@ def test_each_listed_name_has_one_outcome(
     assert supplied == ({name} if outcome is Listed.BOUND else set())
 
 
+@pytest.mark.parametrize(("name", "declared_by", "instead"), [
+    ("hlp", "hlp", ("pub_fn",)),
+    ("PubC", "PubT", ("PubT",)),
+    ("PrivC", "PrivT", ()),
+    ("Ali", "Ali", ()),
+    ("Eff", "Eff", ()),
+    ("ping", "Eff", ()),
+    ("abi_op", "Abi", ()),
+])
+def test_a_refused_name_has_its_declaration_and_what_to_import_instead(
+    name: str, declared_by: str, instead: tuple[str, ...],
+) -> None:
+    listed = _table(f"import sup({name});\n").modules[("sup",)].names[name]
+    assert getattr(listed.decl, "name", None) == declared_by
+    assert listed.instead == instead
+
+
+def test_a_nested_helper_is_reached_by_no_public_function() -> None:
+    """`deep` is `mid`'s, so importing `top` does not name what reaches it."""
+    sup = _table("import sup(deep);\n", sup=(
+        f"public fn top(@Nat -> @Nat){_C}{{ mid(@Nat.0) }}\n"
+        f"where {{ fn mid(@Nat -> @Nat){_C}{{ deep(@Nat.0) }}\n"
+        f"where {{ fn deep(@Nat -> @Nat){_C}{{ @Nat.0 }} }} }}\n",
+    )[0]).modules[("sup",)]
+    deep = sup.names["deep"]
+    assert isinstance(deep.decl, ast.FnDecl) and deep.decl.name == "deep"
+    assert (deep.owners, deep.instead) == (("mid",), ())
+
+
 def test_a_type_supplies_its_constructors() -> None:
     table = _table("import sup(PubT);\n")
     assert dict(table.data_types) == {

@@ -2088,15 +2088,15 @@ def format_decl_canonical(tld: TopLevelDecl) -> str:
     """One top-level declaration as ``vera fmt`` writes it, with its
     visibility, its parameters and its layout, through the writer the
     formatter itself uses (:meth:`Formatter._emit_top_level`), for a
-    diagnostic that quotes a declaration (E136's and E192's alias, #1636).  Rendered
-    from the node, so a quote never carries the source's comments or a
-    neighbour that shares its line.  A declaration ``vera fmt`` lays out
-    over several lines keeps them."""
-    formatter = Formatter(  # pragma: no mutate — E136's and E192's alias is what the callers write, and an alias is written without its attached comments
-        _Attached(before={}, inline=[], header=[], footer=[]),  # pragma: no mutate — E136's and E192's alias is what the callers write, and an alias is written without its attached comments
+    diagnostic that quotes a declaration (E136's alias, and what E192's fix
+    copies, #1636).  Rendered from the node, so a quote never carries the
+    source's comments or a neighbour that shares its line.  A declaration
+    ``vera fmt`` lays out over several lines keeps them."""
+    formatter = Formatter(
+        _Attached(before={}, inline=[], header=[], footer=[]),
     )
     formatter._emit_top_level(tld)
-    return "\n".join(line.rstrip() for line in formatter._lines)  # pragma: no mutate — an alias is written as one line (_emit_type_alias), so the separator joins nothing
+    return "\n".join(line.rstrip() for line in formatter._lines)
 
 
 def format_effect_ref_structural(ref: EffectRefNode) -> str:

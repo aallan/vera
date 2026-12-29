@@ -4034,9 +4034,11 @@ class CallsMixin:
         fn_name = expr.name
         # The bound call was checked before this (`_check_module_call`); a
         # call here binds none.
-        if fn_name in self._own_fn_names:
-            # A declaration registration refused (E151, E153): its own error
-            # is the one the program owes, and this use restates it.
+        if self._names is not None and self._names.declares(
+                self._namespace_owner(), fn_name, "function"):
+            # `_names` holds refused declarations too, so this is one that
+            # registration refused (E151, E153): its own error is the one
+            # the program owes, and this use restates it.
             for arg in expr.args:
                 self._synth_expr(arg)
             return UnknownType()

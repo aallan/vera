@@ -284,7 +284,12 @@ suppliers the namespace can still reach:
   then the local one, so the imports no longer compete, and each import's
   declaration remains reachable through the module-qualified form (§8.5.3).
 
-Both apply to a clashing **data type** or **constructor** name as well.  Each
+Both apply to a clashing **data type** or **constructor** name as well.  A
+declaration settles a clash in its own namespace only (§8.5.5).  A `data`
+declaration or a `type` alias settles a data type name, because the two share
+one namespace, and a `data` declaration's constructors settle the constructor
+names they take.  An effect, an ability, an operation of either or a `where`
+helper of the clashing name settles nothing.  Each
 module's `data` declaration is a type of its own, whatever it describes
 (§8.5.4): two modules may each declare a `Box`, the same constructors in the
 same order or not, and neither is the other's, so the check-time ambiguity is

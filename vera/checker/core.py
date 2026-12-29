@@ -838,10 +838,6 @@ class TypeChecker(
         self._resolved_as: tuple[str, ...] | None = None
         self._declared_module_path: tuple[str, ...] | None = None
         self._own_module_path: tuple[str, ...] | None = None
-        # Every top-level function name the file declares, refused ones
-        # included, so a qualified call to a refused one adds no error to
-        # the one its declaration drew.
-        self._own_fn_names: frozenset[str] = frozenset()
         # #1563: the names a top-level function refused for redefining a
         # built-in (E151) took.  The name is the declaration's to the
         # program, which the refusal leaves with no function of its own, so
@@ -1455,9 +1451,6 @@ class TypeChecker(
         self._binding = self._bind_calls(program)
         self._declared_module_path, self._own_module_path = (
             self._own_module_paths(program))
-        self._own_fn_names = frozenset(
-            tld.decl.name for tld in program.declarations
-            if isinstance(tld.decl, ast.FnDecl))
         self._refused_builtin_fn_names = frozenset(
             tld.decl.name for tld in program.declarations
             if isinstance(tld.decl, ast.FnDecl)
