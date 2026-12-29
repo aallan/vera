@@ -3613,14 +3613,13 @@ class CallsMixin:
     ) -> str:
         """*op*'s signature as a function type's inside, for E340's fix:
         ``T -> Int``.  Read from the program's own declaration of the
-        *kind* (``"effect"`` or ``"ability"``) *owner*, which
-        `_forward_effect_decls` and `_ns_first_decls` hold on whichever side
-        of the use it is declared, so the types read as the program writes
+        *kind* (``"effect"`` or ``"ability"``) *owner*, on whichever side of
+        the use it is declared, so the types read as the program writes
         them and the fix pastes as written (a refinement keeps its
         predicate); from the registered signature
         (:func:`_op_signature_text`) for one the program does not declare.
         """
-        decl = (self._forward_effect_decls.get(owner) if kind == "effect"
+        decl = (self._own_effect(owner) if kind == "effect"
                 else self._ns_first_decls.get(("ability", owner)))
         written = next(
             (o for o in getattr(decl, "operations", ()) if o.name == op.name),

@@ -156,6 +156,10 @@ def source_name(wasm_name: str) -> str:
     return wasm_name
 
 
+#: The namespaces of a file's top level (§8.5.5).
+NameSpace = Literal["function", "type", "constructor", "effect", "ability"]
+
+
 @dataclass
 class _Namespace:
     """What one file's bare and qualified calls can reach."""
@@ -211,21 +215,28 @@ class Binding:
         """The node that declares *ident*, or ``None`` for a built-in."""
         return self.decls.get(ident) or self.type_decls.get(ident)
 
-    def declares(
-        self, owner: tuple[str, ...], name: str,
-        namespace: Literal[
-            "function", "type", "constructor", "effect", "ability"],
-    ) -> bool:
-        """Whether the namespace *owner* declares the bare name *name* at
-        its top level, in one of the namespaces of §8.5.5.  A ``data`` and a
-        ``type`` share the namespace of types."""
+    def declared(
+        self, owner: tuple[str, ...], name: str, namespace: NameSpace,
+    ) -> ast.Node | None:
+        """The declaration the namespace *owner* makes of the bare name
+        *name* at its top level, in one of the namespaces of §8.5.5, or
+        ``None``: the first, which every use of the name denotes.  A
+        ``data`` and a ``type`` share the namespace of types."""
         if namespace == "function":
-            return DeclId(owner, name) in self.decls
+            return self.decls.get(DeclId(owner, name))
         if namespace in ("effect", "ability"):
-            return DeclId(owner, name, kind=namespace) in self.type_decls
+            return self.type_decls.get(DeclId(owner, name, kind=namespace))
         names = self.types if namespace == "type" else self.ctors
         ident = names.get(owner, {}).get(name)
-        return ident is not None and ident.owner == owner
+        return (self.type_decls[ident]
+                if ident is not None and ident.owner == owner else None)
+
+    def declares(
+        self, owner: tuple[str, ...], name: str, namespace: NameSpace,
+    ) -> bool:
+        """Whether the namespace *owner* declares *name*, by
+        :meth:`declared`."""
+        return self.declared(owner, name, namespace) is not None
 
     def uses(
         self, program: ast.Program, owner: tuple[str, ...] = ENTRY,

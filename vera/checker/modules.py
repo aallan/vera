@@ -923,6 +923,7 @@ class ModulesMixin:
             # supplies it (two supply none, #1304: the module's own check
             # reports E156 at the import).
             temp._resolved_as = path
+            temp._names = names
             types = names.types.get(path, {})
             temp._take_type_names(types)
             for ident in types.values():

@@ -856,15 +856,6 @@ class TypeChecker(
         self._module_all_data_types: dict[
             tuple[str, ...], dict[str, AdtInfo]
         ] = {}
-        # #1489: the type and effect names THIS namespace declares, set by
-        # `_register_all` before it registers anything.  A signature may name
-        # a declaration further down the file; during registration that name
-        # is not registered yet, and it is a forward reference, not an
-        # unknown name (E136 / E338).
-        self._forward_type_names: frozenset[str] = frozenset()
-        self._forward_data_names: dict[str, tuple[str, ...]] = {}
-        self._forward_effect_names: frozenset[str] = frozenset()
-        self._forward_effect_decls: dict[str, ast.EffectDecl] = {}
         # #1731: every name THIS namespace declares, set by `_register_all`,
         # which an E154's suggested replacement does not take.
         self._namespace_names: frozenset[str] = frozenset()
@@ -2107,6 +2098,33 @@ class TypeChecker(
         module's path for a module checked as itself, else the entry's."""
         from vera.binding import ENTRY
         return self._resolved_as or ENTRY
+
+    def _own_type(
+        self, name: str,
+    ) -> ast.DataDecl | ast.TypeAliasDecl | None:
+        """The `data` or `type` this namespace declares *name* as, by the
+        binding, or ``None``.  A signature may name one further down the
+        file, which registration has not reached: a forward reference
+        (#1489), not an unknown name (E136).
+
+        A `data` declaration taking a built-in type's name is refused (E158)
+        and its name stays the built-in's everywhere (#1563), so it is no
+        declaration a use can denote."""
+        assert self._names is not None  # noqa: S101 — bound by `check_program`
+        decl = self._names.declared(self._namespace_owner(), name, "type")
+        if isinstance(decl, ast.TypeAliasDecl):
+            return decl
+        if (isinstance(decl, ast.DataDecl)
+                and name not in self._refused_type_names):
+            return decl
+        return None
+
+    def _own_effect(self, name: str) -> ast.EffectDecl | None:
+        """The effect this namespace declares *name* as, by the binding, or
+        ``None``: as :meth:`_own_type`, for a name in an effect row (E338)."""
+        assert self._names is not None  # noqa: S101 — bound by `check_program`
+        decl = self._names.declared(self._namespace_owner(), name, "effect")
+        return decl if isinstance(decl, ast.EffectDecl) else None
 
     def _take_type_names(self, types: Mapping[str, DeclId]) -> None:
         """Each module data type this namespace names, by the name it

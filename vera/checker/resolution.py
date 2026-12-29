@@ -526,11 +526,11 @@ class ResolutionMixin:
         # every built-in reading of its name as the registered one is
         # (#1552), so `type M = Float;` above `data Float` means the
         # declaration, as it does below it.
-        if name in self._forward_data_names:
+        own = self._own_type(name)
+        if isinstance(own, ast.DataDecl):
             args = tuple(self._resolve_type(a) for a in te.type_args or ())
             identity = self._type_identity(name)
-            if not self._declared_arguments(
-                    te, self._forward_data_names[name]):
+            if not self._declared_arguments(te, own.type_params or ()):
                 return UnresolvedAdtType(identity, args)
             return AdtType(identity, args)
 
@@ -667,14 +667,13 @@ class ResolutionMixin:
         # refused, and `vera.naming._resolve_named` renders the placeholder
         # for the same expression, so the checker and the renderer stay
         # byte-identical (`tests/test_slot_naming_differential.py`).
-        # A forward `data` name is typed by the identity its declaration
-        # registers under (#1694), its own constructors' fields included.
+        # A name reaching here that this namespace declares is an alias's: a
+        # forward `data` name was typed above, by the identity its
+        # declaration registers under (#1694).
         args = (tuple(self._resolve_type(a) for a in te.type_args)
                 if te.type_args else ())
-        if name in self._forward_type_names:
-            return AdtType(
-                self._type_identity(name)
-                if name in self._forward_data_names else name, args)
+        if own is not None:
+            return AdtType(name, args)
         # #1563: a name nothing declares is a placeholder every judgement
         # admits, so its E136 is the one error a value judged against it
         # owes; held to it as a type, a `let`, a return and an argument
@@ -829,7 +828,7 @@ class ResolutionMixin:
                     # unknown name.  The instance is built exactly as before,
                     # for the renderer's sake (see `_resolve_named_type`).
                     if (self.env.lookup_effect(ref.name) is None
-                            and ref.name not in self._forward_effect_names):
+                            and self._own_effect(ref.name) is None):
                         self._report_unknown_row_effect(ref)
                     else:
                         # `vera.lowering` rule 6 (#1681), at each entry of
@@ -1004,13 +1003,13 @@ class ResolutionMixin:
         info = self.env.lookup_effect(ref.name)
         op = (next(iter(info.operations.values()), None)
               if info is not None else None)
-        decl = self._forward_effect_decls.get(ref.name)
+        decl = self._own_effect(ref.name)
         first: tuple[str, str] | None = None
         if decl is not None and decl.operations:
-            # An effect the program declares, above the row or below it
-            # (`_forward_effect_decls` holds each one): the declaration's own
-            # text, a type as the program writes it, so the signature pastes
-            # as written whichever side of the row it is declared on.
+            # An effect the program declares, above the row or below it: the
+            # declaration's own text, a type as the program writes it, so the
+            # signature pastes as written whichever side of the row it is
+            # declared on.
             op_decl = decl.operations[0]
             first = (op_decl.name,
                      ", ".join(ast.format_type(t)
