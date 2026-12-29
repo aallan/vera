@@ -156,7 +156,7 @@ public fn handle(@Req -> @Resp)
 """
 
 # The entry file declares its own `data Request`, which SHADOWS the
-# prelude's injection (`vera/prelude.py`, `_source_mentions_http_server`
+# prelude's injection (`vera/prelude.py`, `prelude_declarations`
 # → "a user-defined data Request / data Response shadows the prelude").
 # The name is spelled `Request` and the layout map has a `Request` key,
 # so a NAME comparison accepts it — but it is a different type, with a

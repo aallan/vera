@@ -1,2 +1,4 @@
 - **`MdThematicBreak` is written as a bare name**, as spec §9.7.3 declares it.  The type checker refused it (`E215`) and took only `MdThematicBreak()`, which it still takes.
 - **`show` and `hash` take an `MdInline` or an `MdBlock`.**  Each passed `vera check` and then stopped the compiler with an internal error (`E699`).
+- **A module that imports a type with a constructor named like a standard library one keeps its functions.**  With `data D { JString(Int) }` imported, `JString("x")` means the library's constructor (spec §8.5.2), and `vera check` accepted it.  `vera run` then stopped with `E907`, because code generation did not take the library file and dropped the function.  A program now takes a library file when its entry file or any module it reaches writes one of the file's names.
+- **`MdThematicBreak(1)` is `E211`**, the code any constructor with no fields gives when it is written with an argument.  It was `E212`.

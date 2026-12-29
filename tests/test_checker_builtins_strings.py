@@ -857,6 +857,20 @@ private fn f(@Unit -> @MdBlock)
 { MdThematicBreak }
 """)
 
+    def test_repro_the_thematic_break_takes_no_argument(self) -> None:
+        """`MdThematicBreak(1)` is refused as a user type's constructor of
+        no fields is: E211, and not a wrong number of fields (E212)."""
+        def codes(ctor: str, decl: str = "") -> list[str | None]:
+            return [e.error_code for e in _check_err(f"""
+{decl}
+private fn f(@Unit -> @Int)
+  requires(true) ensures(true) effects(pure)
+{{ match {ctor}(1) {{ _ -> 1 }} }}
+""", "is nullary but was given 1 argument(s)")]
+
+        assert codes("MdThematicBreak") == ["E211"]
+        assert codes("Mine", "private data D { Mine, Held(Int) }") == ["E211"]
+
     def test_md_parse_ok(self) -> None:
         _check_ok("""
 private fn f(@String -> @MdBlock)
