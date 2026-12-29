@@ -14,7 +14,7 @@ Ordering derives from the design principles ([DESIGN.md](DESIGN.md)): verificati
 
 [TESTING.md](TESTING.md#overview) counts the tests, the conformance programs and the examples.  [KNOWN_ISSUES.md](KNOWN_ISSUES.md) tracks the open bugs, plus the *limitations* the stages below retire.
 
-v0.3.0 is the sound base (Stage 29), reached through v0.2.12 and v0.2.13, the rest of Stage 28, whose first four releases, v0.2.8 to v0.2.11, are in [HISTORY.md](HISTORY.md).  v0.3.1 is the contract-strength release ([#2062](https://github.com/aallan/vera/issues/2062)) and follows it in the same stage.  The feature release comes after that in Stage 30: the `Decision` effect ([#1467](https://github.com/aallan/vera/issues/1467)) and its blockers, [#351](https://github.com/aallan/vera/issues/351) and [#370](https://github.com/aallan/vera/issues/370).
+v0.3.0 is the sound base (Stage 29), reached through v0.2.13, the last release of Stage 28, whose first five releases, v0.2.8 to v0.2.12, are in [HISTORY.md](HISTORY.md).  v0.3.1 is the contract-strength release ([#2062](https://github.com/aallan/vera/issues/2062)) and follows it in the same stage.  The feature release comes after that in Stage 30: the `Decision` effect ([#1467](https://github.com/aallan/vera/issues/1467)) and its blockers, [#351](https://github.com/aallan/vera/issues/351) and [#370](https://github.com/aallan/vera/issues/370).
 
 ## The bug queue
 
@@ -22,19 +22,18 @@ A bug class outranks stage work, so the open [`bug`-labelled issues](https://git
 
 Bugs in a mechanism cluster close in the stage that removes their mechanism and carry that release's [milestone](https://github.com/aallan/vera/milestones); a bug outside a cluster carries the milestone of the release that fixes it.
 
-## Stage 28: Decomposition and the spec (v0.2.12 and v0.2.13)
+## Stage 28: Decomposition and the spec (v0.2.13)
 
 *Readable parts, and a spec that states the language.*
 
-The stage's two remaining releases fix the bugs outside a mechanism cluster, each under the milestone of the release that fixes it.  The two changes the stage is named for move out of it: the decomposition follows v0.3.0 ([#1343](https://github.com/aallan/vera/issues/1343)), since it is tidying and no bug waits on it, and the spec hands its implementation status to the documents that track it in Stage 29 ([#1991](https://github.com/aallan/vera/issues/1991)).
+The stage's last release fixes the bugs outside a mechanism cluster, under its milestone.  The two changes the stage is named for move out of it: the decomposition follows v0.3.0 ([#1343](https://github.com/aallan/vera/issues/1343)), since it is tidying and no bug waits on it, and the spec hands its implementation status to the documents that track it in Stage 29 ([#1991](https://github.com/aallan/vera/issues/1991)).
 
-Exit criterion: no open bug carries the v0.2.12 or the v0.2.13 milestone.
+Exit criterion: no open bug carries the v0.2.13 milestone.
 
-The stage's two remaining releases:
+The stage's last release:
 
 | Release | What |
 |---|---|
-| [v0.2.12](https://github.com/aallan/vera/milestone/12) | The host and runtime bugs, and the numeric rules ([#1978](https://github.com/aallan/vera/issues/1978)), which change what some programs compute and so carry an upgrade note: integer `/` and `%` are Euclidean, `round` takes a tie away from zero, `compare` on a `Float64` is a total order with NaN last, `float_to_string` prints the shortest decimal that reads back as the same value, `clamp` requires `lo <= hi`, and `hash` agrees with `==`. |
 | [v0.2.13](https://github.com/aallan/vera/milestone/15) | One rule for the checker's joins and expected types, where each site has its own ([#1952](https://github.com/aallan/vera/issues/1952)), and the gate that holds each diagnostic's `Fix` to its reproduction ([#1992](https://github.com/aallan/vera/issues/1992)); and these fixes: a check is asked with the facts that hold at its point ([#2083](https://github.com/aallan/vera/issues/2083)); two calls of a pure function on equal arguments are equal ([#2107](https://github.com/aallan/vera/issues/2107)); a refinement whose predicate calls a function is stated once, where it now recurses ([#2101](https://github.com/aallan/vera/issues/2101)); a store's guard binds the name that a predicate over an alias reads ([#1892](https://github.com/aallan/vera/issues/1892)); `old(State<T>)` is found under every kind of expression ([#2113](https://github.com/aallan/vera/issues/2113)); a compound `State<T>` cell has a rule for its value with no handler ([#2112](https://github.com/aallan/vera/issues/2112)); an operation reached from a handler's clause addresses the outer cell of its family ([#1233](https://github.com/aallan/vera/issues/1233)); `md_parse` reads back what `md_render` writes ([#2103](https://github.com/aallan/vera/issues/2103)), and a Markdown value no text denotes has a rule ([#2102](https://github.com/aallan/vera/issues/2102)); `vera run --fn` reads an argument by its parameter's type ([#2106](https://github.com/aallan/vera/issues/2106)) and a number by the language's grammar ([#2028](https://github.com/aallan/vera/issues/2028)); an import list names what the module declares ([#2050](https://github.com/aallan/vera/issues/2050)); a function that returns `Never` compiles ([#1909](https://github.com/aallan/vera/issues/1909)); a deeply nested expression gets a verdict ([#1912](https://github.com/aallan/vera/issues/1912)); and a large function body compiles in bounded memory ([#2046](https://github.com/aallan/vera/issues/2046)).  Stage 29 follows at v0.3.0. |
 
 | Change | What |

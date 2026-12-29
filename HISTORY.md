@@ -1,6 +1,6 @@
 # History
 
-How the Vera compiler was built, from initial commit through the fourth release of Stage 28, across 188 active development days.
+How the Vera compiler was built, from initial commit through the fifth release of Stage 28, across 201 active development days.
 
 Vera was developed in an interleaved spiral: each phase added a complete compiler layer with tests, documentation, and working examples before moving to the next. The compiler was built by a single developer working with Claude Code, with CodeRabbit providing AI code review on pull requests from v0.0.80 onwards. The entire project (language design, specification, compiler, test suite, documentation, website) was built from scratch starting 22 February 2026.
 
@@ -553,7 +553,7 @@ v0.2.7 gave obligations one owner.  One pass, `vera/obligations/table.py`, lists
 
 *Readable parts, and a spec that states the language.*
 
-The stage splits the large classes along the seams Stages 25 to 27 created and moves implementation status out of the spec.  v0.2.8 opened it with the bugs the obligation table's reviews had left loud: a join had taken one arm's type, and argument order could decide a type variable.  v0.2.9 held each value to its written type, v0.2.10 each obligation to the facts learned before it runs, and v0.2.11 the tests to what they name.
+The stage splits the large classes along the seams Stages 25 to 27 created and moves implementation status out of the spec.  v0.2.8 gave a join the type its arms share, v0.2.9 held each value to its written type, v0.2.10 each obligation to the facts learned before it runs, and v0.2.11 the tests to what they name.  v0.2.12 moved the standard library's parsers and numerics into Vera source.
 
 | Version | Date | What shipped |
 |---------|------|-------------|
@@ -561,24 +561,25 @@ The stage splits the large classes along the seams Stages 25 to 27 created and m
 | v0.2.9 | 3 Dec | **A value is held to its type**: every position that binds or passes a value checks it by subtyping, and a refinement below a composite's head is obligated. |
 | v0.2.10 | 9 Dec | **A fact is read where the run has it**: each obligation reads only the facts learned before it runs, and a recursive type's refinements are obligated at every depth. |
 | v0.2.11 | 10 Dec | **The tests are held to what they name**: a weak cell fails when its subject breaks, every conformance run reaches every function, and a nested pattern reads no field of another constructor. |
+| v0.2.12 | 29 Dec | **The library is written in Vera**: the standard library's parsers and numerics are Vera source in the module, and every host gives the same result. |
 
 ---
 
 ## By the numbers
 
-Twelve releases, chosen for the capability each one unlocked rather than even spacing.
+Thirteen releases, chosen for the capability each one unlocked rather than even spacing.
 
-![Growth across the twelve landmark releases: tests from ~50 to 55,671, conformance programs from 0 to 273, examples from 13 to 44, built-in functions from 0 to 168.](assets/diagrams/history-growth.svg)
+![Growth across the thirteen landmark releases: tests from ~50 to 200,130, conformance programs from 0 to 290, examples from 13 to 44, built-in functions from 0 to 168.](assets/diagrams/history-growth.svg)
 
-| Metric | v0.0.1 (23 Feb) | v0.0.9 (23 Feb) | v0.0.65 (4 Mar) | v0.0.101 (27 Mar) | v0.0.170 (12 Jun) | v0.0.191 (1 Jul) | v0.0.193 (2 Jul) | v0.0.195 (2 Jul) | v0.1.0 (4 Jul) | v0.1.5 (17 Jul) | v0.2.0 (28 Sep) | v0.2.7 (9 Nov) |
-|--------|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
-| Milestone | First release | Runs end-to-end | GC + maturity | Inference effect | Language server | Soundness campaign | HttpServer effect | WASI serve backend | Zero known bugs | First PyPI release | Soundness release | One obligation table |
-| Compiler layers | Parser | 5 (full pipeline) | 5 + modules + GC | 5 + modules + GC + browser | 5 + modules + GC + browser + LSP | 5 + modules + GC + browser + LSP | 5 + modules + GC + browser + LSP | 5 + modules + GC + browser + LSP + WASI | 5 + modules + GC + browser + LSP + WASI | 5 + modules + GC + browser + LSP + WASI | 5 + modules + GC + browser + LSP + WASI | 5 + modules + GC + browser + LSP + WASI + resolver + typed program + obligation table |
-| Tests | ~50 | ~300 | ~1,400 | 3,095 | 4,342 | 5,559 | 5,615 | 5,808 | 6,779 | 7,992 | 30,095 | 55,671 |
-| Examples | 13 | 15 | 18 | 30 | 35 | 35 | 36 | 36 | 37 | 39 | 43 | 44 |
-| Built-in functions | 0 | 0 | ~30 | 122 | 164 | 164 | 164 | 164 | 164 | 164 | 164 | 168 |
-| Conformance programs | 0 | 0 | 0 | 64 | 89 | 103 | 104 | 104 | 143 | 163 | 256 | 273 |
-| Spec chapters | 7 | 10 | 12 | 13 | 13 | 13 | 13 | 14 | 14 | 14 | 14 | 14 |
-| Python coverage | – | – | 90% | 96% | 95% | 95% | 95% | 95% | 95% | 95% | 95% | 95% |
+| Metric | v0.0.1 (23 Feb) | v0.0.9 (23 Feb) | v0.0.65 (4 Mar) | v0.0.101 (27 Mar) | v0.0.170 (12 Jun) | v0.0.191 (1 Jul) | v0.0.193 (2 Jul) | v0.0.195 (2 Jul) | v0.1.0 (4 Jul) | v0.1.5 (17 Jul) | v0.2.0 (28 Sep) | v0.2.7 (9 Nov) | v0.2.12 (29 Dec) |
+|--------|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
+| Milestone | First release | Runs end-to-end | GC + maturity | Inference effect | Language server | Soundness campaign | HttpServer effect | WASI serve backend | Zero known bugs | First PyPI release | Soundness release | One obligation table | Library in Vera |
+| Compiler layers | Parser | 5 (full pipeline) | 5 + modules + GC | 5 + modules + GC + browser | 5 + modules + GC + browser + LSP | 5 + modules + GC + browser + LSP | 5 + modules + GC + browser + LSP | 5 + modules + GC + browser + LSP + WASI | 5 + modules + GC + browser + LSP + WASI | 5 + modules + GC + browser + LSP + WASI | 5 + modules + GC + browser + LSP + WASI | 5 + modules + GC + browser + LSP + WASI + resolver + typed program + obligation table | 5 + modules + GC + browser + LSP + WASI + resolver + typed program + obligation table + Vera library |
+| Tests | ~50 | ~300 | ~1,400 | 3,095 | 4,342 | 5,559 | 5,615 | 5,808 | 6,779 | 7,992 | 30,095 | 55,671 | 200,130 |
+| Examples | 13 | 15 | 18 | 30 | 35 | 35 | 36 | 36 | 37 | 39 | 43 | 44 | 44 |
+| Built-in functions | 0 | 0 | ~30 | 122 | 164 | 164 | 164 | 164 | 164 | 164 | 164 | 168 | 168 |
+| Conformance programs | 0 | 0 | 0 | 64 | 89 | 103 | 104 | 104 | 143 | 163 | 256 | 273 | 290 |
+| Spec chapters | 7 | 10 | 12 | 13 | 13 | 13 | 13 | 14 | 14 | 14 | 14 | 14 | 14 |
+| Python coverage | – | – | 90% | 96% | 95% | 95% | 95% | 95% | 95% | 95% | 95% | 95% | 97% |
 
-Total: **3,400+ commits, 223 tagged releases, 188 active development days.**
+Total: **3,700+ commits, 224 tagged releases, 201 active development days.**

@@ -1,9 +1,0 @@
-- **`md_parse` returns an `MdBlock`, not a `Result`** (part of [#1731](https://github.com/aallan/vera/issues/1731)).  Every string is a Markdown document.  No input was ever refused.  The `Err` arm a program had to write could not run.
-  - **Upgrade note:** a program that calls `md_parse` must drop the `Result`.  Write `let @MdBlock = md_parse(@String.0);` and use the block, in place of a `match` with an `Ok` arm and an `Err` arm.  `vera check` refuses the old form.  For a `let` the refusal is E170, which prints the type the value has.
-- **`md_parse` reads three more forms as CommonMark and GitHub Flavored Markdown do** (part of [#1731](https://github.com/aallan/vera/issues/1731)).  Spec §9.7.3 states each.
-  - **Upgrade note:** a blank line inside a list item no longer ends it when the next line is indented under it.  `- a`, a blank line, `  b` is one item of two paragraphs.  It was a list and then a paragraph.
-  - **Upgrade note:** a line continues a numbered item when it is indented by the width of that item's marker and one space.  That is three spaces for `1.` and four for `10.`.  It was three for every number.  A line under `10.` indented by three is now a paragraph after the list.
-  - **Upgrade note:** in a table row `\|` is a `|` inside a cell.  It ended the cell.
-  - **Upgrade note:** a line that opens with three or more backticks and holds another backtick later is a paragraph, not the start of a code block.
-- **`md_render` writes a blank line between the blocks of a list item** (part of [#1731](https://github.com/aallan/vera/issues/1731)).
-  - **Upgrade note:** a nested list is written with a blank line above it.  `- a` over `  - b` renders as `- a`, a blank line, `  - b`.  A program that compares rendered text must expect the new text.  A blank line inside a list item is written with no spaces.
