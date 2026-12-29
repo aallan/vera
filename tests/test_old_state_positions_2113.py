@@ -25,8 +25,11 @@ class either runs and agrees with the contract or is refused at check.  None
 is E699.
 
 A function may have several `ensures` clauses and several cells, so the
-class has those two dimensions as well (`CELL_ROWS`), and a form gets one
-diagnostic for each place and each effect it may name (`EFFECTS`).
+class has those two dimensions as well (`CELL_ROWS`).  A form gets two
+diagnostics exactly when it has two independent faults, at each place and for
+each effect it may name (`EFFECTS`): a wrong place outside every `ensures`,
+and an effect with no state.  A fault that follows from another is not
+reported beside it.
 """
 
 from __future__ import annotations
@@ -529,8 +532,9 @@ def _state_form_errors(program: str) -> list[str | None]:
 def test_a_form_outside_every_ensures_is_refused(
     where: str, form: str, effect: str,
 ) -> None:
-    """Once, for its place: no change to the row, and no other effect, makes
-    it legal there."""
+    """For its place, and for an effect with no state too, which is wrong
+    wherever the form stands.  Not for a cell the row lacks (E177): no cell
+    is being read there, so no change to the row helps until it is moved."""
     written = OUTSIDE[where]
     program = """\
 type Tests = fn(Int -> Bool) effects(pure);
@@ -557,7 +561,8 @@ public fn f(@<parameter> -> @<return>)
     source = _clause(program, form, 0).replace(
         f"{form}(State<Int>)", f"{form}({effect})")
     assert _state_form_errors(source) == [
-        "E174" if form == "old" else "E175"]
+        "E174" if form == "old" else "E175",
+        *(["E189"] if EFFECTS[effect] == "E189" else [])]
 
 
 @pytest.mark.parametrize("effect", list(EFFECTS))

@@ -2757,11 +2757,14 @@ class ExpressionsMixin:
         does not declare its cell (E177), and where the clause cannot read
         that cell (E191, :meth:`_StateForms.place`).
 
-        Each form gets one diagnostic (#2113).  One outside every
-        ``ensures`` is refused for that alone: what it names is the next
-        question, once it is in one, and no change to the row makes it legal
-        where it is.  In an ``ensures``, E189 or E177 stands in place of E191:
-        where the function has no such cell, there is none to be hidden.
+        Two faults of one form are both reported where they are independent,
+        and one that only follows from the other is not (#2113).  Outside
+        every ``ensures`` no cell is being read, so the row is not asked
+        about: E177's fix could not help until the form is moved.  An effect
+        with no state is wrong wherever the form stands, so its E189 is
+        given beside E174 or E175.  In an ``ensures``, E189 or E177 stands
+        in place of E191: where the function has no such cell, there is none
+        to be hidden.
 
         Asked of each root the checker checks, *postcondition* being whether
         the root is an ``ensures`` clause, while the function's declared row
@@ -2772,9 +2775,10 @@ class ExpressionsMixin:
             form = "old" if isinstance(expr, ast.OldExpr) else "new"
             if not postcondition:
                 self._refuse_outside_ensures(expr, form)
-                continue
             ei = self._resolve_effect_ref(expr.effect_ref)
             if ei is None or self._refuse_stateless_effect(expr, ei, form):
+                continue
+            if not postcondition:
                 continue
             place = found.place(around, self._state_cell(expr.effect_ref))
             shown = format_effect_ref_structural(expr.effect_ref)
@@ -2876,16 +2880,17 @@ class ExpressionsMixin:
         rendering expands an alias and elides a refinement's predicate
         (`State<{@Int | ...}>` does not parse), and canonical form drops a
         match arm's redundant block (`0 -> { true }` reads back as
-        `0 -> true`, another cell).  The form is in an ``ensures`` clause, so a
-        function is around it: one in a declaration's refinement or
-        invariant is E174 or E175 and is not asked about."""
+        `0 -> true`, another cell).  With no function around the form (a
+        refinement or invariant in a declaration, already refused by E174 or
+        E175) there is no row, and the fix is the one for a row with no
+        cell."""
         if ei.name == "State" or self.env.lookup_effect(ei.name) is None:
             # `State`'s cell, or a name no effect in scope declares (effect
             # declarations are module-local, spec §8.4.1, and a row naming
             # one is refused, E338 or an unknown effect): the row's E177 or
             # that refusal is the error behind it.
             return False
-        row = self._fn_scope_stack[-1].effect
+        row = self._fn_scope_stack[-1].effect if self._fn_scope_stack else None
         cells = sorted(
             format_effect_ref_structural(r)
             for r in (row.effects if isinstance(row, ast.EffectSet) else ())
