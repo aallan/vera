@@ -25,7 +25,11 @@ from vera.errors import Diagnostic
 
 pytestmark = pytest.mark.matrix(decides=[
     "vera/binding.py",
+    "vera/checker/calls.py",
+    "vera/checker/control.py",
+    "vera/checker/core.py",
     "vera/checker/modules.py",
+    "vera/checker/resolution.py",
 ])
 
 _C = "\n  requires(true) ensures(true) effects(pure)\n"
