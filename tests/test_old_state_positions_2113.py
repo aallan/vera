@@ -23,12 +23,19 @@ in a closure, and where a handler's cell of the same family is the innermost.
 `PLACES` are those, each holding every clause of `CELLS`, so every cell of the
 class either runs and agrees with the contract or is refused at check.  None
 is E699.
+
+A function may have several `ensures` clauses and several cells, so the
+class has those two dimensions as well (`CELL_ROWS`), and a form gets one
+diagnostic for each place and each effect it may name (`EFFECTS`).
 """
 
 from __future__ import annotations
 
 import dataclasses
 import inspect
+import itertools
+import re
+import sys
 import typing
 from collections.abc import Iterator
 from pathlib import Path
@@ -37,10 +44,11 @@ import pytest
 
 from tests import pipeline
 from vera import ast, fold
+from vera.checker.core import TypeChecker
 
 pytestmark = pytest.mark.matrix(
     decides=["vera/codegen/contracts.py", "vera/fold.py",
-             "vera/checker/expressions.py"])
+             "vera/checker/expressions.py", "vera/obligations/cache.py"])
 
 _LIB = """\
 module lib;
@@ -283,6 +291,14 @@ PLACES: dict[str, tuple[str, str]] = {
             body="get(()) == 1")),
         "in a clause of handle[State<Bool>], which encloses "
         "handle[State<Int>]"),
+    # Refused for the whole clause (spec §7.9.2: "an operation performed
+    # before the nested handler starts does not exempt it"), though this one
+    # runs before the nested cell exists.
+    "clause-run-before-a-nested-handler": (
+        _handler(get="resume(B)", body=(
+            "let @Bool = get(()); " + _int_handler() + " && @Bool.0")),
+        "in a clause of handle[State<Bool>], which encloses "
+        "handle[State<Int>]"),
 }
 
 
@@ -491,9 +507,30 @@ OUTSIDE: dict[str, str] = {
 }
 
 
+#: What a form may name, under a row of `State<Int>` and `IO`: the
+#: function's cell, a cell it lacks, and an effect with no state, declared
+#: and not, each with the code that refuses it inside an `ensures`.
+EFFECTS: dict[str, str | None] = {
+    "State<Int>": None, "State<Bool>": "E177", "IO": "E189",
+    "Exn<Int>": "E189"}
+
+#: Every code `_check_state_forms` gives.
+STATE_FORM_CODES = {"E174", "E175", "E177", "E189", "E191"}
+
+
+def _state_form_errors(program: str) -> list[str | None]:
+    return [d.error_code for d in pipeline.check(program).errors
+            if d.error_code in STATE_FORM_CODES]
+
+
+@pytest.mark.parametrize("effect", list(EFFECTS))
 @pytest.mark.parametrize("form", list(VALUE))
 @pytest.mark.parametrize("where", list(OUTSIDE))
-def test_a_form_outside_every_ensures_is_refused(where: str, form: str) -> None:
+def test_a_form_outside_every_ensures_is_refused(
+    where: str, form: str, effect: str,
+) -> None:
+    """Once, for its place: no change to the row, and no other effect, makes
+    it legal there."""
     written = OUTSIDE[where]
     program = """\
 type Tests = fn(Int -> Bool) effects(pure);
@@ -502,7 +539,7 @@ type Tests = fn(Int -> Bool) effects(pure);
 
 public fn f(@<parameter> -> @<return>)
   <contract>
-  effects(<State<Int>>)
+  effects(<State<Int>, IO>)
 {
   <body>
   ()
@@ -517,11 +554,152 @@ public fn f(@<parameter> -> @<return>)
         written + "\n  ensures(true)" if where == "requires" else written)
     for name, text in holes.items():
         program = program.replace(f"<{name}>", text)
-    errors = pipeline.check(_clause(program, form, 0)).errors
-    code = "E174" if form == "old" else "E175"
-    assert [d.error_code for d in errors].count(code) == 1, [
-        d.format() for d in errors]
-    assert "E191" not in [d.error_code for d in errors]
+    source = _clause(program, form, 0).replace(
+        f"{form}(State<Int>)", f"{form}({effect})")
+    assert _state_form_errors(source) == [
+        "E174" if form == "old" else "E175"]
+
+
+@pytest.mark.parametrize("effect", list(EFFECTS))
+@pytest.mark.parametrize("form", list(VALUE))
+@pytest.mark.parametrize("place", ["clause", *PLACES])
+def test_a_form_in_an_ensures_gets_one_diagnostic(
+    place: str, form: str, effect: str,
+) -> None:
+    """An effect with no state or a cell the function lacks is refused for
+    that, wherever in the clause it is, and a cell the function has for the
+    place the clause cannot read it in."""
+    holder = "B" if place == "clause" else PLACES[place][0]
+    claim = f"{form}({effect}) == {form}({effect})"
+    clause = "".join(
+        f"({claim})" if word == "B" else word
+        for word in re.split(r"\b", holder))
+    source = _MAIN.replace("import lib(same);\n", "").replace(
+        "<clause>", clause).replace(
+            "effects(<State<Int>>)\n{\n  put", "effects(<State<Int>, IO>)\n{\n"
+            "  put")
+    code = EFFECTS[effect] or (None if place == "clause" else "E191")
+    assert _state_form_errors(source) == ([code, code] if code else [])
+
+
+# =====================================================================
+# Several clauses, and several cells
+# =====================================================================
+
+#: Each cell's type, and its value where each form reads it.
+CELL_VALUES: dict[str, dict[str, str]] = {
+    "Int": {"old": "4", "new": "5"},
+    "Bool": {"old": "true", "new": "false"},
+}
+
+_TWO_CELLS = """\
+private fn flip(@Unit -> @Unit)
+  requires(true)
+  ensures(true)
+  effects(<State<Bool>>)
+{
+  put(false)
+}
+
+private fn step(@Unit -> @Unit)
+  requires(true)
+  ensures(true)
+  effects(<State<Int>>)
+{
+  put(get(()) + 1)
+}
+
+private fn two(@Unit -> @Unit)
+  requires(true)
+  <ensures>
+  effects(<<row>>)
+{
+  flip(());
+  step(())
+}
+
+public fn main(@Unit -> @Int)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  handle[State<Bool>](@Bool = true) {
+    get(@Unit) -> { resume(@Bool.0) },
+    put(@Bool) -> { resume(()) }
+  } in {
+    handle[State<Int>](@Int = 4) {
+      get(@Unit) -> { resume(@Int.0) },
+      put(@Int) -> { resume(()) }
+    } in {
+      two(());
+      11
+    }
+  }
+}
+"""
+
+#: Each order the row may declare the two cells in, with the reads the
+#: contract makes: one form of one cell, one form of both, or all four.
+CELL_ROWS = [
+    pytest.param(row, reads, id="-".join(
+        [*row, "reads", *(f"{form}{cell}" for form, cell in reads)]))
+    for row in itertools.permutations(CELL_VALUES)
+    for reads in (
+        *(((form, cell),) for form in VALUE for cell in CELL_VALUES),
+        *(tuple((form, cell) for cell in cells) for form in VALUE
+          for cells in itertools.permutations(CELL_VALUES)),
+        tuple(itertools.product(VALUE, CELL_VALUES)))
+]
+
+
+def _two_cells(row: tuple[str, ...], clauses: list[str]) -> str:
+    return _TWO_CELLS.replace(
+        "<row>", ", ".join(f"State<{cell}>" for cell in row)).replace(
+        "<ensures>", "\n  ".join(f"ensures({c})" for c in clauses))
+
+
+@pytest.mark.parametrize("layout", ["one-clause", "a-clause-each",
+                                    "after-another-clause"])
+@pytest.mark.parametrize(("row", "reads"), CELL_ROWS)
+def test_each_cell_is_read_in_every_clause(
+    row: tuple[str, ...], reads: tuple[tuple[str, str], ...], layout: str,
+) -> None:
+    """Every read is of its own cell, in whichever clause it is and whatever
+    the row declares first: all true runs, and one false read traps."""
+    def program(wrong: int | None) -> str:
+        claims = []
+        for n, (form, cell) in enumerate(reads):
+            other = "new" if form == "old" else "old"
+            value = CELL_VALUES[cell][other if n == wrong else form]
+            claims.append(f"{form}(State<{cell}>) == {value}")
+        if layout == "one-clause":
+            claims = [" && ".join(f"({claim})" for claim in claims)]
+        elif layout == "after-another-clause":
+            claims = ["true", "1 + 1 == 2", *claims]
+        return _two_cells(row, claims)
+
+    assert pipeline.run(program(None), "main").value == 11
+    for n in range(len(reads)):
+        trap = pipeline.run(program(n), "main").trap
+        assert trap is not None and trap.kind == "contract_violation", n
+
+
+@pytest.mark.parametrize("form", list(VALUE))
+@pytest.mark.parametrize("at", range(3))
+def test_a_form_is_read_in_each_of_several_clauses(
+    at: int, form: str, tmp_path: Path,
+) -> None:
+    """One clause of three reads the state, at each position."""
+    for value, holds in ((VALUE[form], True), (9, False)):
+        clauses = ["1 + 1 == 2"] * 3
+        clauses[at] = _clause("S == V", form, value)
+        ran = pipeline.run(
+            _write(tmp_path, ")\n  ensures(".join(clauses)), "main")
+        if holds:
+            assert ran.value == 5
+        else:
+            assert ran.trap is not None
+            assert ran.trap.kind == "contract_violation"
 
 
 # =====================================================================
@@ -648,20 +826,199 @@ def test_repro_new_in_a_clause_run_under_a_nested_handler(
         "(B)", "(new(State<Int>) == 77)"))) == ["E191"]
 
 
-def test_a_type_parameter_s_cell_may_be_the_function_s() -> None:
-    """At `T = Int` the handler's cell is the function's family."""
-    program = """\
+def test_repro_a_form_in_a_body_closure_is_refused_once() -> None:
+    """`old` in a closure of the body, whose own row has the cell and whose
+    function's row has none: E174, and E177 with a row change that would not
+    help."""
+    [error] = pipeline.check("""\
+type R = fn(Int -> Int) effects(<State<Int>>);
+
+public fn main(@Unit -> @Int)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  let @R = fn(@Int -> @Int) effects(<State<Int>>) { old(State<Int>) };
+  1
+}
+""").errors
+    assert error.error_code == "E174"
+
+
+def test_repro_old_in_a_later_ensures(tmp_path: Path) -> None:
+    """A search of the first `ensures` alone is E699 here."""
+    path = _write(tmp_path, "true)\n"
+                  "  ensures(match new(State<Int>) { 5 -> true, _ -> false })\n"
+                  "  ensures(old(State<Int>) == 4")
+    assert pipeline.run(path, "main").value == 5
+
+
+def test_repro_old_of_two_cells() -> None:
+    """A snapshot of the first `old()` family alone is E699 here."""
+    assert pipeline.run(_two_cells(("Int", "Bool"), [
+        "match Tuple(old(State<Bool>), old(State<Int>), new(State<Int>)) "
+        "{ Tuple(@Bool, @Int, @Int) -> "
+        "@Bool.0 && @Int.1 == 4 && @Int.0 == 5 }"]), "main").value == 11
+
+
+# =====================================================================
+# A type parameter's cell
+# =====================================================================
+
+_KEEP = """\
 private forall<T> fn keep(@T -> @Unit)
   requires(true)
-  ensures(handle[State<<cell>>](@<cell> = <init>) {
-    get(@Unit) -> { resume(@<cell>.0) },
-    put(@<cell>) -> { resume(()) }
-  } in { new(State<Int>) == 77 })
+  ensures(<clause>)
   effects(<State<Int>>)
 {
-  ()
+  put(5)
+}
+
+public fn main(@Unit -> @Int)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  handle[State<Int>](@Int = 4) {
+    get(@Unit) -> { resume(@Int.0) },
+    put(@Int) -> { resume(()) }
+  } in {
+    keep(<argument>);
+    get(())
+  }
 }
 """
-    for cell, init, codes in (("T", "@T.0", ["E191"]), ("Bool", "true", [])):
-        source = program.replace("<cell>", cell).replace("<init>", init)
-        assert [d.error_code for d in pipeline.check(source).errors] == codes
+
+_T_HANDLER = ("handle[State<T>](@T = @T.0) { get(@Unit) -> { resume(@T.0) }, "
+              "put(@T) -> { resume(()) } } in { <body> }")
+
+#: A clause with a form at `S` under a type parameter's cell, the words for
+#: its place, and why the cell may be the function's.
+_MAY_HIDE = {
+    "body": (
+        _T_HANDLER.replace("<body>", "S == V"), "inside handle[State<T>]",
+        "handle[State<T>]",
+        "A generic function is checked once for every instantiation, and at "
+        "T = Int the handler's cell is of that family and hides the "
+        "function's until the handler ends."),
+    "clause": (
+        _handler(get="resume(S == V)", body=_T_HANDLER.replace(
+            "<body>", "true") + " && get(())"),
+        "in a clause of handle[State<Bool>], which encloses handle[State<T>]",
+        "handle[State<Bool>]",
+        "A handler's clause runs where its operation is performed.  A "
+        "generic function is checked once for every instantiation, and at "
+        "T = Int, under handle[State<T>], the cell of that handler hides the "
+        "function's."),
+}
+
+
+@pytest.mark.parametrize("form", list(VALUE))
+@pytest.mark.parametrize("where", list(_MAY_HIDE))
+def test_repro_a_type_parameter_s_cell_may_hide_the_function_s(
+    where: str, form: str,
+) -> None:
+    """The text said that the handler's cell hides the function's, which is
+    untrue where the function is only called at `T = Bool`.  What the fix
+    says reads the function's cell at both."""
+    clause, words, outside, why = _MAY_HIDE[where]
+    value = VALUE[form]
+    for argument in ("true", "77"):
+        def program(text: str, claim: int) -> str:
+            return _clause(_KEEP.replace("<clause>", text).replace(
+                "<argument>", argument), form, claim)
+        [error] = pipeline.check(program(clause, value)).errors
+        assert error.error_code == "E191"
+        assert error.description == (
+            f"{form}(State<Int>) is written {words}, whose cell may hide the "
+            f"function's own cell.")
+        assert error.rationale == (
+            f"{form}(State<Int>) is the value of the function's State<Int> "
+            f"cell {'before' if form == 'old' else 'after'} the call. {why}")
+        assert error.fix == (
+            f"Bind the value with a let in the ensures clause, outside the "
+            f"{outside}, and use the binding there: `let @Int = "
+            f"{form}(State<Int>);`.")
+
+        fixed = ("{ let @Int = S; " + clause.replace("S == V", "@Int.0 == V")
+                 + " }")
+        assert pipeline.run(program(fixed, value), "main").value == 5
+        trap = pipeline.run(program(fixed, 9), "main").trap
+        assert trap is not None and trap.kind == "contract_violation"
+
+
+def test_a_concrete_cell_in_a_generic_hides_only_its_own_family() -> None:
+    """`State<Bool>` is no instantiation's `State<Int>`, and `State<Int>` is
+    the function's at every one."""
+    for clause, codes in (
+            (_handler(body="S == 5"), []),
+            (_int_handler(body="S == 5"), ["E191"])):
+        errors = pipeline.check(_clause(_KEEP.replace(
+            "<clause>", clause).replace("<argument>", "true"),
+            "new", 5)).errors
+        assert [d.error_code for d in errors] == codes
+        assert all(d.description.endswith(
+            "where it cannot name the function's own cell.") for d in errors)
+
+
+# =====================================================================
+# The work of the check
+# =====================================================================
+
+def _nest(depth: int) -> str:
+    """*depth* handlers, each with a form in a clause and the next in its
+    handled body."""
+    clause = "true"
+    for _ in range(depth):
+        clause = _handler(get="resume(S == V)", body=clause)
+    return clause
+
+
+def _in_a_handler_beside(n: int) -> str:
+    """*n* forms in one clause of a handler whose body holds *n* others."""
+    return _handler(
+        get="resume(" + " && ".join(["S == V"] * n) + ")",
+        body=" && ".join([_handler()] * n))
+
+
+@pytest.mark.parametrize("shape", [
+    pytest.param(lambda n: " && ".join(["S == V"] * n), id="flat"),
+    pytest.param(lambda n: _handler(body=" && ".join(["S == V"] * n)),
+                 id="handled-body"),
+    pytest.param(lambda n: _int_handler(body=" && ".join(["S == V"] * n)),
+                 id="refused"),
+    pytest.param(_in_a_handler_beside, id="clause-beside-handlers"),
+    pytest.param(_nest, id="nested-handlers"),
+])
+def test_repro_the_check_of_the_forms_is_linear_in_their_number(
+    shape: typing.Callable[[int], str], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each form walked the whole clause again, and each handler around it:
+    200 pairs took 2.3 s.  The work is the calls Python makes under
+    `_check_state_forms`, so no clock is read: twice the forms is twice the
+    calls, where a walk for each form is four times."""
+    checked = TypeChecker._check_state_forms
+    calls = 0
+
+    def count(frame: object, event: str, arg: object) -> None:
+        nonlocal calls
+        calls += event in ("call", "c_call")
+
+    def counted(self: TypeChecker, root: ast.Node, *,
+                postcondition: bool = False) -> None:
+        before = sys.getprofile()
+        sys.setprofile(count)
+        try:
+            checked(self, root, postcondition=postcondition)
+        finally:
+            sys.setprofile(before)
+
+    monkeypatch.setattr(TypeChecker, "_check_state_forms", counted)
+    work = []
+    for n in (20, 40):
+        calls = 0
+        pipeline.check(_MAIN.replace("import lib(same);\n", "").replace(
+            "<clause>", _clause(shape(n), "old", 4)))
+        work.append(calls)
+    assert work[0] > 20, "the check was not counted"
+    assert work[1] < 2.5 * work[0], work

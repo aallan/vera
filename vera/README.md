@@ -386,7 +386,7 @@ The subtyping rules (`is_subtype()` in `types.py`) are:
 
 The type checker **never raises exceptions** for type errors. All errors are collected as `Diagnostic` objects in a list. When a subexpression has an error, `UnknownType` is returned instead, which prevents cascading errors (one wrong type causing ten downstream mismatches, for example).
 
-Context flags (`in_ensures`, `in_contract`, `current_return_type`, `current_effect_row`) control context-sensitive checks: `@T.result` is only valid inside `ensures`, etc.  Where `old()` and `new()` may be written is one method's to say, `_check_state_forms`, which finds every one under a root with `walk_nodes`, types included.
+Context flags (`in_ensures`, `in_contract`, `current_return_type`, `current_effect_row`) control context-sensitive checks: `@T.result` is only valid inside `ensures`, etc.  Where `old()` and `new()` may be written is one method's to say, `_check_state_forms`, which finds every one under a root, types included, in one pass of `walk_nodes_within`.
 
 ### Built-ins
 

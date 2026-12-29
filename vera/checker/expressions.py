@@ -23,13 +23,14 @@ from vera.checker.sql import resolve_array_len, resolve_literal_string
 from vera.lowering import (
     Cell,
     cells_may_coincide,
+    instantiation_text,
     PREDICATE_ARITY,
     PREDICATE_PARAMETER,
     PREDICATE_RESULT,
     quantifier_bound_lowerable,
     quantifier_predicate_refusals,
 )
-from vera.obligations.cache import walk_nodes
+from vera.obligations.cache import walk_nodes_within
 from vera.types import (
     is_unknown_like,
     AdtType,
@@ -98,14 +99,191 @@ _STATE_FORM_PLACEMENT_FIX = (
 )
 
 
+@dataclass(frozen=True, eq=False)
+class _Around:
+    """What a node of an ``ensures`` clause is written inside: a type, an
+    anonymous function, or a handler's clauses or handled body, and what is
+    around that in turn (*outer*)."""
+
+    holder: ast.TypeExpr | ast.AnonFn | ast.HandleExpr
+    outer: _Around | None
+    #: Whether *holder* is a handler and the node is in one of its clauses.
+    in_clause: bool
+    #: Whether the holder, or anything around it, is a type.
+    in_type: bool
+    #: The innermost handler whose handled body the node is in.
+    handled_by: ast.HandleExpr | None
+
+
+def _within(node: ast.Node, field: str, around: _Around | None,
+            ) -> _Around | None:
+    """What the parts of *node* in *field* are inside, *node* itself being
+    inside *around*.  A handler's initial value, which is evaluated before
+    the handler's cell is, is inside no more than the handler is."""
+    if isinstance(node, ast.HandleExpr) and field not in ("clauses", "body"):
+        return around
+    if not isinstance(node, (ast.TypeExpr, ast.AnonFn, ast.HandleExpr)):
+        return around
+    return _Around(
+        node, around, in_clause=field == "clauses",
+        in_type=isinstance(node, ast.TypeExpr) or (
+            around is not None and around.in_type),
+        handled_by=(
+            node if isinstance(node, ast.HandleExpr) and field == "body"
+            else around.handled_by if around is not None else None))
+
+
 @dataclass(frozen=True)
 class _StateFormPlace:
     """A place in an ``ensures`` clause where ``old()`` and ``new()`` cannot
-    read the function's cell (E191): the words for it, why, and the fix."""
+    read the function's cell (E191): the words for it, what is wrong there
+    and why, and what the value is bound outside of (``None`` for a type,
+    whose predicate reads no binding)."""
 
     where: str
+    fault: str
     why: str
-    fix: str
+    outside: str | None
+
+
+_CANNOT_NAME = ", where it cannot name the function's own cell"
+_MAY_HIDE = ", whose cell may hide the function's own cell"
+
+_IN_A_TYPE = _StateFormPlace(
+    "in a type", _CANNOT_NAME,
+    "A refinement predicate says which values a type holds, and the value it "
+    "refines is all it reads, so it reads no cell.", None)
+_IN_A_CLOSURE = _StateFormPlace(
+    "in the body of an anonymous function", _CANNOT_NAME,
+    "The body of an anonymous function runs under the row it declares, "
+    "wherever it is applied, and not in the clause, so it reads no cell of "
+    "the function's.", "anonymous function")
+
+
+class _StateForms:
+    """Every ``old()`` and ``new()`` under one root, and the place of each,
+    from one walk of the root (#2113).
+
+    :func:`~vera.obligations.cache.walk_nodes_within` reads every field of
+    every node, a type's predicate included, so no form is missed for the
+    expression, or the type, it is written in.  It carries what is around
+    each node, and the handlers are noted as it meets them, so no form's
+    place is found by another walk: a clause of 800 forms is read once.
+    """
+
+    def __init__(self, root: ast.Node,
+                 cell_of: Callable[[ast.EffectRefNode], Cell | None]) -> None:
+        self._cell_of = cell_of
+        self.forms: list[
+            tuple[ast.OldExpr | ast.NewExpr, _Around | None]] = []
+        #: The handlers met in each handler's handled body, bar those in the
+        #: handled body of one of them.
+        self._nested: dict[int, list[ast.HandleExpr]] = {}
+        self._places: dict[
+            tuple[_Around, Cell | None], _StateFormPlace | None] = {}
+        self._hiders: dict[tuple[int, Cell], tuple[ast.HandleExpr, Cell]
+                           | None] = {}
+        start: _Around | None = None
+        for node, around in walk_nodes_within(root, start, _within):
+            if isinstance(node, (ast.OldExpr, ast.NewExpr)):
+                self.forms.append((node, around))
+            elif (isinstance(node, ast.HandleExpr) and around is not None
+                    and around.handled_by is not None):
+                self._nested.setdefault(
+                    id(around.handled_by), []).append(node)
+
+    def place(self, around: _Around | None, cell: Cell | None,
+              ) -> _StateFormPlace | None:
+        """Where a form that names *cell* and is inside *around* is, if the
+        clause cannot read the function's cell there: a type, a closure's
+        body, or where a handler's cell of the same family is the innermost.
+        The outermost such place, which the value is bound outside of; a
+        type first, whose predicate reads no binding at all.
+
+        A handler's cell is the innermost in its handled body, and in its
+        own clauses, which run where the body performs their operations.
+        For that reason too it is the innermost in a clause of a `State`
+        handler whose body holds the other handler: an operation performed
+        under the inner cell runs the outer clause there.  An `Exn` clause
+        runs after the `throw` has left every handler in the body, so it
+        reads the function's cell."""
+        if around is None:
+            return None
+        if around.in_type:
+            return _IN_A_TYPE
+        key = (around, cell)
+        if key not in self._places:
+            self._places[key] = (
+                self.place(around.outer, cell) or self._here(around, cell))
+        return self._places[key]
+
+    def _here(self, around: _Around, cell: Cell | None,
+              ) -> _StateFormPlace | None:
+        """:meth:`place`, for what *around* itself holds."""
+        node = around.holder
+        if isinstance(node, ast.AnonFn):
+            return _IN_A_CLOSURE
+        if not isinstance(node, ast.HandleExpr) or cell is None:
+            return None
+        own = self._cell_of(node.effect)
+        if own is None:
+            return None
+        handled = _handle_text(node)
+        if cells_may_coincide(cell, own):
+            return _hidden_by(
+                cell, own, f"inside {handled}", handled,
+                "The handler has a cell of its own, which hides the "
+                "function's until the handler ends.",
+                " the handler's cell is of that family and hides the "
+                "function's until the handler ends.")
+        hider = self._hider(node, cell) if around.in_clause else None
+        if hider is None:
+            return None
+        inner, other = hider
+        nested = _handle_text(inner)
+        runs = "A handler's clause runs where its operation is performed"
+        return _hidden_by(
+            cell, other, f"in a clause of {handled}, which encloses {nested}",
+            handled,
+            f"{runs}, and under {nested} the cell of that handler hides the "
+            f"function's.",
+            f", under {nested}, the cell of that handler hides the "
+            f"function's.",
+            f"{runs}.  ")
+
+    def _hider(self, node: ast.HandleExpr, cell: Cell,
+               ) -> tuple[ast.HandleExpr, Cell] | None:
+        """A handler in the handled body of *node* whose cell may be *cell*'s
+        family, with its cell."""
+        key = (id(node), cell)
+        if key not in self._hiders:
+            self._hiders[key] = None
+            for inner in self._nested.get(id(node), ()):
+                own = self._cell_of(inner.effect)
+                found = ((inner, own) if own is not None
+                         and cells_may_coincide(cell, own)
+                         else self._hider(inner, cell))
+                if found is not None:
+                    self._hiders[key] = found
+                    break
+        return self._hiders[key]
+
+
+def _handle_text(node: ast.HandleExpr) -> str:
+    return f"handle[{format_effect_ref_structural(node.effect)}]"
+
+
+def _hidden_by(cell: Cell, own: Cell, where: str, outside: str,
+               hides: str, at_one: str, runs: str = "") -> _StateFormPlace:
+    """The place *where* a handler's cell *own* hides *cell*, the function's.
+    Two families that differ are one only at some instantiation of a type
+    parameter (`cells_may_coincide`), and are said to be so."""
+    if cell.family == own.family:
+        return _StateFormPlace(where, _CANNOT_NAME, hides, outside)
+    return _StateFormPlace(
+        where, _MAY_HIDE,
+        f"{runs}A generic function is checked once for every instantiation, "
+        f"and at {instantiation_text(cell.type, own.type)}{at_one}", outside)
 
 
 # Widest `Available bindings:` table any diagnostic renders (#558).  The
@@ -2577,40 +2755,51 @@ class ExpressionsMixin:
         after the call, so a form is refused outside an ``ensures`` clause
         (E174, E175), where its effect has no state (E189), where the row
         does not declare its cell (E177), and where the clause cannot read
-        that cell (E191, :meth:`_state_form_place`).
+        that cell (E191, :meth:`_StateForms.place`).
+
+        Each form gets one diagnostic (#2113).  One outside every
+        ``ensures`` is refused for that alone: what it names is the next
+        question, once it is in one, and no change to the row makes it legal
+        where it is.  In an ``ensures``, E189 or E177 stands in place of E191:
+        where the function has no such cell, there is none to be hidden.
 
         Asked of each root the checker checks, *postcondition* being whether
         the root is an ``ensures`` clause, while the function's declared row
         is the row in force: before a handler or a closure in *root*
-        installs its own (#2113).  The forms are found by
-        :func:`~vera.obligations.cache.walk_nodes`, which reads every field
-        of every node, a type's predicate included, so none is missed for
-        the expression, or the type, it is written in."""
-        forms = [node for node in walk_nodes(root)
-                 if isinstance(node, (ast.OldExpr, ast.NewExpr))]
-        for expr in forms:
+        installs its own."""
+        found = _StateForms(root, self._state_cell)
+        for expr, around in found.forms:
             form = "old" if isinstance(expr, ast.OldExpr) else "new"
             if not postcondition:
                 self._refuse_outside_ensures(expr, form)
+                continue
             ei = self._resolve_effect_ref(expr.effect_ref)
             if ei is None or self._refuse_stateless_effect(expr, ei, form):
                 continue
-            place = (self._state_form_place(expr, root)
-                     if postcondition else None)
-            if self._refuse_undeclared_cell(expr, ei, form, place):
+            place = found.place(around, self._state_cell(expr.effect_ref))
+            shown = format_effect_ref_structural(expr.effect_ref)
+            fix = ""
+            if place is not None and place.outside is None:
+                fix = (f"Take {form}({shown}) out of the type, and state the "
+                       f"condition on the value in the ensures clause itself, "
+                       f"beside the binding.")
+            elif place is not None:
+                held = shown.removeprefix("State<").removesuffix(">")
+                fix = (f"Bind the value with a let in the ensures clause, "
+                       f"outside the {place.outside}, and use the binding "
+                       f"there: `let @{held} = {form}({shown});`.")
+            if self._refuse_undeclared_cell(expr, ei, form, fix):
                 continue
             if place is not None:
-                shown = format_effect_ref_structural(expr.effect_ref)
                 self._error(
                     expr,
-                    f"{form}({shown}) is written {place.where}, where it "
-                    f"cannot name the function's own cell.",
+                    f"{form}({shown}) is written {place.where}{place.fault}.",
                     rationale=(
                         f"{form}({shown}) is the value of the function's "
                         f"{shown} cell "
                         f"{'before' if form == 'old' else 'after'} the call. "
                         f"{place.why}"),
-                    fix=place.fix,
+                    fix=fix,
                     spec_ref='Chapter 7, Section 7.9.2 "State in Contracts"',
                     error_code="E191",
                 )
@@ -2652,84 +2841,6 @@ class ExpressionsMixin:
             error_code="E175",
         )
 
-    def _state_form_place(
-        self, expr: ast.OldExpr | ast.NewExpr, clause: ast.Node,
-    ) -> _StateFormPlace | None:
-        """Where in the ``ensures`` *clause* the form is, if the clause
-        cannot read the function's cell there: a type, a closure's body, or
-        where a handler's cell of the same family is the innermost.  The
-        outermost such place, which the value is bound outside of; a type
-        first, whose predicate reads no binding at all.
-
-        A handler's cell is the innermost in its handled body, and in its
-        own clauses, which run where the body performs their operations.
-        For that reason too it is the innermost in a clause of a `State`
-        handler whose body holds the other handler: an operation performed
-        under the inner cell runs the outer clause there.  A handler's
-        initial value is evaluated before its cell is set, and an `Exn`
-        clause after the `throw` has left every handler in the body, so both
-        read the function's cell."""
-        def holds(part: object) -> bool:
-            return any(node is expr for node in walk_nodes(part))
-
-        shown = format_effect_ref_structural(expr.effect_ref)
-        form = "old" if isinstance(expr, ast.OldExpr) else "new"
-        cell = self._state_cell(expr.effect_ref)
-        around = [node for node in walk_nodes(clause) if isinstance(
-            node, (ast.TypeExpr, ast.AnonFn, ast.HandleExpr)) and holds(node)]
-        if any(isinstance(node, ast.TypeExpr) for node in around):
-            return _StateFormPlace(
-                "in a type",
-                "A refinement predicate says which values a type holds, and "
-                "the value it refines is all it reads, so it reads no cell.",
-                f"Take {form}({shown}) out of the type, and state the "
-                f"condition on the value in the ensures clause itself, "
-                f"beside the binding.")
-        held = shown.removeprefix("State<").removesuffix(">")
-
-        def bound_outside(what: str) -> str:
-            return (f"Bind the value with a let in the ensures clause, "
-                    f"outside the {what}, and use the binding there: "
-                    f"`let @{held} = {form}({shown});`.")
-
-        for node in around:
-            if isinstance(node, ast.AnonFn):
-                return _StateFormPlace(
-                    "in the body of an anonymous function",
-                    "The body of an anonymous function runs under the row it "
-                    "declares, wherever it is applied, and not in the "
-                    "clause, so it reads no cell of the function's.",
-                    bound_outside("anonymous function"))
-            if not isinstance(node, ast.HandleExpr):
-                continue
-            own = self._state_cell(node.effect)
-            in_clause = holds(node.clauses)
-            if own is None or not (in_clause or holds(node.body)):
-                continue
-            handled = f"handle[{format_effect_ref_structural(node.effect)}]"
-            fix = bound_outside(handled)
-            if cell is not None and cells_may_coincide(cell, own):
-                return _StateFormPlace(
-                    f"inside {handled}",
-                    "The handler has a cell of its own, which hides the "
-                    "function's until the handler ends.", fix)
-            if not in_clause or cell is None:
-                continue
-            for inner in walk_nodes(node.body):
-                if not isinstance(inner, ast.HandleExpr):
-                    continue
-                other = self._state_cell(inner.effect)
-                if other is None or not cells_may_coincide(cell, other):
-                    continue
-                nested = (
-                    f"handle[{format_effect_ref_structural(inner.effect)}]")
-                return _StateFormPlace(
-                    f"in a clause of {handled}, which encloses {nested}",
-                    f"A handler's clause runs where its operation is "
-                    f"performed, and under {nested} the cell of that handler "
-                    f"hides the function's.", fix)
-        return None
-
     def _state_cell(self, ref: ast.EffectRefNode) -> Cell | None:
         """The cell the reference *ref* names, as `vera.lowering`'s rule 5
         compares two, or ``None`` where it names none: an effect other than
@@ -2765,17 +2876,16 @@ class ExpressionsMixin:
         rendering expands an alias and elides a refinement's predicate
         (`State<{@Int | ...}>` does not parse), and canonical form drops a
         match arm's redundant block (`0 -> { true }` reads back as
-        `0 -> true`, another cell).  With no function around the form (a
-        refinement or invariant in a declaration, already refused by E174 or
-        E175) there is no row, and the fix is the one for a row with no
-        cell."""
+        `0 -> true`, another cell).  The form is in an ``ensures`` clause, so a
+        function is around it: one in a declaration's refinement or
+        invariant is E174 or E175 and is not asked about."""
         if ei.name == "State" or self.env.lookup_effect(ei.name) is None:
             # `State`'s cell, or a name no effect in scope declares (effect
             # declarations are module-local, spec §8.4.1, and a row naming
             # one is refused, E338 or an unknown effect): the row's E177 or
             # that refusal is the error behind it.
             return False
-        row = self._fn_scope_stack[-1].effect if self._fn_scope_stack else None
+        row = self._fn_scope_stack[-1].effect
         cells = sorted(
             format_effect_ref_structural(r)
             for r in (row.effects if isinstance(row, ast.EffectSet) else ())
@@ -2808,7 +2918,7 @@ class ExpressionsMixin:
 
     def _refuse_undeclared_cell(
         self, expr: ast.OldExpr | ast.NewExpr, ei: EffectInstance, form: str,
-        place: _StateFormPlace | None,
+        move: str,
     ) -> bool:
         """Refuse an ``old()`` / ``new()`` naming an effect the row omits
         (#1298), and return whether it did.
@@ -2826,9 +2936,9 @@ class ExpressionsMixin:
         that row where :meth:`_check_state_forms` asks, before any handler
         or closure of the clause is entered; read where the form is typed,
         it was the row a `handle` in the clause extends, which let through a
-        cell only that handler has (#2113).  *place* is where the form is,
-        if the clause cannot read a cell there: the fix is then in two
-        steps.
+        cell only that handler has (#2113).  *move* is E191's fix, where
+        the clause cannot read a cell where the form is: the fix is then in
+        two steps.
         """
         row = self.env.current_effect_row
         if row is None:
@@ -2848,19 +2958,10 @@ class ExpressionsMixin:
         # resolved effect's rendering expands an alias and elides a
         # refinement's predicate (`State<{@Int | ...}>` does not parse), and
         # the fix is pasted.
-        written: ast.EffectRow | None = (
-            self._fn_scope_stack[-1].effect if self._fn_scope_stack else None)
-
-        def _render(e: EffectInstance) -> str:
-            if not e.type_args:
-                return e.name
-            return f"{e.name}<{', '.join(pretty_type(a) for a in e.type_args)}>"
-
+        written = self._fn_scope_stack[-1].effect
         named = format_effect_ref_structural(expr.effect_ref)
         refs = ([format_effect_ref_structural(r) for r in written.effects]
-                if isinstance(written, ast.EffectSet)
-                else [] if written is not None
-                else [_render(e) for e in declared])
+                if isinstance(written, ast.EffectSet) else [])
         have = ", ".join(sorted(refs)) or "pure"
         row_text = ", ".join([*refs, named])
         self._error(
@@ -2877,7 +2978,7 @@ class ExpressionsMixin:
             fix=(
                 f"Add {named} to the effects row — effects(<{row_text}>) — or "
                 f"name a family the row already declares."
-                + (f"  {place.fix}" if place is not None else "")
+                + (f"  {move}" if move else "")
             ),
             spec_ref='Chapter 7, Section 7.9 "Effect-Contract Interaction"',
             error_code="E177",
