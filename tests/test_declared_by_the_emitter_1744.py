@@ -340,7 +340,11 @@ public fn keep(@Int -> @Int)
 {
   @Int.0
 }
-""" + under_handler("keep(@Int.0)", params="@Int", returns="Int")
+"""
+
+#: What runs `keep`, whose row leaves the cell unhandled.  Its handler uses
+#: the cell too, so a test of what declares the cell compiles `keep` alone.
+_KEEPS = under_handler("keep(@Int.0)", params="@Int", returns="Int")
 
 _NEW_ONLY = _OLD_ONLY.replace("old(State<Int>)", "new(State<Int>)")
 
@@ -351,7 +355,7 @@ def test_an_old_snapshot_alone_declares_its_cell(tmp_path: Path) -> None:
     compiled = pipeline.compile(_OLD_ONLY)
     assert compiled.ok, [d.format() for d in compiled.diagnostics]
     assert _cells(compiled.wat) == ({"Int"}, {"Int"})
-    ran = pipeline.cli("run", _write(tmp_path, _OLD_ONLY), "--", "3")
+    ran = pipeline.cli("run", _write(tmp_path, _OLD_ONLY + _KEEPS), "--", "3")
     assert (ran.returncode, ran.stdout.strip()) == (0, "3"), ran.stderr
 
 
@@ -361,7 +365,7 @@ def test_a_new_read_alone_declares_its_cell(tmp_path: Path) -> None:
     compiled = pipeline.compile(_NEW_ONLY)
     assert compiled.ok, [d.format() for d in compiled.diagnostics]
     assert _cells(compiled.wat) == ({"Int"}, {"Int"})
-    ran = pipeline.cli("run", _write(tmp_path, _NEW_ONLY), "--", "3")
+    ran = pipeline.cli("run", _write(tmp_path, _NEW_ONLY + _KEEPS), "--", "3")
     assert (ran.returncode, ran.stdout.strip()) == (0, "3"), ran.stderr
 
 
@@ -393,13 +397,11 @@ def test_a_throw_alone_declares_its_tag(tmp_path: Path) -> None:
     assert (ran.returncode, ran.stdout) == (0, "ok\n"), ran.stderr
 
 
-_KEEPS = under_handler("keep(@Int.0)", params="@Int", returns="Int")
-
 _ROW_BARE = _fn("keep", "@Int", "Int", "<State<Int>>",
-                "put(@Int.0);\nget(())") + _KEEPS
+                "put(@Int.0);\nget(())")
 
 _ROW_QUALIFIED = _fn("keep", "@Int", "Int", "<State<Int>>",
-                     "State.put(@Int.0);\nState.get(())") + _KEEPS
+                     "State.put(@Int.0);\nState.get(())")
 
 _CATCH_ONLY = _fn("keep", "@Int", "Int", "pure", _exn("0", "@Int.0 + 1"))
 
@@ -416,7 +418,7 @@ def test_a_row_s_bare_operations_declare_its_cell(tmp_path: Path) -> None:
     compiled = pipeline.compile(_ROW_BARE)
     assert compiled.ok, [d.format() for d in compiled.diagnostics]
     assert _cells(compiled.wat) == ({"Int"}, {"Int"})
-    ran = pipeline.cli("run", _write(tmp_path, _ROW_BARE), "--", "4")
+    ran = pipeline.cli("run", _write(tmp_path, _ROW_BARE + _KEEPS), "--", "4")
     assert (ran.returncode, ran.stdout.strip()) == (0, "4"), ran.stderr
 
 
@@ -426,7 +428,7 @@ def test_a_row_s_qualified_operations_declare_its_cell(tmp_path: Path) -> None:
     compiled = pipeline.compile(_ROW_QUALIFIED)
     assert compiled.ok, [d.format() for d in compiled.diagnostics]
     assert _cells(compiled.wat) == ({"Int"}, {"Int"})
-    ran = pipeline.cli("run", _write(tmp_path, _ROW_QUALIFIED), "--", "4")
+    ran = pipeline.cli("run", _write(tmp_path, _ROW_QUALIFIED + _KEEPS), "--", "4")
     assert (ran.returncode, ran.stdout.strip()) == (0, "4"), ran.stderr
 
 

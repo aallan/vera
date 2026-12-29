@@ -697,15 +697,39 @@ _WAT_FUNC_IMPORT_RE = re.compile(
 )
 
 
-# #1900: what a module's text holds, read token by token.  A string (a data
-# segment, an import or export name), a comment and an identifier are each
-# consumed whole, so text inside them that looks like an instruction is
-# never read as one; only what is left can match `instr`.  A block comment
-# is read to its first `;)`: the compiler nests none.
+# What a module's text holds that is not its code: a string (a data segment,
+# an import or export name, a custom section) and a comment, each matched
+# whole.  Any of them may hold the program's own text, which can spell an
+# instruction or a name of the runtime's.  A block comment is read to its
+# first `;)`: the compiler nests none.
+_WAT_NOT_CODE = r'"(?:[^"\\]|\\.)*"|;;[^\n]*|\(;.*?;\)'
+_WAT_NOT_CODE_RE = re.compile(_WAT_NOT_CODE, re.DOTALL)
+
+
+def names_in_code(wat: str, name: str) -> bool:
+    """Whether the code of *wat* holds the identifier ``$name``: one a
+    string or a comment holds is text (#2112)."""
+    return _code_holds(wat, rf"(?<![^\s()])\${re.escape(name)}", name)
+
+
+def calls_function(wat: str, name: str) -> bool:
+    """Whether the code of *wat* calls ``$name``, as `names_in_code` reads
+    it."""
+    return _code_holds(wat, rf"call \${re.escape(name)}", name)
+
+
+def _code_holds(wat: str, pattern: str, name: str) -> bool:
+    # Most text spells the name nowhere, and is not read token by token.
+    return f"${name}" in wat and re.search(
+        pattern + r"(?![^\s()])",
+        _WAT_NOT_CODE_RE.sub(" ", wat)) is not None
+
+
+# #1900: a module's text, read token by token.  What is not code and an
+# identifier are each consumed whole, so text inside them that looks like an
+# instruction is never read as one; only what is left can match `instr`.
 _WAT_MEMORY_SCAN_RE = re.compile(
-    r'"(?:[^"\\]|\\.)*"'
-    r"|;;[^\n]*"
-    r"|\(;.*?;\)"
+    _WAT_NOT_CODE +
     r"|\$[^\s()]+"
     r"|(?P<instr>(?<![\w.])(?:"
     r"(?:i32|i64|f32|f64|v128)\.(?:load|store)\w*"
@@ -860,7 +884,7 @@ class AssemblyMixin:
         # `"EOF"` is interned here, before the data segments are written.
         byte_result = (
             self._emit_host_byte_result()
-            if any(f"call ${HOST_BYTE_RESULT}" in text
+            if any(calls_function(text, HOST_BYTE_RESULT)
                    for text in (*functions, *self._closure_fns_wat))
             else None
         )
@@ -1133,12 +1157,13 @@ class AssemblyMixin:
 
         # The runtime's extension and its byte copy, which the built-ins
         # and the runtime functions call (`_emit_extend`, `_copy`): held
-        # by the module that calls them, read from the text as the memory
+        # by the module that calls them, read from the code as the memory
         # below is, so no emitter has a flag to set.
-        calls_extend = any("call $extend" in part for part in parts)
+        calls_extend = any(calls_function(part, "extend") for part in parts)
         if calls_extend:
             parts.append(_emit_extend())
-        if calls_extend or any("call $copy" in part for part in parts):
+        if calls_extend or any(
+                calls_function(part, "copy") for part in parts):
             parts.append(_copy())
 
         # #1900: the module declares memory when its text holds an

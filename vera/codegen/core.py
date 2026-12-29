@@ -2041,13 +2041,23 @@ class CodeGenerator(
         must never reach the reader (the name is a WASM detail, not a
         spelling the user is asked to know).  The compiler has four exits
         and a diagnostic can be appended from any pass along the way, so the
-        strip is done ONCE here, over the whole stream, rather than at each
-        of the dozens of appends.
+        strip is one pass over every diagnostic (`_spell_diagnostics`),
+        rather than at each of the dozens of appends.  It runs here, and
+        before the module is assembled, whose record of unexported functions
+        holds the text of some of them (#2112).
         """
         result = self._compile_program(self._typed.program)
-        self._unmangle_fn_names(result.diagnostics)
+        self._spell_diagnostics()
         result.fn_display_names = dict(self._fn_display_names)
         return result
+
+    def _spell_diagnostics(self) -> None:
+        """Spell every diagnostic code generation holds as a reader writes
+        it: the stream, and the refusals to run a function, which are in it
+        nowhere (`_is_exported`).  A text with no link name is left alone,
+        so a second run changes nothing."""
+        self._unmangle_fn_names(
+            [*self.diagnostics, *self._unhandled_state_fns.values()])
 
     def _unmangle_fn_names(self, diagnostics: list[Diagnostic]) -> None:
         """Spell every link name in *diagnostics* as it is declared (#1694):
@@ -2773,7 +2783,9 @@ class CodeGenerator(
 
         # #2112: every public function the module does not export, with the
         # reason: the one record `CompileResult.dropped_fns` publishes and
-        # the module's own `UNEXPORTED_SECTION` is written from.
+        # the module's own `UNEXPORTED_SECTION` is written from, so the text
+        # is the reader's before either takes it.
+        self._spell_diagnostics()
         self._dropped_fns = self._user_dropped_fns(
             exports, [*(name for name, visibility in fn_visibility.items()
                         if visibility == "public"

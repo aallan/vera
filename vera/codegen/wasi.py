@@ -71,6 +71,7 @@ from vera.builtins import (
 )
 from vera.codegen.api import (
     dropped_entry_message, private_entry, refused_entry)
+from vera.codegen.assembly import names_in_code
 from vera.codegen.function_table import FunctionTable, extend_core_table
 from vera.prelude import HOST_CALLED
 from vera.trap_registry import TRAP_KINDS, signal_instructions
@@ -869,7 +870,7 @@ def _transform_main(
         if m:
             main_fn_line = line
             main_symbol = m.group(1)
-        if "$gc_wrap_base" in line:
+        if names_in_code(line, "gc_wrap_base"):
             raise RuntimeError(
                 "wrap-table region present despite the family gate — "
                 "wasi-p2 arena layout does not handle it"

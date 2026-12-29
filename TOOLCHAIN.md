@@ -326,8 +326,9 @@ wrong, but *runs* wrong), the WAT is the ground truth of what was emitted.
 the browser runtime; it refuses to write the bundle when `main` was dropped,
 since the generated `index.html` calls `main()` on load. A compile that declares
 a public non-generic function and then exports nothing at all exits nonzero, since
-the module has no entry point. A file of private helpers, or a cross-module
-generic library, still compiles successfully with no exports.
+the module has no entry point. A file of private helpers, a cross-module generic
+library, or a library whose public functions all name `State<T>` in their rows
+still compiles successfully with no exports.
 
 ```bash
 vera compile --target wasi-p2 file.vera    # emit a WASI Preview 2 component (IO and Random)

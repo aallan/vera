@@ -43,16 +43,22 @@ from tests.test_state_cell_rooting_2105 import _CHURN, TYPES, Value
 from tests.test_wasi_target import _serve_request, _WasmtimeServe
 from vera import types
 from vera.codegen import execute
+from vera.codegen.assembly import calls_function, names_in_code
 from vera.codegen.wasi import emit_wasi_component
 from vera.lowering import state_cell_type_lowerable
 from vera.runtime.server import make_server
 
 pytestmark = pytest.mark.matrix(decides=[
     "vera/browser/runtime.mjs",
+    "vera/checker/control.py",
+    "vera/cli.py",
     "vera/codegen/api.py",
     "vera/codegen/assembly.py",
     "vera/codegen/core.py",
+    "vera/codegen/wasi.py",
     "vera/command_errors.py",
+    "vera/runtime/server.py",
+    "vera/tester.py",
     "vera/wasm/calls_handlers.py",
 ])
 
@@ -133,7 +139,15 @@ def _by_run(v: Value, handled: bool, tmp_path: Path, *flags: str) -> str:
 
 
 def _by_wasi(v: Value, handled: bool, tmp_path: Path) -> str:
-    return _by_run(v, handled, tmp_path, "--target", "wasi-p2")
+    ran = _by_run(v, handled, tmp_path, "--target", "wasi-p2")
+    if handled:
+        return ran
+    # The command refuses before it writes a component, and so does the
+    # writer, which any caller of the Python API reaches.
+    with pytest.raises(ValueError) as refused:
+        emit_wasi_component(_compiled(_main(v, handled)).result)
+    assert "[E914]" in ran
+    return str(refused.value)
 
 
 def _by_test(v: Value, handled: bool, tmp_path: Path) -> str:
@@ -875,3 +889,122 @@ def test_repro_2112_a_reset_leaves_a_handled_program_running(
         capture_output=True, text=True, encoding="utf-8", timeout=60,
         check=False)
     assert (done.returncode, done.stdout) == (0, "42"), done.stderr
+
+
+# =====================================================================
+# Text in the module is not its code
+# =====================================================================
+
+def _quotes(text: str, where: str) -> str:
+    """A program that allocates nothing, copies nothing and holds *text*
+    as a string of the module: in the record of a function it does not
+    export, in a cell's export name, or as data."""
+    cell = f'{{ @Int | string_length("{text}") > 0 }}'
+    if where == "record":
+        return (_public("f(@Unit -> @Int)", f"<State<{cell}>>", "get(())")
+                + "\n" + _public("main(@Unit -> @Unit)", "<IO>",
+                                 'IO.print("7")'))
+    if where == "export":
+        return (f"type Cell = {cell};\n\n" + _public(
+            "main(@Unit -> @Unit)", "<IO>",
+            "handle[State<Cell>](@Cell = 7) { "
+            "get(@Unit) -> { resume(@Cell.0) }, "
+            'put(@Cell) -> { resume(()) } } in { IO.print("7") }'))
+    return _public("main(@Unit -> @Unit)", "<IO>", f'IO.print("{text}")')
+
+
+_PLACES = ("record", "export", "data")
+
+
+@pytest.mark.parametrize("where", _PLACES)
+@pytest.mark.parametrize("helper", ["extend", "copy"])
+def test_repro_2112_a_helper_a_string_names_is_not_called(
+        helper: str, where: str, tmp_path: Path) -> None:
+    """84994749 reads the module's strings as code.  `call $extend` in one
+    adds `$extend` with no allocator beneath it, and the module does not
+    assemble; `call $copy` adds a function nothing calls."""
+    text = f"call ${helper}"
+    source = _quotes(text, where)
+    compiled = _compiled(source)
+    assert text in compiled.wat, "the module does not hold the text"
+    assert f"(func ${helper} " not in compiled.wat
+    assert _run(source, tmp_path).stdout.strip() == (
+        text if where == "data" else "7")
+
+
+@pytest.mark.parametrize("where", _PLACES)
+def test_repro_2112_a_component_reads_no_string_as_its_wrap_table(
+        where: str, tmp_path: Path) -> None:
+    """84994749 ends in a RuntimeError: the component's writer looks for the
+    global of a table it does not place, and finds the text."""
+    text = "global.get $gc_wrap_base"
+    ran = _run(_quotes(text, where), tmp_path, "--target", "wasi-p2")
+    assert (ran.returncode, ran.stdout.strip()) == (
+        0, text if where == "data" else "7"), ran.stderr
+
+
+def test_repro_2112_a_name_is_read_from_code_alone() -> None:
+    for text in ('(data "global.get $copy")', "nop ;; $copy",
+                 "call $f$copy", "call $copy$f"):
+        assert not names_in_code(text, "copy"), text
+    for text in ("global.get $copy", "(global $copy i32)"):
+        assert names_in_code(text, "copy"), text
+    for text in ('(data (i32.const 0) "call $copy")',
+                 r'(data (i32.const 0) "\22call $copy")',
+                 "nop ;; call $copy", "nop (; call $copy ;)",
+                 "call $copy_all", "call $f$copy"):
+        assert not calls_function(text, "copy"), text
+    for text in ("call $copy", "(call $copy)", "return_call $copy",
+                 '(data "call $copy") call $copy', "nop ;; x\ncall $copy"):
+        assert calls_function(text, "copy"), text
+
+
+# =====================================================================
+# Names in a reason are the source's
+# =====================================================================
+
+_LIB_BOX = ("module lib;\n\n" + _BOX.replace("private", "public") + _public(
+    "unbox(@Box -> @Int)", "pure",
+    "match @Box.0 { MkBox(@Int) -> @Int.0 }"))
+
+
+def _record_in(wasm: bytes) -> dict[str, str]:
+    record = json.loads(_custom_sections(wasm)["vera.unexported"])
+    assert isinstance(record, dict)
+    return record
+
+
+def test_repro_2112_the_fix_for_an_imported_type_runs(tmp_path: Path) -> None:
+    """84994749 writes the type's link name, `mod$lib$Box`, which no program
+    can: the reason is in neither `diagnostics` nor the pass over them."""
+    main = "import lib(Box, MkBox, unbox);\n\n" + _public(
+        "main(@Unit -> @Int)", "<State<Box>>", "unbox(get(()))")
+    entry = pipeline.write_tree(
+        tmp_path, {"main.vera": main, "lib.vera": _LIB_BOX})
+    refused = pipeline.cli("run", entry).stderr
+    assert "leaves `State<Box>` unhandled" in refused
+    fixed = _fix_applied(main, "main", refused, Box="MkBox(5)")
+    entry.write_text(fixed, encoding="utf-8")
+    ran = pipeline.cli("run", entry)
+    assert (ran.returncode, ran.stdout) == (0, "5\n"), (fixed, ran.stderr)
+
+
+def test_repro_2112_no_reason_holds_a_link_name(tmp_path: Path) -> None:
+    """Whichever diagnostic the reason is: `peek`'s is E914, `calls`' is the
+    E620 that names the function it calls.  The module's copy is written
+    from the spelled text, so it and Python's are the same."""
+    lib = _LIB_BOX + "\n" + _NEVER.replace("fn uses", "fn uses_never")
+    main = "import lib(Box, MkBox, unbox, uses_never);\n\n" + _public(
+        "peek(@Unit -> @Int)", "<State<Box>>", "unbox(get(()))") + "\n" + (
+        _public("calls(@Unit -> @Int)", "<Exn<Int>>", "uses_never(())"))
+    entry = pipeline.write_tree(
+        tmp_path, {"main.vera": main, "lib.vera": lib})
+    result = pipeline.compile(entry).result
+    record = _record_in(result.wasm_bytes)
+    assert set(record) == set(result.dropped_fns) == {"peek", "calls"}
+    assert "'uses_never'" in record["calls"]
+    for name, reason in result.dropped_fns.items():
+        assert reason is not None
+        assert "mod$" not in record[name], record[name]
+        assert "mod$" not in reason.format(), reason.format()
+        assert reason.description in record[name]

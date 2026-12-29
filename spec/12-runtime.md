@@ -18,11 +18,13 @@ A compiled Vera module is a standalone WASM module containing:
 
 ### 12.2.1 Exports
 
-Every compilable `public` top-level function is exported by name; a `private` function is compiled into the module but not exported. The entry point for `vera run` is resolved as follows:
+Every compilable `public` top-level function is exported by name, unless it leaves `State<T>` unhandled: such a function, like a `private` one, is compiled into the module but not exported (Section 12.3.3). The entry point for `vera run` is resolved as follows:
 
 1. If `--fn <name>` is provided, call that function.
 2. Otherwise, if a `public` function named `main` exists, call `main`.
 3. Otherwise, call the first exported function.
+
+A function that step 1 or 2 names and the module does not export is refused, and no other function is called in its place: `main` with `State<T>` unhandled is `E914` (Section 12.3.3).
 
 Functions the backend cannot compile are dropped with an E6xx warning and do not appear in the module's exports: an unsupported parameter or return type, body expression, effect, or `State`/`Exn` type argument, or a call to a function that was itself dropped (E620). `Array<T>` parameters and return values are supported, as `(ptr, len)` pairs. Functions with `String` parameters are supported: the compiler emits a bump allocator and the host CLI allocates string arguments in linear memory before calling the function.
 
@@ -114,7 +116,7 @@ The linker registers host functions before instantiation:
 After instantiation, the runtime resolves the function to call:
 
 1. If `--fn <name>` is specified, look up `name` in the module's exports. A private function is refused as private, and any other the module does not export for the reason it is not exported.
-2. Otherwise, look up `main`.
+2. Otherwise, look up `main`. A public `main` the module does not export is refused in the same way.
 3. Otherwise, use the first export. A private `main` is no export, so a program with one and another public function runs that function, and `vera run` says so.
 4. If no exports exist, raise an error. It says so where `main` is private, and `vera run` lists each function the program declares with the reason no host can call it.
 
@@ -310,7 +312,7 @@ A byte held from a console key is returned before the console is read again, by 
 
 **State cells:** The module holds one mutable global per concrete `State<T>` type, and no host holds a cell. The global is the current cell: `get` reads it and `put` writes it. A cell has no default value: its first value is the one a handler in the program gives (Chapter 7, Section 7.5.1). WebAssembly requires an initialiser on a global, so each has `const 0`. That is no value of the cell, and no program can read it: every `get` runs under a handler, which has set the global.
 
-**The exported global:** The module exports each cell's global, for an embedder or a debugger to read. The reference runtime and the browser runtime do not report it or set it: a program gives a value out by returning it or printing it. The global's value is the live cell during a call, and after a call that ended at `IO.exit` or at a trap. After a call that returns it has no meaning. A host MUST NOT write it.
+**The exported global:** The module exports each cell's global, for an embedder or a debugger to read. The reference runtime and the browser runtime do not report it or set it: a program gives a value out by returning it or printing it. The global's value is a live cell only while a handler of the cell is active, and is then the innermost one's: during the handled body, and after a call that ended at `IO.exit` or at a trap inside it. At any other time it has no meaning: before a handler and after one, whether the call returned or ended at an `IO.exit` or a trap there. A host MUST NOT write it.
 
 **Type mapping:**
 | Vera State Type | WASM Type |

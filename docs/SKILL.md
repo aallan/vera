@@ -245,7 +245,7 @@ private fn use_fn(@IntToInt, @Int -> @Int)
 
 Every top-level `fn` and `data` declaration **must** have an explicit visibility modifier. There is no default visibility -- omitting it is an error.
 
-- `public` -- the declaration is visible to other modules that import this one. Only `public` functions are exported as WASM entry points (callable via `vera run`). Use for library APIs, exported functions, and program entry points.
+- `public` -- the declaration is visible to other modules that import this one. Only `public` functions are exported as WASM entry points (callable via `vera run`), and one whose row names `State<T>` is not (`E914`). Use for library APIs, exported functions, and program entry points.
 - `private` -- the declaration is only visible within the current file/module. Private functions compile but are not WASM exports. Use for internal helpers.
 
 ```vera
@@ -2070,7 +2070,7 @@ Imported functions can be called by name (bare calls): `import vera.math(magnitu
 
 Imported function contracts are verified at call sites by the SMT solver. Preconditions of imported functions are checked at each call site; postconditions are assumed. This means `magnitude(x)` with `ensures(@Int.result >= 0)` lets the caller rely on the result being non-negative.
 
-Cross-module compilation uses a flattening strategy: imported function bodies are compiled into the same WASM module as the importing program. The result is a single self-contained `.wasm` binary. Imported functions are internal (not exported); only the importing program's `public` functions are WASM exports.
+Cross-module compilation uses a flattening strategy: imported function bodies are compiled into the same WASM module as the importing program. The result is a single self-contained `.wasm` binary. Imported functions are internal (not exported); only the importing program's `public` functions are WASM exports, except one whose row names `State<T>` (`E914`).
 
 If two of a namespace's imports supply the same bare name, `vera check` refuses it (E155 for a function, E156 for a data type, E157 for a constructor), reported at the second supplying import, in whichever file holds the clash. Resolve it either by narrowing one import (`import m(other_name);`) so a single supplier remains, or by declaring the name locally and reaching the imports with the module-qualified form (`m::name(...)`): the local declaration takes every bare use, and each qualified call reaches its own module. Every module declaration is compiled under its own internal name, so two modules' same-named functions, data types and constructors never collide in the compiled program. Two modules' same-named data types are two types: a value of one passed where the other is expected (`bone(aone(6))`, with `liba`'s `aone(@Int -> @Shape)` and `libb`'s `bone(@Shape -> @Int)`) is refused at check as an ordinary type mismatch (E202 for an argument, E314 for a pattern), whose message names both owners (`liba.Shape`, `libb.Shape`). Declare the type once, in one module, and import it in the other, and the value crosses.
 
