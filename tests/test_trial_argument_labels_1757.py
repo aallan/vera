@@ -66,14 +66,15 @@ SHAPES: dict[str, tuple[tuple[str, str, int | bool | str], ...]] = {
 
 REPORTS = ("text", "json", "refutation")
 
-#: Every trial fails this `ensures`, which the verifier leaves to Tier 3, so
-#: every trial is reported with its arguments.  `Cnt` is the alias row's.
+#: Every trial fails this `ensures`, which the verifier leaves to Tier 3 (a
+#: call that returns an array has no known value, spec §6.4.2), so every trial
+#: is reported with its arguments.  `Cnt` is the alias row's.
 _FAILING = """\
 type Cnt = Nat;
 
 public fn f({params} -> @Int)
   requires({pins})
-  ensures(string_length(int_to_string(@Int.result)) == 99)
+  ensures(array_length(string_chars(int_to_string(@Int.result))) == 99)
   effects(pure)
 {{
   0
@@ -224,7 +225,7 @@ def test_the_names_are_de_bruijn_indices() -> None:
 _REPRO = """\
 public fn pair(@Nat, @Nat -> @Int)
   requires(@Nat.1 <= 0 && @Nat.0 >= 5 && @Nat.0 <= 9)
-  ensures(string_length(int_to_string(@Int.result)) == 99)
+  ensures(array_length(string_chars(int_to_string(@Int.result))) == 99)
   effects(pure)
 {
   0

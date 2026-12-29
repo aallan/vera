@@ -659,17 +659,13 @@ def test_a_literal_cell(name: str, index: int, runtime: str,
                         tmp_path_factory: pytest.TempPathFactory) -> None:
     """Literal arguments: the verifier decides the call exactly as the
     clause does (proved, or E501), and the run agrees.  A clause that calls
-    a library function, which the verifier reads only through its
-    `ensures(true)`, is neither proved nor refuted over literals either
-    (E532): the run decides it (#509)."""
+    a library function is decided too: the verifier has the value the
+    function returns for known arguments (spec §6.4.2)."""
     a = tuples(name)[index]
     want = oracle(name, a)
     statuses, compiled = _literal_route(name, index // _CHUNK)
     fn = f"c{index % _CHUNK}"
-    if _reads_the_library(name):
-        verdict = "tier3/E532"
-    else:
-        verdict = "violated/E501" if want.kind == "refused" else "verified"
+    verdict = "violated/E501" if want.kind == "refused" else "verified"
     assert statuses.get(fn) == [verdict], (a, statuses.get(fn))
     if want.kind == "large":
         return

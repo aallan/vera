@@ -316,11 +316,12 @@ _TRIAL_TYPES: dict[str, tuple[str, str, str, object]] = {
 def _trial_program(ty: str, *, proved: bool) -> str:
     param, pin, _, _ = _TRIAL_TYPES[ty]
     if not proved:
-        # Tier 3 by an `ensures` the verifier cannot state.
+        # Tier 3 by an `ensures` the verifier cannot state: a call that
+        # returns an array has no known value (spec §6.4.2).
         return f"""\
 public fn f({param} -> @Int)
   requires({pin})
-  ensures(string_length(int_to_string(@Int.result)) == 99)
+  ensures(array_length(string_chars(int_to_string(@Int.result))) == 99)
   effects(pure)
 {{
   0
@@ -430,7 +431,7 @@ def test_repro_1768_reported_program(tmp_path: Path) -> None:
     path.write_text("""\
 public fn f(@Int, @Bool, @Int -> @Int)
   requires(@Int.1 == -51 && @Bool.0 && @Int.0 == -53)
-  ensures(string_length(int_to_string(@Int.result)) == 99)
+  ensures(array_length(string_chars(int_to_string(@Int.result))) == 99)
   effects(pure)
 {
   0

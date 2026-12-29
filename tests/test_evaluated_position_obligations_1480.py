@@ -4007,6 +4007,41 @@ def _adds_to_the_solver(node: object) -> bool:
             and f.value.attr == "solver")
 
 
+def _adds_outside_the_premises_scope(path: str, name: str) -> list[str]:
+    """Each `solver.add` of the function *name* in *path* that no
+    `with self._premises(...)` encloses."""
+    import pathlib
+
+    text = (pathlib.Path(__file__).resolve().parent.parent / path).read_text(
+        encoding="utf-8")
+    tree = _pyast.parse(text)
+    parents: dict[object, object] = {}
+    for node in _pyast.walk(tree):
+        for child in _pyast.iter_child_nodes(node):
+            parents[child] = node
+
+    def scoped(node: object) -> bool:
+        return isinstance(node, _pyast.With) and any(
+            isinstance(item.context_expr, _pyast.Call)
+            and isinstance(item.context_expr.func, _pyast.Attribute)
+            and item.context_expr.func.attr == "_premises"
+            for item in node.items)
+
+    outside: list[str] = []
+    for node in _pyast.walk(tree):
+        if not (isinstance(node, _pyast.Call) and _adds_to_the_solver(node)):
+            continue
+        inside = False
+        up = parents.get(node)
+        while up is not None and not isinstance(up, _pyast.FunctionDef):
+            inside = inside or scoped(up)
+            up = parents.get(up)
+        if (isinstance(up, _pyast.FunctionDef) and up.name == name
+                and not inside):
+            outside.append(_pyast.unparse(node))
+    return outside
+
+
 def test_every_assumption_is_stated_over_the_projections() -> None:
     """The solver's base context is written only by `SmtContext.assume`,
     which states a guarded binder's fresh value as its projection; the other
@@ -4019,14 +4054,19 @@ def test_every_assumption_is_stated_over_the_projections() -> None:
     }
     # `_premises` holds one refutation's premises and `_chosen_for_a_stand_in`
     # its probes (#1696), each inside the scope `_premises` pushes;
-    # `_attempt_refutation` adds the negated goal there (#2013).
+    # `_attempt_refutation` adds the negated goal there (#2013), and
+    # `_known_verdict` the goal at the known values (#509).
     assert set(writers) == {"smt.assume", "smt._attempt_refutation",
+                            "smt._known_verdict",
                             "smt._premises", "smt._chosen_for_a_stand_in",
                             "verifier._full_premises_satisfiable"}, set(
         writers)
     for query in ("smt._premises", "smt._chosen_for_a_stand_in",
                   "verifier._full_premises_satisfiable"):
         assert "solver.push()" in writers[query], query
+    for query in ("_attempt_refutation", "_known_verdict"):
+        assert _adds_outside_the_premises_scope(
+            "vera/smt.py", query) == [], query
 
 
 # ---------------------------------------------------------------------

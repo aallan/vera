@@ -45,8 +45,7 @@ import pytest
 from tests import pipeline
 from tests.kept import kept
 from tests.node_helpers import harness_command, needs_node as _needs_node
-from vera.builtin_domains import clause_calls
-from vera.builtins import BUILTINS, Prelude
+from vera.builtins import BUILTINS
 from vera.types import PrimitiveType
 
 pytestmark = pytest.mark.matrix(decides=[
@@ -81,14 +80,6 @@ PAD_PRE = _pre("string_pad_start")
 RANGE_PRE = _pre("array_range")
 CHAR_PRE = _pre("string_char_code")
 SLICE_PRE = _pre("string_slice")
-
-
-def _never_decided(name: str) -> bool:
-    """Whether *name*'s clause calls a function the library declares in
-    Vera, which the verifier reads through its contract: a literal call is
-    then a runtime check (`E532`), never a proof or a refutation."""
-    return any(isinstance(BUILTINS[c].lowering, Prelude)
-               for c in clause_calls(name) if c in BUILTINS)
 
 
 # ---------------------------------------------------------------------------
@@ -323,8 +314,8 @@ SHAPES: tuple[Shape, ...] = (
           "array_length(array_range({neg}, {m}))", "Int",
           "range", lambda m: [-m, m], lambda m: _sized(8 * 2 * m, 2 * m)),
     # Clamped to the text or the array, and the exact slice.  A string's
-    # positions must fall on a character boundary (#509), a clause the
-    # verifier leaves to the run (`E532`); every one here does.
+    # positions must fall on a character boundary (#509), and every one here
+    # does.
     Shape("str_slice", "string_slice", SLICE_PRE,
           'string_length(string_slice("abc", 1, {m}))', "Nat",
           "str_slice", lambda m: [1, m], lambda m: Outcome("value", 2)),
@@ -448,9 +439,7 @@ def test_a_literal_call_is_decided_and_runs_as_decided(shape: Shape, m: int) -> 
         assert records == [], records
         assert "E501" not in codes
     else:
-        verdict = ("tier3/E532" if _never_decided(shape.builtin)
-                   else "violated/E501" if want.kind == "refused"
-                   else "verified")
+        verdict = "violated/E501" if want.kind == "refused" else "verified"
         assert records == [f"{shape.pre}|{verdict}"], (m, records)
     ran = pipeline.run(compiled, fn)
     _assert_outcome(shape, want, ran.value if ran.trap is None else None,

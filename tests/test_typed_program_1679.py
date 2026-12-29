@@ -397,11 +397,11 @@ _CALLEE_SHAPES = ("mono", "forall", "where", "imported")
 _PRECONDITIONS: dict[str, tuple[str, str, list[tuple[str, str]]]] = {
     "false": ("false", "5", [("violated", "E501")]),
     "refutable": ("@Int.0 > 10", "3", [("violated", "E501")]),
-    # A rendering the verifier cannot state, so the precondition holds and
-    # is not proved; no built-in in it has a precondition of its own (an
+    # A call that returns an array, which has no known value even at `5`
+    # (spec §6.4.2), so the precondition holds and is not proved; no built-in in it has a precondition of its own (an
     # `array_range` stand-in did until its size bound, #1502).
     "satisfiable_unprovable": (
-        "string_length(int_to_string(@Int.0)) > 0", "5",
+        "array_length(string_chars(int_to_string(@Int.0))) > 0", "5",
         [("tier3", "E532")]),
     # A discharged precondition is its row's record since #1695.
     "provable": ("@Int.0 > 0", "5", [("verified", "")]),

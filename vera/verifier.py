@@ -71,6 +71,7 @@ from vera.smt import (
     CallNode,
     Counterexample,
     RangedValue,
+    Refuted,
     RefutationStore,
     SlotEnv,
     SmtContext,
@@ -319,6 +320,17 @@ class ArmContext:
         return [*base, *self.facts]
 
 
+class BelowHead(NamedTuple):
+    """The outcome of a refinement row below a value's head
+    (`ContractVerifier._decide_below_head`)."""
+
+    status: str
+    counterexample: Counterexample | None
+    #: Why a ``tier3`` one is undecided; empty for the rest.
+    reason: str
+    refuted: Refuted = "input"
+
+
 @dataclass
 class _FnFrame:
     """One function under `_verify_fn`: its declaration, the rows the table
@@ -337,7 +349,7 @@ class _FnFrame:
     #: sweep that records every such row no position discharged
     #: (`ContractVerifier._sweep_below_head`).
     below_head: list[tuple[ast.Expr, list[obligation_table.Row],
-                           tuple[str, Counterexample | None, str]]] = field(
+                           BelowHead]] = field(
         default_factory=list)
     #: The keys of the values those rows take (computed once).
     below_head_keys: set[object] | None = None
@@ -1438,6 +1450,34 @@ _TRAP_GUARDS = (
 #: status is the premise's verdict, not a guard's, so the row's guard
 #: neither confirms nor replaces it.
 _PREMISE_CODES = frozenset({"E538", "E539", "E540"})
+
+
+def _no_input_text(
+    refuted: Literal["always", "unreached", "assumed"], what: str,
+) -> str:
+    """The sentences that say no input makes a *what*, a call or a value,
+    right (#509), and that no run reaches it where that is so."""
+    text = f"No input makes this {what} right."
+    if refuted == "unreached":
+        text += " It stands in code that never runs."
+    return text
+
+
+def _no_input_fix(
+    refuted: Literal["always", "unreached", "assumed"], what: str,
+    correct: str,
+) -> str:
+    """The two ways out of a *what* no input makes right: *correct* it, or
+    delete the code that holds it (#509).  Where an `assume` may be what says
+    that the code does not run, it is no dead code to delete."""
+    if refuted == "assumed":
+        return (f"Correct {correct}, and check each `assume` before it: "
+                f"one may contradict a value the program computes.")
+    if refuted == "unreached":
+        return (f"Delete the branch that holds this {what}, which never runs, "
+                f"or correct {correct}.")
+    return (f"Correct {correct}, or delete the branch that holds this {what} "
+            f"if it is never meant to run.")
 
 
 def _site_span(node: ast.Node) -> ast.Span | None:
@@ -2921,6 +2961,7 @@ class ContractVerifier:
         # exported function's entry guard, establish it before the body runs.
         facts.extend(self._established_facts(
             list(premise.invariant), source=None, term=var, smt=smt))
+        smt.note_type_facts(var, [f for f in facts if z3.is_expr(f)])
         return facts
 
     def _parameter_premise(
@@ -5281,6 +5322,7 @@ class ContractVerifier:
                     # read of it, since the prologue checks the whole clause
                     # before the body runs.
                     assumptions.append(z3_pre)
+                    smt.note_required(z3_pre)
                 if z3_pre is None or smt._mentions_stand_in(z3_pre):
                     # No term, or a term holding a stand-in for a construct
                     # outside the fragment (#1696): the clause is one the
@@ -5353,6 +5395,7 @@ class ContractVerifier:
         if decl.body is not None:
             smt.set_point_order(evaluation_order(decl.body))
         body_expr = smt.translate_expr(decl.body, slot_env)
+        body_known = decl.body is not None and smt.last_is_known(decl.body)
 
         # 5.05. #1407: does this function HAND ON a disclosed value?  A
         #       forwarding wrapper makes no claim that needs the disclosed
@@ -5457,7 +5500,7 @@ class ContractVerifier:
             if not isinstance(contract, ast.Ensures):
                 continue
             if body_expr is not None:
-                smt.set_result_var(body_expr)
+                smt.set_result_var(body_expr, known=body_known)
             else:
                 smt.set_result_var(None)
             self._discharge_operation_rows(
@@ -5513,7 +5556,7 @@ class ContractVerifier:
                     continue
 
                 # Translate the postcondition with @T.result → body result
-                smt.set_result_var(body_expr)
+                smt.set_result_var(body_expr, known=body_known)
                 z3_post = smt.translate_expr(contract.expr, slot_env)
 
                 if z3_post is None:
@@ -5635,7 +5678,8 @@ class ContractVerifier:
                 and self._rows_taking(decl.body, "refine_bind")):
             ret_node: ast.Expr = decl.body
             goal = (
-                self._translate_refined_predicate(smt, ret_type, body_expr)
+                self._translate_refined_predicate(
+                    smt, ret_type, body_expr, known=body_known)
                 if body_expr is not None else None
             )
             if goal is None:
@@ -5663,6 +5707,7 @@ class ContractVerifier:
                     self._report_refined_binding(
                         decl, ret_node, ret_type, "return type",
                         ret_result.counterexample,
+                        refuted=ret_result.refuted,
                         clause=self._refined_clause(
                             smt, ret_type, ret_node, goal, assumptions,
                             ret_result.counterexample, slot_env),
@@ -6597,9 +6642,14 @@ class ContractVerifier:
         ):
             return
 
+        # What is known of a built-in's call an `assume` reads (#509) is a
+        # premise the verifier derived, not the author's.
+        premises = [*assumed, *smt.known_facts(
+            [cast("z3.ExprRef", fact) for fact in assumed])]
+
         # Stage 1: the whole premise set, quantified facts included, at the
         # short budget.  A contradiction that propagates is refuted here.
-        stage1 = self._full_premises_satisfiable(smt, assumed)
+        stage1 = self._full_premises_satisfiable(smt, premises)
         if stage1 is True:
             # A model, exhibited: the premises are ESTABLISHED, and stage 2
             # could only rediscover the same one — at the full discharge
@@ -6610,11 +6660,11 @@ class ContractVerifier:
             # Stage 2: the quantifier-free SUBSET, at the discharge budget.
             # A refutation on a subset is a refutation on the whole, and
             # dropping the rank axioms is what makes that budget affordable.
-            stage2 = self._quantifier_free_premises_satisfiable(smt, assumed)
+            stage2 = self._quantifier_free_premises_satisfiable(smt, premises)
             if stage2 is False:
                 refuted = True
             elif stage2 is True and self._premise_halves_disjoint(
-                smt, assumed,
+                smt, premises,
             ):
                 # A model of the subset, and nothing dropped constrains a
                 # symbol the subset mentions, so it extends to a model of the
@@ -6895,13 +6945,8 @@ class ContractVerifier:
                     val = z3.FreshConst(stale.sort(), "shadow")
                     self._opaque_shadows.append(val)
             self._guarded_binder_value(smt, stmt.type_expr, val)
-        else:
-            # A refined binder reads the value the guard at the bind
-            # establishes (#1696; `SmtContext.guarded_binding`), whatever its
-            # value: the post-fact rule (#1695), so a refused or guarded
-            # bind's predicate holds for the rest of its scope (#1563) and an
-            # unguarded one's does not.
-            val = smt.guarded_binding(stmt.value, val, stmt.type_expr)
+        elif type_name is not None:
+            return smt.bind_let(stmt, type_name, val, env)
         if val is not None and type_name is not None:
             return env.push(type_name, val)
         return env
@@ -7436,7 +7481,7 @@ class ContractVerifier:
             term = smt.translate_expr(arg, site.env)
             if term is None:
                 term = self._opaque_value(smt, param_te, "tail_arg")
-            env = env.push(name, term)
+            env = env.push(name, term, known=smt.known_form(arg, site.env))
         return env
 
     def _opaque_value(
@@ -7557,6 +7602,7 @@ class ContractVerifier:
             self._report_call_violation(
                 decl, v.callee_name, v.call_node,
                 v.precondition, v.counterexample, clause=v.clause,
+                refuted=v.refuted,
                 lookup=smt._fn_lookup,
             )
         for ok in discharges:
@@ -7713,7 +7759,9 @@ class ContractVerifier:
                 # construction, so the sibling's parameters render there too.
                 type_name = self._type_expr_to_slot_name(
                     param_te, smt._alias_env)
-                callee_env = callee_env.push(type_name, z3_arg)
+                callee_env = callee_env.push(
+                    type_name, z3_arg,
+                    known=smt.known_form(arg_expr, site.env))
 
             # For cross-calls, use the callee's decreases expression
             callee_measure_expr: ast.Expr
@@ -8141,7 +8189,10 @@ class ContractVerifier:
         if isinstance(stmt, ast.ExprStmt) and isinstance(
             stmt.expr, (ast.AssertExpr, ast.AssumeExpr)
         ):
-            return smt.translate_expr(stmt.expr.expr, slot_env)
+            fact = smt.translate_expr(stmt.expr.expr, slot_env)
+            if fact is not None and isinstance(stmt.expr, ast.AssumeExpr):
+                smt.note_assumed()
+            return fact
         return None
 
     def _collect_top_level_assert_facts(
@@ -9214,8 +9265,8 @@ class ContractVerifier:
     def _decide_below_head(
         self, node: ast.Expr, val: object, row: obligation_table.Row,
         facts: list[object], smt: SmtContext,
-    ) -> tuple[str, Counterexample | None, str]:
-        """``(status, counterexample, reason)`` of one row below the head:
+    ) -> BelowHead:
+        """The outcome of one row below the head:
         ``verified``, ``violated``, or ``tier3`` with why.  The one place a
         component's row is decided, from that component alone.
 
@@ -9257,7 +9308,7 @@ class ContractVerifier:
                     projected = cast(z3.ExprRef, val), []
                     pred = z3.And(*stated) if len(stated) > 1 else stated[0]
             if projected is None or pred is None:
-                return "tier3", None, self._nested_unstatable_reason(row.target)
+                return BelowHead("tier3", None, self._nested_unstatable_reason(row.target))
             guards = projected[1]
             goal = z3.Implies(z3.And(*guards), pred) if guards else pred
             if recursive:
@@ -9287,15 +9338,17 @@ class ContractVerifier:
                         z3.Implies(e.arg(1), e.arg(0)) for e in earned)],
                     own=own).status == "verified"
                 if never:
-                    return "violated", result.counterexample, ""
-                return "tier3", None, _RECURSIVE_POSITION_REASON
+                    return BelowHead(
+                        "violated", result.counterexample, "", result.refuted)
+                return BelowHead("tier3", None, _RECURSIVE_POSITION_REASON)
             placeholder = self._refuted_only_over_a_placeholder(
                 smt, val, z3.Not(goal), result, facts)
         if placeholder:
-            return "tier3", None, _PLACEHOLDER_REFINEMENT_REASON
+            return BelowHead("tier3", None, _PLACEHOLDER_REFINEMENT_REASON)
         if result.status in ("verified", "violated"):
-            return result.status, result.counterexample, ""
-        return "tier3", None, self._undecided_reason(result.status)
+            return BelowHead(
+                result.status, result.counterexample, "", result.refuted)
+        return BelowHead("tier3", None, self._undecided_reason(result.status))
 
     def _sweep_below_head(self, frame: _FnFrame) -> None:
         """Record every refinement row below a value's head that no position
@@ -9308,7 +9361,7 @@ class ContractVerifier:
         or ``set_add`` argument, a clause's value."""
         done = {i for rec in frame.made for i in rec.rows}
         decl = frame.decl
-        for node, rows, (status, cex, reason) in frame.below_head:
+        for node, rows, (status, cex, reason, refuted) in frame.below_head:
             if any(r.id in done for r in rows):
                 continue
             ids = tuple(r.id for r in rows)
@@ -9322,7 +9375,7 @@ class ContractVerifier:
                     decl.name, "refine_bind", node, "violated",
                     error_code="E505", counterexample=cex, rows=ids)
                 self._report_nested_refinement(
-                    decl, node, rows[0].target, site, cex)
+                    decl, node, rows[0].target, site, cex, refuted=refuted)
             else:
                 self._record_obligation(
                     decl.name, "refine_bind", node, "tier3",
@@ -11637,12 +11690,15 @@ class ContractVerifier:
                 )
                 return
 
-            goal = self._translate_refined_predicate(smt, refined_ty, val)
+            known = smt.known_form(value_node, slot_env)
+            goal = self._translate_refined_predicate(
+                smt, refined_ty, val, known=known)
             if goal is None:
                 # #1251(b): the predicate has no SMT sort to reason over, but the
                 # VALUE may still be a literal — and a predicate instantiated on a
                 # literal is arithmetic, not inference.  `200 < 10` decides.
-                concrete = self._concrete_refined_verdict(smt, refined_ty, val)
+                concrete = self._concrete_refined_verdict(
+                    smt, refined_ty, val, known=known)
                 if concrete is None:
                     self._record_refined_bind_tier3(
                         decl, value_node, site,
@@ -11726,6 +11782,7 @@ class ContractVerifier:
                 )
                 self._report_refined_binding(
                     decl, value_node, refined_ty, site, result.counterexample,
+                    refuted=result.refuted,
                     clause=self._refined_clause(
                         smt, refined_ty, value_node, goal, assumptions,
                         result.counterexample, slot_env))
@@ -13120,7 +13177,8 @@ class ContractVerifier:
                 components=True,
             )
             self._report_nested_refinement(
-                decl, value_node, formal_ty, site, result.counterexample)
+                decl, value_node, formal_ty, site, result.counterexample,
+                refuted=result.refuted)
         else:
             self._record_refined_bind_tier3(
                 decl, value_node, site,
@@ -13154,6 +13212,8 @@ class ContractVerifier:
         formal_ty: Type | None,
         site: str,
         counterexample: Counterexample | None,
+        *,
+        refuted: Refuted = "input",
     ) -> None:
         """Emit the E505 for an undischarged NESTED refinement (#1410).
 
@@ -13168,9 +13228,12 @@ class ContractVerifier:
                 decl, node, counterexample))
         target = pretty_type(formal_ty) if formal_ty is not None else "the target type"  # pragma: no mutate — the fallback is unreached: the one caller returns before here when formal_ty is None (_has_nested_refinement(None) is False); the text the line writes is pinned whole by test_repro_the_emitters_no_template_rebinds_for_say_whose_names
         description = (
-            f"Value passed as a {site} in '{decl.name}' may not satisfy the "
+            f"Value passed as a {site} in '{decl.name}' "
+            f"{'may' if refuted == 'input' else 'does'} not satisfy the "
             f"refinement `{target}` writes on a component of its type."
         )
+        if refuted != "input":
+            description += " " + _no_input_text(refuted, "value")
         # #1430: name the PRODUCER whose contract leaves the component
         # unestablished.  A counterexample over an element is a value of an
         # uninterpreted carrier sort — `Array_Int!val!0` — which describes the
@@ -13184,7 +13247,7 @@ class ContractVerifier:
                 f"and its ensures() say nothing about this component, so "
                 f"nothing establishes the invariant `{target}` asks for."
             )
-        if ce_text:
+        if ce_text and refuted == "input":
             description += f"\n  {ce_text}"
         self._error(
             node,
@@ -13200,6 +13263,10 @@ class ContractVerifier:
                 "own declared type nor provable from what is known about it."
             ),
             fix=(
+                _no_input_fix(
+                    refuted, "value",
+                    "the value so that the component's predicate holds")
+                if refuted != "input" else
                 "Give the producer a contract that establishes the component "
                 "invariant (an ensures() implying the predicate, or a declared "
                 "return type carrying the same refinement), or narrow the "
@@ -13246,7 +13313,9 @@ class ContractVerifier:
         the three a modelled base would give for the same site, which is the
         point: ``verified`` means unreachable, so the obligation discharges
         vacuously; ``violated`` means the solver exhibited a state satisfying
-        the premises, so the violation is real and loud; and no verdict means
+        the premises, so the violation is real and loud, or that a known call
+        shows the branch never runs, where it is refused all the same (#509,
+        spec §6.4.2); and no verdict means
         the solver could not settle reachability, where a definite E505 would
         claim a refutation nothing backs, so the site discloses instead.
 
@@ -13271,7 +13340,8 @@ class ContractVerifier:
             error_code="E505",
         )
         self._report_refined_binding(
-            decl, value_node, refined_ty, site, None, concrete_value=value)
+            decl, value_node, refined_ty, site, None, concrete_value=value,
+            refuted=reachable.refuted)
 
     @staticmethod
     def _unsettled_reachability_reason(value: str, status: str) -> str:
@@ -13541,7 +13611,9 @@ class ContractVerifier:
         smt.set_point_order(evaluation_order(decl.body))
         body_expr = smt.translate_expr(decl.body, slot_env)
         goal = (
-            self._translate_refined_predicate(smt, ret_type, body_expr)
+            self._translate_refined_predicate(
+                smt, ret_type, body_expr,
+                known=smt.last_is_known(decl.body))
             if body_expr is not None else None
         )
         if goal is None:
@@ -13561,7 +13633,7 @@ class ContractVerifier:
             )
             self._report_refined_binding(
                 decl, decl.body, ret_type, "return type",
-                result.counterexample,
+                result.counterexample, refuted=result.refuted,
             )
         else:  # pragma: no cover — no solver verdict (unknown / #1199 opaque)
             self._record_refined_bind_tier3(
@@ -13643,6 +13715,7 @@ class ContractVerifier:
                 )
                 self._report_refined_binding(
                     decl, node, refined_ty, site, result.counterexample,
+                    refuted=result.refuted,
                     clause=self._discharging_clause(
                         smt, goal, local_assumptions, result.counterexample))
             else:  # pragma: no cover — no solver verdict (unknown / #1199 opaque)
@@ -16099,6 +16172,7 @@ class ContractVerifier:
         *,
         concrete_value: str | None = None,
         clause: str | None = None,
+        refuted: Refuted = "input",
     ) -> None:
         """Emit an E505 diagnostic for an undischarged refinement narrowing.
 
@@ -16111,6 +16185,9 @@ class ContractVerifier:
         Renders the refinement's actual predicate source (via
         :py:func:`ast.format_expr`) plus the counterexample, mirroring
         :py:meth:`_report_nat_binding` (#746).
+
+        *refuted* is what refutes the predicate, as for
+        :py:meth:`_report_call_violation` (#509).
 
         *concrete_value* is set when the narrowing was decided on a LITERAL
         (#1251(b)) rather than refuted by a solver search.  That is a different
@@ -16165,13 +16242,21 @@ class ContractVerifier:
                 f"Value narrowing into a refined {site} in '{decl.name}' "
                 f"violates the refinement predicate `{pred_src}`: the value "
                 f"is {concrete_value}."
+                + ("" if refuted == "input"
+                   else " " + _no_input_text(refuted, "value"))
+            )
+        elif refuted != "input":
+            description = (
+                f"Value narrowing into a refined {site} in '{decl.name}' "
+                f"violates the refinement predicate `{pred_src}`. "
+                + _no_input_text(refuted, "value")
             )
         else:
             description = (
                 f"Value narrowing into a refined {site} in '{decl.name}' "
                 f"may violate the refinement predicate `{pred_src}`."
             )
-        if ce_text:
+        if ce_text and refuted == "input":
             description += f"\n  {ce_text}"
 
         self._error(
@@ -16186,11 +16271,17 @@ class ContractVerifier:
                     "The narrowed value is a literal, so the predicate was "
                     "evaluated on it directly and is false."
                     if concrete_value is not None else
+                    "The predicate is false of this value for every input. "
+                    "Such a value is refused whether or not a run reaches it."
+                    if refuted != "input" else
                     "The SMT solver found inputs where the narrowed value does "
                     "not satisfy the predicate."
                 )
             ),
             fix=(
+                _no_input_fix(
+                    refuted, "value", "the value so that the predicate holds")
+                if refuted != "input" else
                 f"Narrow a value the predicate admits — {concrete_value} does "
                 "not satisfy it — or widen the refinement so it does."
                 if concrete_value is not None else
@@ -16613,9 +16704,14 @@ class ContractVerifier:
         counterexample: Counterexample | None,
         *,
         clause: str | None = None,
+        refuted: Refuted = "input",
         lookup: Callable[[str], Any] | None = None,
     ) -> None:
         """Report a call site where the callee's precondition may not hold.
+
+        *refuted* is what refutes it: where no input makes the call right
+        the text says so, and that the code never runs where that is known,
+        and the fix is to correct the call or delete the code (#509).
 
         The guard is written where it is applied, around the call, so the
         precondition at the call's arguments is the right condition there.
@@ -16676,13 +16772,16 @@ class ContractVerifier:
         )
         description = (
             f"Call to '{callee_name}' in {where} "
-            f"may violate the callee's precondition."
+            + ("may violate the callee's precondition."
+               if refuted == "input" else
+               "violates the callee's precondition. "
+               + _no_input_text(refuted, "call"))
         )
         if pre_text:
             description += f"\n  Precondition: {pre_text}"
         if site_pre:
             description += f"\n  At this call site: {site_pre}"
-        if ce_text:
+        if ce_text and refuted == "input":
             description += f"\n  {ce_text}"
 
         self._error(
@@ -16693,9 +16792,16 @@ class ContractVerifier:
                 "precondition holds at this call site given the caller's "
                 "assumptions. The callee may receive arguments that violate "
                 "its contract."
+                if refuted == "input" else
+                "The callee's precondition is false here for every value the "
+                "program can hold. Such a call is refused whether or not a "
+                "run reaches it."
             ),
             fix=(
-                (
+                _no_input_fix(
+                    refuted, "call", "the call so that the precondition holds")
+                if refuted != "input"
+                else (
                     f"Guard the call so the precondition holds: "
                     f"`if {ast.format_expr(at_call)} then {{ "
                     f"{self._written(call_node)} }} "
@@ -17054,8 +17160,11 @@ class ContractVerifier:
     @staticmethod
     def _translate_refined_predicate(
         smt: "SmtContext", refined_ty: Type, value_term: z3.ExprRef,
+        *, known: bool = False,
     ) -> z3.ExprRef | None:
-        """Translate a refinement's membership obligation for *value_term*.
+        """Translate a refinement's membership obligation for *value_term*,
+        the term of a value that is *known* where its expression is a known
+        form (`SmtContext.known_form`): the binder is bound to that value.
 
         For ``{ @Base | P }`` membership is ``(value is a valid @Base) && P``.
         The predicate is type-level — closed over the single binder
@@ -17101,7 +17210,7 @@ class ContractVerifier:
             # `{ @Pos | @Pos.0 < 10 }` binds `@Pos` — over the same value.
             inner_env = (
                 SlotEnv() if base_name is None  # pragma: no mutate — equivalent: `and False` pushes a data type's value under the key None, and every reader looks a slot up by its written type name, a string (`SlotEnv.resolve`, `tester`), so none reads it (measured: the instruments pass)
-                else SlotEnv().push(base_name, value_term))
+                else SlotEnv().push(base_name, value_term, known=known))
             # The predicate may reference its binder by a syntactic alias
             # (`@Age.0` for `type Age = Nat`) that differs from the resolved
             # primitive `base_name`; bind the value under that key too so the
@@ -17115,7 +17224,8 @@ class ContractVerifier:
             binder_key = ContractVerifier._predicate_binder_key(
                 predicate, smt._alias_env)
             if binder_key is not None and binder_key != base_name:
-                inner_env = inner_env.push(binder_key, value_term)
+                inner_env = inner_env.push(
+                    binder_key, value_term, known=known)
             # A key of None is a predicate that holds no slot reference
             # (`naming.predicate_binder_key`): over a data type (`{ @Box |
             # false }`) it is decided as written, with no binder bound.
@@ -17137,8 +17247,10 @@ class ContractVerifier:
     @staticmethod
     def _concrete_refined_verdict(
         smt: "SmtContext", refined_ty: Type, value_term: z3.ExprRef,
+        *, known: bool = False,
     ) -> tuple[bool, str] | None:
-        """Decide the refinement predicate on a CONCRETE value (#1251(b)).
+        """Decide the refinement predicate on a CONCRETE value (#1251(b)),
+        whose expression is a known form where it is *known*.
 
         :py:meth:`_translate_refined_predicate` declines a base it does not
         model, because a SYMBOLIC value of that base would translate without
@@ -17210,11 +17322,12 @@ class ContractVerifier:
             # the base type-name and (when it differs) the syntactic alias
             # binder, so the two paths cannot disagree about which key the
             # predicate reads.
-            inner_env = SlotEnv().push(base.name, literal)
+            inner_env = SlotEnv().push(base.name, literal, known=known)
             binder_key = ContractVerifier._predicate_binder_key(
                 predicate, smt._alias_env)
             if binder_key is not None and binder_key != base.name:
-                inner_env = inner_env.push(binder_key, literal)
+                inner_env = inner_env.push(
+                    binder_key, literal, known=known)
             translated = smt.translate_expr(predicate, inner_env)
             if translated is None:
                 # One level that will not translate leaves membership

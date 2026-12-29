@@ -1022,7 +1022,8 @@ def test_a_disclosed_element_boundary_carries_no_loop(tmp_path: Path) -> None:
     A `String` element is pair-represented, so the loop's single scalar load
     cannot read it — the emitter declines and the verifier discloses.  The
     cell asserts BOTH halves, because a module that quietly emitted a
-    half-guard would satisfy the status half alone.
+    half-guard would satisfy the status half alone.  The element is a call's
+    result: a literal's length is known, and is refused (spec §6.4.2).
     """
     source = (
         "type NonEmpty = { @String | string_length(@String.0) > 0 };\n\n"
@@ -1031,7 +1032,10 @@ def test_a_disclosed_element_boundary_carries_no_loop(tmp_path: Path) -> None:
         "{\n  array_length(@Array<NonEmpty>.0)\n}\n\n"
         "public fn main(@Unit -> @Int)\n"
         "  requires(true)\n  ensures(true)\n  effects(pure)\n"
-        '{\n  consume([""])\n}\n'
+        "{\n  consume([text(())])\n}\n\n"
+        "private fn text(@Unit -> @String)\n"
+        "  requires(true)\n  ensures(true)\n  effects(pure)\n"
+        '{\n  ""\n}\n'
     )
     envelope = _verify(tmp_path, source, "pair-base")
     statuses = _refine_bind_statuses(envelope)

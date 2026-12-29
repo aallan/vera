@@ -96,7 +96,7 @@ def test_repro_2009_test_json_non_finite_counterexample(tmp_path: Path) -> None:
         src = f"""\
 public fn f(@Float64 -> @Int)
   requires({pin})
-  ensures(string_length(int_to_string(@Int.result)) == 99)
+  ensures(array_length(string_chars(int_to_string(@Int.result))) == 99)
   effects(pure)
 {{
   0
@@ -115,7 +115,7 @@ public fn f(@Float64 -> @Int)
 _NEGATIVE_ZERO_ONLY_SRC = """\
 public fn f(@Float64 -> @Int)
   requires(@Float64.0 == 0.0 && 1.0 / @Float64.0 < 0.0)
-  ensures(string_length(int_to_string(@Int.result)) == 99)
+  ensures(array_length(string_chars(int_to_string(@Int.result))) == 99)
   effects(pure)
 {
   0

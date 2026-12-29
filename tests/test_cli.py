@@ -737,19 +737,19 @@ class TestCmdVerify:
         on a call-demotion example must emit a self-consistent summary
         that a consumer can reproduce from the obligations array.
         increment.vera has no demotions, so only a demotion program
-        (http.vera: one call-pre demotion) pins the derivation here."""
-        rc = cmd_verify(str(EXAMPLES_DIR / "http.vera"), as_json=True)
+        (life.vera: one call-pre demotion) pins the derivation here."""
+        rc = cmd_verify(str(EXAMPLES_DIR / "life.vera"), as_json=True)
         assert rc == 0
         data = json.loads(capsys.readouterr().out)
         v = data["verification"]
         assert v["total"] == v["tier1_verified"] + v["tier3_runtime"]
         obls = data["obligations"]
         # Keep the fixture non-vacuous: the arithmetic above only pins the
-        # bug while http.vera actually emits a demoted call-pre obligation.
+        # bug while life.vera actually emits a demoted call-pre obligation.
         assert any(
             o["kind"] == "call_pre" and o["status"] in ("tier3", "timeout")
             for o in obls
-        ), "http.vera must exercise the call-pre demotion"
+        ), "life.vera must exercise the call-pre demotion"
         tier1 = sum(1 for o in obls if o["status"] == "verified")
         tier3 = sum(1 for o in obls if o["status"] in ("tier3", "timeout"))
         assert v["tier1_verified"] == tier1
