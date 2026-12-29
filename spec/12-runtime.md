@@ -118,6 +118,10 @@ After instantiation, the runtime resolves the function to call:
 3. Otherwise, use the first export.
 4. If no exports exist, raise an error.
 
+**A function that leaves `State<T>` unhandled is not exported.** Its cell has no value until a handler gives one (Chapter 7, Section 7.5.1), and a call from outside the program has no handler around it. The module holds the function, since the program calls it under a handler, and does not export it, public or not. `vera run`, `vera serve`, the reference runtime's `execute()`, the browser runtime's `call()` and the WASI targets refuse to run it with `E914`, which names the cell and writes the handler, and `vera test` does not run it and gives the same diagnostic as a warning. Where a program has no `main` and exports nothing, the first such function is refused in place of step 4's error. A module whose public functions are all of this kind compiles: its importers call them.
+
+The module records each public function it does not export, with the reason, in a custom section named `"vera.unexported"`: a JSON object, from the function's name to the text of the refusal. A host that holds the module alone, as the browser runtime does, reads the reason there.
+
 Arguments are passed as WASM values. The CLI parses string arguments to integers or floats based on the function's WASM parameter types.
 
 ## 12.4 Host Function Bindings
@@ -304,17 +308,17 @@ A byte held from a console key is returned before the console is read again, by 
 (global $state_Int (export "vera.state.Int") (mut i64) (i64.const 0))
 ```
 
-**State cells:** The module holds one mutable global per concrete `State<T>` type, and no host holds a cell. The global is the current cell: `get` reads it and `put` writes it. It starts at zero (0 for integers, 0.0 for floats). A host reads the final state from the global after a call and sets the global to start a call at another value.
+**State cells:** The module holds one mutable global per concrete `State<T>` type, and no host holds a cell. The global is the current cell: `get` reads it and `put` writes it. A cell has no default value: its first value is the one a handler in the program gives (Chapter 7, Section 7.5.1), and no host sets one. WebAssembly requires an initialiser on a global, so each has `const 0`. That is no value of the cell, and no program can read it: every `get` runs under a handler, which has set the global. A host reads the final state from the global after a call.
 
 **Type mapping:**
-| Vera State Type | WASM Type | Default |
-|----------------|-----------|---------|
-| `State<Int>` | `i64` | `0` |
-| `State<Nat>` | `i64` | `0` |
-| `State<Bool>` | `i32` | `0` |
-| `State<Byte>` | `i32` | `0` |
-| `State<Float64>` | `f64` | `0.0` |
-| `State<T>`, `T` a compound type (`Option<Int>`, `Tuple<Int, Int>`), a `data` type, a `Map` or a function type | `i32` (heap pointer) | `0` |
+| Vera State Type | WASM Type |
+|----------------|-----------|
+| `State<Int>` | `i64` |
+| `State<Nat>` | `i64` |
+| `State<Bool>` | `i32` |
+| `State<Byte>` | `i32` |
+| `State<Float64>` | `f64` |
+| `State<T>`, `T` a compound type (`Option<Int>`, `Tuple<Int, Int>`), a `data` type, a `Map` or a function type | `i32` (heap pointer) |
 
 The export's name is `vera.state.` and the compiler's name for the cell's type:
 
@@ -326,13 +330,13 @@ The export's name is `vera.state.` and the compiler's name for the cell's type:
 | A function type | Its parameters, result and effects | with `type F = fn(Int -> Int) effects(pure)`, `State<F>` exports `vera.state.fn(Int -> Int) effects(pure)` |
 | A `data` type that an imported module declares | `mod$`, the module's path and the declaration's name, joined by `$` | the type `Box` of module `box` exports `vera.state.mod$box$Box` |
 
-A host reads the names from the module's exports and never builds one. What follows `vera.state.` is the key a host reports the cell under, and no host adds to it: `ExecuteResult.state` and the `initial_state` of the reference runtime's `execute()`, and the browser runtime's `getState()`, all use it. An `initial_state` key that names no cell of the module is an error. A cell whose value is a `(ptr, len)` pair (`String`, `Array<T>`) or has no representation (`Unit`, `Never`) is refused at check (`E340`, Chapter 7, Section 7.5.1).
+A host reads the names from the module's exports and never builds one. What follows `vera.state.` is the key a host reports the cell under, and no host adds to it: `ExecuteResult.state` of the reference runtime's `execute()` and the browser runtime's `getState()` both use it. A cell whose value is a `(ptr, len)` pair (`String`, `Array<T>`) or has no representation (`Unit`, `Never`) is refused at check (`E340`, Chapter 7, Section 7.5.1).
 
-**Handlers:** A `handle[State<T>]` saves the global's value on entry, sets the global to its own initial value, and puts the saved value back on each way out of its body (Chapter 11, Section 11.11.1). A nested handler of the same type therefore has its own cell, and after a call whose every cell was handled each global holds what it held before it. A cell keeps another value after a call in two cases: the function called declares `State<T>` itself, and the program ended at `IO.exit` or at a trap inside a handler.
+**Handlers:** A `handle[State<T>]` saves the global's value on entry, sets the global to its own initial value, and puts the saved value back on each way out of its body (Chapter 11, Section 11.11.1). A nested handler of the same type therefore has its own cell, and after a call each global holds what it held before it, unless the program ended at `IO.exit` or at a trap inside a handler.
 
 Multiple independent state types can coexist; each has its own global.
 
-**Garbage collection:** The global of a cell that holds a heap pointer is a root of the collector, and the value a handler saved is rooted by a shadow-stack slot (Section 12.5.4). A host that sets such a cell sets it to an address the module's `"vera.alloc"` returned, or to `0`.
+**Garbage collection:** The global of a cell that holds a heap pointer is a root of the collector, and the value a handler saved is rooted by a shadow-stack slot (Section 12.5.4).
 
 ### 12.4.3 Contract Violations
 
@@ -660,12 +664,12 @@ The runtime uses **dynamic import introspection** to work with any compiled Vera
 
 ![Dynamic import introspection: the browser runtime asks the compiled module which host functions it needs via WebAssembly.Module.imports, builds an import object with only those bindings, and instantiates: one runtime file for every program, with each State cell read from the module's own exported global.](../assets/diagrams/browser-bindings.svg)
 
-A `State<T>` cell needs no binding, since it is the module's own global (Section 12.4.2). `getState()` returns the current value of each exported cell under its type's name, and `resetState()` sets each to zero.
+A `State<T>` cell needs no binding, since it is the module's own global (Section 12.4.2). `getState()` returns the current value of each exported cell under its type's name.
 
 ### 12.9.2 Public API
 
 ```javascript
-import init, { call, getStdout, getStderr, getState, resetState } from './vera-runtime.mjs';
+import init, { call, getStdout, getStderr, getState } from './vera-runtime.mjs';
 
 // Initialize with a WASM module (URL or ArrayBuffer)
 await init('module.wasm');
@@ -677,9 +681,8 @@ call('main');
 const stdout = getStdout();
 const stderr = getStderr();  // IO.stderr writes (#463)
 
-// Read/reset state
+// Read state
 const state = getState();
-resetState();
 ```
 
 The `init()` function follows the **init-then-use pattern**: async initialisation, synchronous calls after. The module is cached: calling `init()` again with the same URL is a no-op.

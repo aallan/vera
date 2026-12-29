@@ -804,6 +804,7 @@ MARKED_FILES = (
     "test_state_cell_identity_2105.py",
     "test_state_cell_lifetime_2096.py",
     "test_state_cell_rooting_2105.py",
+    "test_state_first_value_2112.py",
     "test_stdin_bytes_1731.py",
     "test_unicode_text_509.py",
     "test_string_is_utf8_509.py",

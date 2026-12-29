@@ -311,7 +311,7 @@ global.set $state_Int   ;; put(x), with x on the stack
 
 The global holds the current cell, the innermost handler's. A handler keeps the value it replaces in a local of its own function and puts it back when it ends (Section 11.11.1). A function that declares `State<T>` in its effect row reads and writes the same global, whichever function's handler set it.
 
-A scalar cell (`State<Int>`, `State<Nat>`, `State<Bool>`, `State<Byte>`, `State<Float64>`) has its own WASM type, and a compound, `data`, `Map` or function-valued cell (`State<Option<Int>>`, `State<Map<String, Int>>`) is an `i32`, a heap pointer, whose global is a root of the garbage collector (Chapter 12, Section 12.5.4). A global starts at zero. Its export is named `vera.state.` and the name of the cell's type, and Chapter 12, Section 12.4.2 states that name and how a host reads and sets the global. A row with several effects (`effects(<State<Int>, IO>)`) uses the globals of its cells beside the imports of its other effects.
+A scalar cell (`State<Int>`, `State<Nat>`, `State<Bool>`, `State<Byte>`, `State<Float64>`) has its own WASM type, and a compound, `data`, `Map` or function-valued cell (`State<Option<Int>>`, `State<Map<String, Int>>`) is an `i32`, a heap pointer, whose global is a root of the garbage collector (Chapter 12, Section 12.5.4). WebAssembly requires an initialiser on a global, and the `const 0` there is no value of the cell, which has none until a handler sets it (Chapter 7, Section 7.5.1). Its export is named `vera.state.` and the name of the cell's type, and Chapter 12, Section 12.4.2 states that name and how a host reads the global. A row with several effects (`effects(<State<Int>, IO>)`) uses the globals of its cells beside the imports of its other effects.
 
 ## 11.8 Runtime Contract Insertion
 
@@ -546,7 +546,7 @@ The `handle[Effect<T>]` expression compiles effect handlers to WASM. `State<T>` 
 A `handle[State<T>](@T = init) { clauses } in { body }` expression compiles to:
 
 1. **Save the enclosing cell**: compile the `init` expression, which belongs to the enclosing scope, then read the cell's global into a local, the enclosing handler's value. Where the cell holds a heap pointer, push the local onto the shadow stack (Chapter 12, Section 12.5.4)
-2. **Initialise state**: set the global to the `init` value, or to zero for a handler with no state
+2. **Initialise state**: set the global to the `init` value
 3. **Compile body**: with `get`/`put` mapped to `global.get`/`global.set` of the cell, and each operation's clause inlined at its call (Section 11.11.2)
 4. **Restore the enclosing cell**: set the global back to the saved local on each way out of the body. At the body's end, the handle expression evaluates to the body's final expression. An exception that leaves the body is caught by a `try_table` around it, whose one clause is `catch_all_ref`: the handler restores the cell and throws the same exception on with `throw_ref`
 

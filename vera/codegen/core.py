@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING
 
 import wasmtime
 
-from vera import ast, naming
+from vera import ast, command_errors, naming
 from vera.binding import source_name, symbol
 from vera.codegen.api import CompileResult
 from vera.codegen.memory import ConstructorLayout
@@ -587,6 +587,12 @@ class CodeGenerator(
         # dropped" from "this entry was never written" instead of silently
         # substituting whatever export happens to be first.
         self._dropped_fn_diags: dict[str, Diagnostic | None] = {}
+        # #2112: each public function whose row leaves a State cell
+        # unhandled -> the refusal to run it (`_is_exported`).
+        self._unhandled_state_fns: dict[str, Diagnostic] = {}
+        # The two together, narrowed to what the user can ask to run
+        # (`_user_dropped_fns`): `CompileResult.dropped_fns`.
+        self._dropped_fns: dict[str, Diagnostic | None] = {}
         # #1185: WAT names of functions whose closure lift rolled back —
         # the blame chain for orphaned `call_indirect` carriers when the
         # table is suppressed (see `_drop_dangling_callers`).
@@ -2443,7 +2449,7 @@ class CodeGenerator(
         for tld in program.declarations:
             decl = tld.decl
             if isinstance(decl, ast.FnDecl):
-                is_public = tld.visibility == "public"
+                is_public = self._is_exported(decl, tld.visibility)
                 # #1316: a PRELUDE-injected declaration sits in this list but
                 # was written in the prelude's namespace, so its body compiles
                 # against the prelude's aliases and data types — the same
@@ -2522,7 +2528,7 @@ class CodeGenerator(
             # visibility.  Mangled type args never contain ``$``, so one
             # rsplit is exact.
             orig_name = mdecl.name.rsplit("$", 1)[0]
-            is_public = fn_visibility.get(orig_name) == "public"
+            is_public = self._is_exported(mdecl, fn_visibility.get(orig_name))
             # #998: a clone of an IMPORTED generic is the module's own code —
             # compile it against that module's span tables (or, absent tables,
             # the #986 suppressed lookups), exactly like Pass 2.5/2.6 bodies.
@@ -2758,6 +2764,12 @@ class CodeGenerator(
                 self._needs_alloc = True
                 break
 
+        # #2112: every public function the module does not export, with the
+        # reason: the one record `CompileResult.dropped_fns` publishes and
+        # the module's own `UNEXPORTED_SECTION` is written from.
+        self._dropped_fns = self._user_dropped_fns(
+            program, exports, [m.name for m in mono_decls])
+
         # Assemble the module
         wat = self._assemble_module(
             self._resolve_closure_indices(functions_wat))
@@ -2832,7 +2844,6 @@ class CodeGenerator(
             if isinstance(decl, ast.FnDecl):
                 if self._return_type_is_string(decl.return_type):
                     fn_string_returns.add(decl.name)
-        dropped_fns = self._user_dropped_fns(program, exports)
         return CompileResult(
             wat=wat,
             wasm_bytes=bytes(wasm_bytes),
@@ -2849,15 +2860,36 @@ class CodeGenerator(
             },
             fn_source_map=dict(self._fn_source_map),
             prelude_fn_names=set(self._prelude_fn_names),
-            dropped_fns=dropped_fns,
+            dropped_fns=self._dropped_fns,
             emitted_checks=emitted_checks,
             unguarded_return_leaves=list(self._unguarded_return_leaves),
         )
 
+    def _is_exported(self, decl: ast.FnDecl, visibility: str | None) -> bool:
+        """Whether the module exports *decl*: THE decision of what can be run
+        from outside the program, which every front end reads (#2112).
+
+        A public function is exported unless its row leaves a ``State<T>``
+        cell unhandled: no handler has written such a cell's first value when
+        a host makes the call.  The function is compiled all the same, since
+        the program calls it under a handler, and the reason it has no export
+        is kept for `CompileResult.dropped_fns`.
+        """
+        if visibility != "public":
+            return False
+        refusal = command_errors.unhandled_state(
+            decl, locate_at(self.file, self.source, decl.span))
+        if refusal is None:
+            return True
+        self._unhandled_state_fns[decl.name] = refusal
+        return False
+
     def _user_dropped_fns(
-        self, program: ast.Program, exports: list[str],
+        self, program: ast.Program, exports: list[str], clones: list[str],
     ) -> dict[str, Diagnostic | None]:
-        """USER-declared top-level functions absent from the module (#1183).
+        """USER-declared top-level functions the module does not export
+        though they are public (#1183): code generation dropped the function,
+        or it leaves a ``State<T>`` cell unhandled (`_is_exported`).
 
         ``_dropped_fn_diags`` is the raw codegen bookkeeping: it also holds
         prelude injections and ``forall`` templates, both of which are
@@ -2890,11 +2922,17 @@ class CodeGenerator(
             if name in exported or name in self._prelude_fn_names:
                 continue
             if name not in self._dropped_fn_diags:
+                if name in self._unhandled_state_fns:
+                    dropped[name] = self._unhandled_state_fns[name]
                 continue
             diag = self._dropped_fn_diags[name]
             if diag is not None and id(diag) not in surviving:
                 continue
             dropped[name] = diag
+        # The clones of a public generic, which no declaration above names.
+        for clone in clones:
+            if clone in self._unhandled_state_fns:
+                dropped[clone] = self._unhandled_state_fns[clone]
         return dropped
 
     # -----------------------------------------------------------------

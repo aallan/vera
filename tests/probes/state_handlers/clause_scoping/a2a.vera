@@ -1,12 +1,13 @@
--- A2a: STATELESS get clause. Checker: @Nat.0 in clause = enclosing fn param
--- (no state binding). Pre-diff codegen captured the cell -> 5; post must be 9.
+-- A2a: a get clause that reads past its state: @Nat.1 in the clause is the
+-- enclosing fn param -> 9, and the cell is 5. Written stateless; every State
+-- handler gives a first value (#2112).
 public fn probe(@Nat -> @Int)
   requires(true)
   ensures(true)
   effects(pure)
 {
-  handle[State<Nat>] {
-    get(@Unit) -> { resume(@Nat.0) }
+  handle[State<Nat>](@Nat = 3) {
+    get(@Unit) -> { resume(@Nat.1) }
   } in {
     put(5);
     nat_to_int(get(()))

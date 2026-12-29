@@ -22,9 +22,10 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING
 
-from vera.errors import Diagnostic, SourceLocation, locate
+from vera.errors import Diagnostic, Placed, SourceLocation, locate
 
 if TYPE_CHECKING:
+    from vera.ast import FnDecl
     from vera.runtime.traps import TrapFrame
 
 
@@ -287,6 +288,66 @@ def entry_dropped(path: str | None, description: str) -> Diagnostic:
         spec_ref='Chapter 0, Section 0.5.1 "Diagnostic Structure"',
         severity="error",
         error_code="E907",
+    )
+
+
+def unhandled_state(decl: FnDecl, placed: Placed) -> Diagnostic | None:
+    """E914: *decl*'s row leaves a ``State<T>`` cell to its caller's handler,
+    so nothing outside the program runs it (spec §7.5.1, #2112).  ``None``
+    where the row names no ``State``.
+
+    A row is what says which effects a function leaves unhandled, so the
+    row alone is read.  The fix writes one handler for each cell, each with
+    its first value where the type has a literal and a placeholder where it
+    has none.
+    """
+    from vera.ast import EffectRef, EffectSet, format_type, state_handler_head
+
+    if not isinstance(decl.effect, EffectSet):
+        return None
+    cells = [
+        eff.type_args[0] for eff in decl.effect.effects
+        if isinstance(eff, EffectRef) and eff.name == "State"
+        and eff.type_args and len(eff.type_args) == 1]
+    if not cells:
+        return None
+    # A clone is named for the instance it is; the source names the generic.
+    name = decl.name.split("$", 1)[0]
+    shown = [format_type(p) for p in decl.params]
+    args = "" if not shown else "()" if shown == ["Unit"] else "..."
+    lines = [f"{name}({args})"]
+    for cell in reversed(cells):
+        text = format_type(cell)
+        lines = [
+            f"{state_handler_head(cell)} {{",
+            f"  get(@Unit) -> {{ resume(@{text}.0) }},",
+            f"  put(@{text}) -> {{ resume(()) }}",
+            "} in {",
+            *(f"  {line}" for line in lines),
+            "}"]
+    named = " and ".join(f"`State<{format_type(cell)}>`" for cell in cells)
+    return Diagnostic(
+        description=(
+            f"Function '{name}' leaves {named} unhandled, so it cannot be "
+            "run from outside the program."
+        ),
+        **placed,
+        rationale=(
+            "A `State<T>` cell has no default value: a handler writes its "
+            "first one. A function whose effect row names `State<T>` reads "
+            "and writes the cell of a handler around its call, and a call "
+            "from outside the program has none, so the compiled module does "
+            "not export the function."
+        ),
+        fix=(
+            "Call it inside a handler that gives the cell its first value, "
+            "in a public function whose row does not name `State`, and run "
+            "that function:\n\n"
+            + "\n".join(f"  {line}" for line in lines)
+        ),
+        spec_ref='Chapter 12, Section 12.3.3 "Entry Point Resolution"',
+        severity="error",
+        error_code="E914",
     )
 
 

@@ -1036,6 +1036,7 @@ export async function init(wasmSource, options = {}) {
     module = await WebAssembly.compile(bytes);
   }
 
+  unexported = unexportedFunctions(module);
   const importObject = buildImportObject(module);
   const instance = await WebAssembly.instantiate(module, importObject);
   wasm = instance.exports;
@@ -1050,6 +1051,18 @@ export async function initFromBytes(bytes, options = {}) {
   return init(bytes, options);
 }
 
+// Why each public function the module holds and does not export cannot be
+// called, by its name (#2112): the section `vera.runtime.UNEXPORTED_SECTION`
+// names, which code generation writes from its one export decision.
+let unexported = new Map();
+
+function unexportedFunctions(module) {
+  const [section] = WebAssembly.Module.customSections(
+    module, RUNTIME_EXPORT_PREFIX + 'unexported');
+  if (section === undefined) return new Map();
+  return new Map(Object.entries(JSON.parse(new TextDecoder().decode(section))));
+}
+
 /**
  * Call an exported WASM function by name.
  * @param {string} fnName
@@ -1060,7 +1073,8 @@ export function call(fnName, ...args) {
   if (!wasm) throw new Error('Runtime not initialized — call init() first');
   const fn = wasm[fnName];
   if (typeof fn !== 'function') {
-    throw new Error(`No exported function '${fnName}'`);
+    throw new Error(
+      unexported.get(fnName) ?? `No exported function '${fnName}'`);
   }
   exitCode = null;
   lastViolation = '';
@@ -1117,13 +1131,6 @@ export function getState() {
   return result;
 }
 
-/** Set every State<T> cell to zero, the value a module starts it at. */
-export function resetState() {
-  for (const [, cell] of exportedCells()) {
-    cell.value = typeof cell.value === 'bigint' ? 0n : 0;
-  }
-}
-
 /** Return the exit code from IO.exit, or null if not called. */
 export function getExitCode() {
   return exitCode;
@@ -1136,7 +1143,6 @@ export function reset() {
   lastViolation = '';
   lastTrap = null;
   exitCode = null;
-  resetState();
   stdinGiven = false;
   stdinBytes = new Uint8Array(0);
   stdinAt = 0;

@@ -391,16 +391,38 @@ def _run_checked_trap(source: str, fn: str, args: list[int]) -> None:
 # 6d: State<T> cells
 # =====================================================================
 
+def under_handler(
+    call: str, *, cell: str = "Int", first: str = "0", params: str = "@Unit",
+    returns: str = "Unit", row: str = "pure",
+) -> str:
+    """A public `main` that evaluates *call* under a handler of
+    ``State<cell>`` whose first value is *first*: what runs a function that
+    leaves the cell unhandled, which no host can (spec §12.3.3)."""
+    return f"""
+public fn main({params} -> @{returns})
+  requires(true)
+  ensures(true)
+  effects({row})
+{{
+  handle[State<{cell}>](@{cell} = {first}) {{
+    get(@Unit) -> {{ resume(@{cell}.0) }},
+    put(@{cell}) -> {{ resume(()) }}
+  }} in {{
+    {call}
+  }}
+}}
+"""
+
+
 def _run_state(
     source: str,
     fn: str | None = None,
     args: list[int | float] | None = None,
-    initial_state: dict[str, int | float] | None = None,
 ) -> ExecuteResult:
     """Compile, execute, and return the full ExecuteResult."""
     result = _compile_ok(source)
     return pipeline.run(
-        result, fn, args, initial_state=initial_state, capture_stderr=False,
+        result, fn, args, capture_stderr=False,
     ).execution
 
 

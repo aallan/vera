@@ -153,8 +153,15 @@ public fn bump(@Unit -> @Int)
 }
 
 public fn handle(@Request -> @Response)
-  requires(true) ensures(true) effects(<HttpServer, State<Int>>)
-{ Response(200, map_new(), int_to_string(bump(()))) }
+  requires(true) ensures(true) effects(<HttpServer>)
+{
+  handle[State<Int>](@Int = 0) {
+    get(@Unit) -> { resume(@Int.0) },
+    put(@Int) -> { resume(()) }
+  } in {
+    Response(200, map_new(), int_to_string(bump(())))
+  }
+}
 """
         with _Server(source) as srv:
             _s1, _h1, body1 = _request(srv.url("/a"))

@@ -1,6 +1,6 @@
--- A5b: STATELESS inner handler inside a STATEFUL outer (same type). The inner
--- clause ops must see state_slot_name=None, not the outer's. Checker: inner
--- get clause @Nat.0 = fn param 9.
+-- A5b: an inner handler inside an outer one of the same type. The inner get
+-- clause's @Nat.0 is its own state (3), not the outer's, and @Nat.1 is the fn
+-- param 9. Written stateless; every State handler gives a first value (#2112).
 public fn probe(@Nat -> @Int)
   requires(true)
   ensures(true)
@@ -11,8 +11,8 @@ public fn probe(@Nat -> @Int)
     put(@Nat) -> { resume(()) }
   } in {
     put(7);
-    let @Nat = handle[State<Nat>] {
-      get(@Unit) -> { resume(@Nat.0) }
+    let @Nat = handle[State<Nat>](@Nat = 3) {
+      get(@Unit) -> { resume(@Nat.1) }
     } in {
       put(4);
       get(())

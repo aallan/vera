@@ -36,6 +36,7 @@ from pathlib import Path
 import pytest
 
 from tests import pipeline
+from tests.codegen_helpers import under_handler
 from vera import binders
 from vera.errors import _name_character
 
@@ -457,7 +458,13 @@ def test_e506_names_the_place_its_check_stands(site: str) -> None:
     d = _the("E506", source, "verify")
     assert d.description.startswith(
         f"Refinement predicate at a {site} in 'go' "), d.description
-    ran = pipeline.run(source, "go", [-2.0])
+    entry = "go"
+    if site == "State-op argument":
+        # `go` leaves its cell to a handler, which no host has (E914).
+        entry = "main"
+        source += under_handler("go(@Float64.0)", cell="PosInt", first="1",
+                                params="@Float64", returns="Int")
+    ran = pipeline.run(source, entry, [-2.0])
     assert ran.trap is not None, site
     sentence = d.rationale.split("Codegen emits", 1)[1]
     if site == "closure argument":

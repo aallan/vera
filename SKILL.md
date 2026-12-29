@@ -1641,6 +1641,8 @@ private fn increment(@Unit -> @Unit)
 
 In `ensures` clauses, `old(State<T>)` is the state before the call and `new(State<T>)` is the state after.
 
+A `State<T>` cell has no default value: a handler gives the first one, `handle[State<Int>](@Int = 0) { ... } in { increment(()) }` (see [Effect handlers](#effect-handlers)). So nothing outside the program runs a function whose row names `State<T>`: `vera run`, `vera serve` and the rest refuse it (`E914`), and `vera test` does not run it. Run a function that calls it inside a handler.
+
 ### Exception effects
 
 The `Exn<E>` effect models exceptions with error type `E`. It is built-in, so no
@@ -1942,7 +1944,7 @@ put(@Int) -> { resume(()) } with @Int = @Int.1 * 2   -- store double the argumen
 
 Because `@T.0` is the pre-store state, `with @T = @T.0` keeps the *old* state, which silently undoes the `put`. For an ordinary "store the argument" `put`, omit `with` entirely; reach for it only to transform the stored value. The `with` expression's type must match the handler's state type.
 
-For the builtin `State` effect the state declaration **is** the `State<T>` cell: its declared type must structurally equal the effect's `T` after alias resolution (for refined types, predicate included), or the handle is a checker error (E336): declare `handle[State<Nat>](@Nat = ...)`, never `(@Int = ...)`. An alias that resolves to `T`, like `type Count = Nat` with `(@Count = ...)`, is fine, and scalar aliases work as the cell type: `handle[State<Count>]`. A refined cell must use a **named** refinement alias on both sides (`type Small = { @Nat | @Nat.0 < 10 }; handle[State<Small>](@Small = 0)`), never an inline refinement literal in the `State<T>` argument (not compilable) or a refinement on the declaration alone (E336: nothing would enforce it). A handler **without** a state declaration binds no state slot in its clauses; in a stateless `put` clause, `@T.0` is the operation's argument.
+For the builtin `State` effect the state declaration **is** the `State<T>` cell: its declared type must structurally equal the effect's `T` after alias resolution (for refined types, predicate included), or the handle is a checker error (E336): declare `handle[State<Nat>](@Nat = ...)`, never `(@Int = ...)`. An alias that resolves to `T`, like `type Count = Nat` with `(@Count = ...)`, is fine, and scalar aliases work as the cell type: `handle[State<Count>]`. A refined cell must use a **named** refinement alias on both sides (`type Small = { @Nat | @Nat.0 < 10 }; handle[State<Small>](@Small = 0)`), never an inline refinement literal in the `State<T>` argument (not compilable) or a refinement on the declaration alone (E336: nothing would enforce it). A `State` handler always gives the first value: `handle[State<T>] { ... }` with no `(@T = ...)` is refused (`E343`).
 
 ### Qualified operation calls
 
@@ -2598,9 +2600,9 @@ public fn factorial(@Nat -> @Nat)
 
 ### Stateful effects with old/new
 
-<!-- vera:run fn="increment" stdout="" -->
+<!-- vera:run fn="main" stdout="42" -->
 ```vera
-public fn increment(@Unit -> @Unit)
+private fn increment(@Unit -> @Unit)
   requires(true)
   ensures(new(State<Int>) == old(State<Int>) + 1)
   effects(<State<Int>>)
@@ -2608,6 +2610,20 @@ public fn increment(@Unit -> @Unit)
   let @Int = get(());
   put(@Int.0 + 1);
   ()
+}
+
+public fn main(@Unit -> @Int)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  handle[State<Int>](@Int = 41) {
+    get(@Unit) -> { resume(@Int.0) },
+    put(@Int) -> { resume(()) }
+  } in {
+    increment(());
+    get(())
+  }
 }
 ```
 
@@ -2733,7 +2749,6 @@ These are known limitations in the reference implementation. Most are tracked as
 | `md_render` writes nothing for an `MdList` with no items, an `MdTable` with no rows, or an `MdParagraph` with no inlines.  It writes a heading at level 0 or 7 as text that reads back as a paragraph. | Test the array first and leave the block out where it is empty: `if array_length(@Array<Array<MdBlock>>.0) > 0 then { [MdList(false, @Array<Array<MdBlock>>.0)] } else { [] }`, joined to the other blocks with `array_concat`. | [#2102](https://github.com/aallan/vera/issues/2102) |
 | A document can read back from `md_parse(md_render(...))` as another one: an `MdText` that holds markup (`# a`, `1. a`, `*a*`) becomes that markup, and two lists of one kind side by side become one list. | Put text the program did not write in an `MdCode`, where it holds no line feed and is not empty, and put an `MdParagraph` between two lists of one kind. | [#2103](https://github.com/aallan/vera/issues/2103) |
 | Two calls of a pure function on one argument are not known to be equal: with `ensures(true)` on `pos`, a function with `requires(pos(@Int.0))` is refused where it calls a function with the same `requires` (`E501`) or states `ensures(pos(@Int.0))` (`E500`). | State the result in the predicate's own `ensures`, `ensures(@Bool.result == (@Int.0 > 0))`. | [#2107](https://github.com/aallan/vera/issues/2107) |
-| A public function that declares `State<T>` over a data type or an `Option`, run as the entry point with no handler, reads memory that holds no value of the type, with no diagnostic. | Run it inside a handler that gives the cell its first value, `handle[State<Box>](@Box = MkBox(7)) { ... } in { peek(()) }`. | [#2112](https://github.com/aallan/vera/issues/2112) |
 | `old(State<T>)` in an `ensures` stops `vera verify` and `vera run` with an internal error (`E699`) where it is in a branch of an `if`, in a `match`, or in a constructor's argument. | Pass it to a function and take it apart there: `ensures(was_low(old(State<Option<Int>>)))`, with the `match` in `was_low`. | [#2113](https://github.com/aallan/vera/issues/2113) |
 
 When a Vera program type-checks cleanly, compiles without errors, and then produces a runtime trap you cannot explain, read its diagnostic. Each trap has a `kind` label naming its cause (`contract_violation`, `overflow`, `nat_guard`, `nat_underflow`, `assertion_failed`, `index_out_of_bounds`, `string_index_out_of_bounds`, `float_conversion`, `heap_exhausted`, `uncaught_exception` (an `Exn<T>` no `handle[Exn<T>]` caught before it left the entry point), `divide_by_zero`, `out_of_bounds`, `stack_exhausted`, `host_error`, or `unreachable` for the runtime's own internal stops (a WASI host I/O failure, a runtime tripwire), and `unknown`), a message describing the failure, which names the failing site wherever the check has one (the assertion's text, the index and its bound, the subtraction and the `requires` that discharges it), a per-kind `Fix:` paragraph naming the canonical remediation (omitted for `contract_violation` and `host_error`, whose descriptions already carry the specific instruction, and for `unknown`, where there is nothing general to suggest), and, under the default `vera run` host, a source backtrace pointing at the offending Vera function and line rather than a bare `wasm trap: <reason>` (a `--target wasi-p2` trap keeps its kind, message and `Fix:`, but its `frames` list is empty, because frames do not cross the component boundary, spec §13.6).  Tail-recursive iteration runs in constant WASM stack space for both non-allocating and allocating tail calls; for the latter, code generation restores the shadow-stack pointer before each `return_call`, so the shadow stack stays bounded across iterations.

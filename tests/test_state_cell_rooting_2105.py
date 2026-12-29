@@ -669,50 +669,43 @@ def test_repro_2105_a_module_exports_each_cell_and_imports_none() -> None:
     assert re.findall(r"\(import .*state", wat) == []
 
 
-def test_repro_2105_a_host_reads_and_sets_a_cell_by_its_type() -> None:
-    module = pipeline.compile(_TWO_CELLS).result
-    ran = execute(module, fn_name="tick", initial_state={"Int": 40})
-    assert (ran.value, ran.state["Int"]) == (41, 41)
-    assert set(ran.state) == {"Int", "Option<Int>"}
-
-
-def test_repro_2105_an_initial_state_key_names_a_cell() -> None:
-    """A key of an earlier release is an error, not a cell left at zero."""
-    module = pipeline.compile(_TWO_CELLS).result
-    with pytest.raises(ValueError, match=r"'State_Int'.*'Int'"):
-        execute(module, fn_name="tick", initial_state={"State_Int": 40})
-
-
-@pytest.mark.parametrize("wrong", [1.5, "40", None])
-def test_repro_2105_an_initial_state_value_is_of_the_cells_type(
-        wrong: Any) -> None:
-    """The error names the cell and what it holds."""
-    module = pipeline.compile(_TWO_CELLS).result
-    with pytest.raises(TypeError) as raised:
-        execute(module, fn_name="tick", initial_state={"Int": wrong})
-    assert str(raised.value) == (
-        f"initial_state sets the State cell 'Int' to {wrong!r}, which is "
-        f"{type(wrong).__name__}: the cell holds int")
+_COUNTED = _TWO_CELLS + """
+public fn counts(@Unit -> @Int)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  handle[State<Int>](@Int = 40) {
+    get(@Unit) -> { resume(@Int.0) },
+    put(@Int) -> { resume(()) }
+  } in {
+    let @Int = tick(());
+    let @Int = main(());
+    @Int.1 * 100 + @Int.0 * 10 + get(()) - 41
+  }
+}
+"""
 
 
 def test_repro_2105_a_handler_restores_the_cell_it_replaced() -> None:
-    module = pipeline.compile(_TWO_CELLS).result
-    ran = execute(module, fn_name="main", initial_state={"Int": 40})
-    assert (ran.value, ran.state["Int"]) == (6, 40)
+    """`tick` makes the 40 a 41, `main`'s own handler gives 6, and the
+    enclosing cell is 41 after it."""
+    ran = execute(pipeline.compile(_COUNTED).result, fn_name="counts")
+    assert ran.value == 4160
 
 
 def test_repro_2105_a_cell_type_with_a_quote_in_it_exports_its_text() -> None:
     """A refinement's predicate is part of the cell's type, so its text is
     the export's name and the host's key."""
     refined = """\
-type Even = { @Int | string_length("é\\"q") == 3 };
+type Even = { @Int | string_length("é\\"q") == 4 };
 
 public fn main(@Unit -> @Int)
   requires(true)
   ensures(true)
-  effects(<State<Even>>)
+  effects(pure)
 {
-  get(())
+  handle[State<Even>](@Even = 4) { get(@Unit) -> { resume(@Even.0) } } in { get(()) }
 }
 """
     ran = pipeline.run(refined)

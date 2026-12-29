@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any
 
 import wasmtime
 
+from vera import command_errors
 from vera.builtins import HOST_FAMILIES, host_import
 from vera.runtime import STATE_EXPORT, runtime_export
 from vera.runtime.async_http import register_async
@@ -154,6 +155,11 @@ class CompileResult:
     # REFUSED, never silently replaced by whichever export survived.
     # Names are the emitted WASM symbol names, so they compare directly
     # against `exports` and against a `--fn` request.
+    #
+    # #2112: and each public function that leaves a ``State<T>`` cell
+    # unhandled, mapped to its [E914].  The module holds that function and
+    # does not export it, so this record is every public function a host
+    # cannot call, with the reason.
     dropped_fns: dict[str, "Diagnostic | None"] = field(default_factory=dict)
     # #1479 — the per-module record of runtime checks: one
     # `vera.trap_registry.EmittedCheck` per check the module contains, with
@@ -270,6 +276,52 @@ class HttpRequestData:
     body: bytes
 
 
+def unhandled_state_refusal(
+    result: CompileResult, fn_name: str,
+) -> Diagnostic | None:
+    """The E914 `CompileResult.dropped_fns` holds for *fn_name*, a public
+    function that leaves a ``State<T>`` cell unhandled (#2112), or ``None``."""
+    diag = result.dropped_fns.get(fn_name)
+    return diag if diag is not None and diag.error_code == "E914" else None
+
+
+def refused_entry(result: CompileResult, fn_name: str | None) -> str | None:
+    """The function a run of *fn_name* must refuse, a public one the module
+    does not export (`CompileResult.dropped_fns` holds why), or ``None``.
+
+    With no *fn_name* that is ``main`` where the program declares it.  A
+    program with no ``main`` runs its first export, so one that exports
+    nothing is refused for the first function that leaves a ``State<T>``
+    cell unhandled (#2112).
+    """
+    if fn_name is None:
+        if "main" in result.exports or "main" in result.dropped_fns:
+            fn_name = "main"
+        elif result.exports:
+            return None
+        else:
+            return next(
+                (name for name in result.dropped_fns
+                 if unhandled_state_refusal(result, name) is not None), None)
+    if fn_name in result.exports or fn_name not in result.dropped_fns:
+        return None
+    return fn_name
+
+
+def entry_refusal(
+    path: str | None, fn_name: str, result: CompileResult,
+    *, suggest_fn: bool = True,
+) -> Diagnostic:
+    """The diagnostic a command refuses to run *fn_name* with, a function
+    `CompileResult.dropped_fns` holds: E914 as it was recorded, or E907
+    quoting the drop's own diagnostic."""
+    unhandled = unhandled_state_refusal(result, fn_name)
+    if unhandled is not None:
+        return unhandled
+    return command_errors.entry_dropped(
+        path, dropped_entry_message(fn_name, result, suggest_fn=suggest_fn))
+
+
 def dropped_entry_message(
     fn_name: str, result: CompileResult, *, suggest_fn: bool = True,
 ) -> str:
@@ -286,6 +338,9 @@ def dropped_entry_message(
     *suggest_fn* controls the "or pick another function" advice: ``--fn``
     is a ``vera run`` flag, so callers on a compile path pass ``False``.
     """
+    unhandled = unhandled_state_refusal(result, fn_name)
+    if unhandled is not None:
+        return unhandled.format()  # the refusal itself: nothing was dropped
     diag = result.dropped_fns.get(fn_name)
     lines = [
         f"Function '{fn_name}' was declared but dropped from the "
@@ -522,7 +577,6 @@ def execute(
     fn_name: str | None = None,
     args: list[int | float] | None = None,
     raw_args: list[str] | None = None,
-    initial_state: dict[str, int | float] | None = None,
     stdin: str | bytes | None = None,
     cli_args: list[str] | None = None,
     env_vars: dict[str, str] | None = None,
@@ -543,11 +597,6 @@ def execute(
     raw_args : list[str] | None
         Unparsed CLI string arguments to type-parse using ``result.fn_param_types``.
         Takes precedence over ``args`` when provided.
-    initial_state : dict[str, int | float] | None
-        The value each named ``State<T>`` cell starts at, by the name
-        ``ExecuteResult.state`` reports it under (spec §12.4.2).  A key that
-        names no cell raises ``ValueError``, and a value that is not of the
-        cell's type ``TypeError``, both before the program runs.
     stdin : str | bytes | None
         The standard input ``IO.read_stdin_byte`` and ``IO.read_key_byte``
         read, a ``str`` as its UTF-8 bytes (one holding a lone surrogate,
@@ -1100,19 +1149,6 @@ def execute(
         if name is not None and name.startswith(cell_prefix)
         and isinstance(export, wasmtime.Global)
     }
-    for key, initial in (initial_state or {}).items():
-        if key not in cells:
-            raise ValueError(
-                f"initial_state names {key!r}, which is no State cell of the "
-                f"module: its cells are {sorted(cells)}")
-        try:
-            cells[key].set_value(store, initial)
-        except TypeError as exc:
-            holds = type(cells[key].value(store)).__name__
-            raise TypeError(
-                f"initial_state sets the State cell {key!r} to {initial!r}, "
-                f"which is {type(initial).__name__}: the cell holds {holds}"
-            ) from exc
 
     def _final_state() -> dict[str, int | float]:
         """Each State cell's value, by the cell's type."""
@@ -1154,20 +1190,19 @@ def execute(
     # skip propagation, running a sibling would print that sibling's answer
     # under exit 0 with nothing on stderr: a silent wrong result, which is
     # the one outcome the loud-skip design exists to prevent.  Refuse.
+    refused = refused_entry(result, fn_name)
+    if refused is not None:
+        raise RuntimeError(dropped_entry_message(refused, result))
     auto_selected = False
     if fn_name is None:
         # Try "main" first, then first export
         if "main" in result.exports:
             fn_name = "main"
-        elif "main" in result.dropped_fns:
-            raise RuntimeError(dropped_entry_message("main", result))
         elif result.exports:
             fn_name = result.exports[0]
             auto_selected = True
         else:
             raise RuntimeError("No exported functions to call")
-    elif fn_name not in result.exports and fn_name in result.dropped_fns:
-        raise RuntimeError(dropped_entry_message(fn_name, result))
 
     func = instance.exports(store).get(fn_name)
     if func is None or not isinstance(func, wasmtime.Func):

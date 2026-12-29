@@ -166,7 +166,12 @@ def _one_file(kind: Kind, aliases: str, first: str, second: str,
              + _fill(kind, at["callee"]))
     body = f"fill(()); {_READS}"
     if place == "entry":
-        main = _main(body, f"<IO, State<{at['entry']}>>")
+        # The row of the function `main`'s handler runs.  A handler takes no
+        # function type or refinement written in place (E340).
+        handled = (second if _in_place_only(kind) and first == kind.type
+                   else first)
+        main = _fn("work", "@Unit -> @String", f"<State<{at['entry']}>>",
+                   body) + _main(_handle(handled, kind.initial, "work(())"))
     else:
         main = _main(_handle(at["handler"], kind.initial, body,
                              _slot(at["handler"], kind)))
@@ -222,8 +227,10 @@ def _two_files(kind: Kind, place: str) -> Files:
                         _fill(kind, "Far", "public")
                         + _swap(kind, "Far", "Far", "public")),
             "main": file("", near, "Near", "import far(fill, swap);\n\n",
-                         _main(f"fill(()); {_READS}",
-                               "<IO, State<Near>>"))}
+                         _fn("work", "@Unit -> @String", "<State<Near>>",
+                             f"fill(()); {_READS}")
+                         + _main(_handle(
+                             "Near", kind.initial, "work(())")))}
 
 
 #: Each pair's aliases, given the type's text, and its two spellings.
@@ -407,8 +414,11 @@ def test_one_alias_name_of_two_types_is_two_cells(
     called = "reads" if place == "callee" else "own"
     body = (f"fill(()); let @String = {called}(()); "
             "string_concat(@String.0, show(get(())))")
-    main = (_main(body, "<IO, State<Cell>>") if place == "entry"
-            else _main(_handle("Cell", kind.initial, body)))
+    if place == "entry":
+        main = _fn("work", "@Unit -> @String", "<State<Cell>>", body) + _main(
+            _handle("Cell", kind.initial, "work(())"))
+    else:
+        main = _main(_handle("Cell", kind.initial, body))
     files = {"far": module + seen + reads + own,
              "main": f"import far({called});\n\nprivate data Box {{\n"
                      "  B(String)\n}\n\n" + _ADDER

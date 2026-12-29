@@ -6,6 +6,7 @@ memory, data sections, and closure infrastructure.
 
 from __future__ import annotations
 
+import json
 import re
 
 from vera.heap_layout import (
@@ -32,7 +33,7 @@ from vera.codegen.function_table import FunctionTable
 from vera.envflags import flag_enabled
 from vera.binding import symbol
 from vera.prelude import HOST_CALLED
-from vera.runtime import runtime_export
+from vera.runtime import UNEXPORTED_SECTION, runtime_export
 from vera.monomorphize import mangle_type_name
 from vera.skip import CodegenInvariantError
 from vera.trap_registry import signal_instructions
@@ -817,6 +818,20 @@ class AssemblyMixin:
         # (`vera.builtins`, #735), in the order its families list them.
         self._declare_host_imports(parts)
 
+        # #2112: why each public function the module does not export has no
+        # export, for a host that holds the module alone: the browser
+        # runtime's `call()` gives it.  Written from the record
+        # `CompileResult.dropped_fns` publishes.  No file or position: the
+        # module says nothing of where it was built.
+        reasons = {
+            name: f"[{d.error_code}] {d.description}\n\n"
+                  f"{d.rationale}\n\nFix:\n\n{d.fix}"
+            for name, d in self._dropped_fns.items() if d is not None}
+        if reasons:
+            parts.append(
+                f'  (@custom "{UNEXPORTED_SECTION}" '
+                f'"{self._escape_wat_string(json.dumps(reasons))}")')
+
         # Exception tags for Exn<E>
         for type_name, wasm_t in self._exn_types:
             parts.append(
@@ -825,6 +840,8 @@ class AssemblyMixin:
 
         # State cells (#2105): each is one global, which the module alone
         # holds and every host reads through its export (spec §12.4.2).
+        # WebAssembly requires an initialiser, and this one is no value of
+        # the cell: a handler writes the cell before anything reads it.
         for cell in self._state_cells:
             parts.append(
                 f"  (global {cell.symbol} "

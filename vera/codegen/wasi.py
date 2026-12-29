@@ -69,6 +69,7 @@ from vera.builtins import (
     host_import,
     wasi_refused,
 )
+from vera.codegen.api import dropped_entry_message, refused_entry
 from vera.codegen.function_table import FunctionTable, extend_core_table
 from vera.prelude import HOST_CALLED
 from vera.trap_registry import TRAP_KINDS, signal_instructions
@@ -2469,6 +2470,9 @@ def emit_wasi_component(result: CompileResult, world: str = "cli") -> str:
         )
     if world == "server":
         return _emit_server_component(result)
+    if refused_entry(result, "main") is not None:
+        raise ValueError(
+            dropped_entry_message("main", result, suggest_fn=False))
     _gate_families(result)
 
     used: dict[str, str] = {}

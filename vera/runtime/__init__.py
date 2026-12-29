@@ -33,6 +33,12 @@ RUNTIME_EXPORT_PREFIX = "vera."
 #: with: the name of the cell's type follows (spec §12.4.2).
 STATE_EXPORT = "state."
 
+#: The custom section that says why a public function the module holds has no
+#: export (#2112): a JSON object, the refusal by the function's name.  The
+#: browser runtime's ``call()`` reads it; the Python hosts read the same
+#: refusals from ``CompileResult.dropped_fns``.
+UNEXPORTED_SECTION = RUNTIME_EXPORT_PREFIX + "unexported"
+
 
 def runtime_export(name: str) -> str:
     """The export name of the runtime's *name* (``memory``, ``alloc``, …)."""

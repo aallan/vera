@@ -1529,18 +1529,21 @@ class CallsHandlersMixin:
         names = CellNames(family=family, base=family_base, type_expr=type_arg)
         cell = self._use_cell(names)
 
-        # The clause-scope STATE slot name — the `with` ANNOTATION's own
+        # The checker refuses a handler that gives its cell no first value
+        # (E343, #2112): no cell has one of its own.
+        if expr.state is None:
+            raise CodegenInvariantError(
+                f"a handle[State<{family}>] that gives its cell no first "
+                "value reached code generation; the checker refuses it "
+                "(E343)", expr)
+
+        # The clause-scope STATE slot name: the `with` ANNOTATION's own
         # slot name under the CHECKER's rule (top name syntactic,
         # arguments canonicalized), mirroring control.py's binding.
-        # None for a stateless handler: the checker binds NO state slot
-        # then, and the clause translation must not either (pre-fix it
-        # pushed the capture unconditionally, skewing a stateless put
-        # clause's `@T.0` from the checker's binding — the op argument —
-        # to the pre-store cell value).
-        state_slot_name: str | None = None
-        if expr.state is not None:
-            state_slot_name = self._type_expr_to_slot_name(
-                expr.state.type_expr)
+        state_slot_name = self._type_expr_to_slot_name(expr.state.type_expr)
+        if state_slot_name is None:  # pragma: no cover — defensive
+            raise CodegenSkip(
+                expr.state.type_expr, "handler state has no slot name")
 
         instructions: list[str] = []
 
@@ -1549,34 +1552,30 @@ class CallsHandlersMixin:
         #    scope, so a get/put inside it (an outer handler's op) must
         #    observe the OUTER cell (PR #1003 panel), and a put must be in
         #    the value saved.  The init value rides the operand stack across
-        #    the save below, whose push never collects.  With no state
-        #    clause, the cell starts at zero.
-        if expr.state is None:
-            instructions.append(f"{cell.wasm_type}.const 0")
-        else:
-            # #865/#1212: mark a Byte cell's literal init (or the literal
-            # leaves of an `if` / `match` init) BEFORE translating, so the
-            # value lowers at the cell's i32 width in one pass.
-            init_instrs = self.translate_expr(expr.state.init_expr, env)
-            if init_instrs is None:
-                return None
-            # #1203: the init value BINDS into the state CELL — guard the
-            # @Int -> @Nat narrowing exactly like a `let` binding, so an unverified compile traps
-            # instead of storing a negative through the @Nat cell.  Keyed
-            # off `family_base` — the cell's REPRESENTATION (#1218), the
-            # same source every other guard site uses, derived from the
-            # effect's `State<T>` argument — NOT the declared `with`
-            # annotation, which can diverge (#1206) and, as a
-            # RefinementType, has no `name` at all (PR #1202 review: the
-            # getattr skipped both branches for refined binders while the
-            # verifier recorded the obligation).  `type_name` survives as
-            # the nameability gate alone.
-            init_instrs = self._emit_state_write_refine_guard(
-                init_instrs, type_arg, expr.state.init_expr,
-                "State cell init", env)
-            init_instrs = self._guard_nat_narrowing(
-                init_instrs, expr.state.init_expr)
-            instructions.extend(init_instrs)
+        #    the save below, whose push never collects.
+        # #865/#1212: mark a Byte cell's literal init (or the literal
+        # leaves of an `if` / `match` init) BEFORE translating, so the
+        # value lowers at the cell's i32 width in one pass.
+        init_instrs = self.translate_expr(expr.state.init_expr, env)
+        if init_instrs is None:
+            return None
+        # #1203: the init value BINDS into the state CELL — guard the
+        # @Int -> @Nat narrowing exactly like a `let` binding, so an unverified compile traps
+        # instead of storing a negative through the @Nat cell.  Keyed
+        # off `family_base` — the cell's REPRESENTATION (#1218), the
+        # same source every other guard site uses, derived from the
+        # effect's `State<T>` argument — NOT the declared `with`
+        # annotation, which can diverge (#1206) and, as a
+        # RefinementType, has no `name` at all (PR #1202 review: the
+        # getattr skipped both branches for refined binders while the
+        # verifier recorded the obligation).  `type_name` survives as
+        # the nameability gate alone.
+        init_instrs = self._emit_state_write_refine_guard(
+            init_instrs, type_arg, expr.state.init_expr,
+            "State cell init", env)
+        init_instrs = self._guard_nat_narrowing(
+            init_instrs, expr.state.init_expr)
+        instructions.extend(init_instrs)
 
         # 2. Save the enclosing cell's value, which isolates this handler
         #    from any outer handler of the same type (#417), and set the
@@ -1966,21 +1965,13 @@ class CallsHandlersMixin:
                 self.needs_alloc = True
                 instructions.extend(gc_shadow_push(arg_local))
 
-        # Capture the PRE-store state — the clause's LAST-bound slot — but
-        # ONLY when the handler declares state: a stateless handler's
-        # clause scope has no state binding at all in the checker, so
-        # capturing here skewed every clause slot index by one (`@T.0` in a
-        # stateless put clause meant the OP ARGUMENT to the checker but
-        # resolved to the pre-store cell value — silently wrong values
-        # where the types align, a trap where a guard caught it).
-        state_local: int | None = None
-        if state_slot_name is not None:
-            state_local = self.alloc_local(cell.wasm_type)
-            instructions.append(f"global.get {cell.symbol}")
-            instructions.append(f"local.set {state_local}")
-            if cell.pointer:
-                self.needs_alloc = True
-                instructions.extend(gc_shadow_push(state_local))
+        # Capture the PRE-store state — the clause's LAST-bound slot.
+        state_local = self.alloc_local(cell.wasm_type)
+        instructions.append(f"global.get {cell.symbol}")
+        instructions.append(f"local.set {state_local}")
+        if cell.pointer:
+            self.needs_alloc = True
+            instructions.extend(gc_shadow_push(state_local))
 
         # Intrinsic store: put stores its argument regardless of the clause.
         if call.name == "put":
@@ -2016,8 +2007,7 @@ class CallsHandlersMixin:
                     entry.family_type_expr,
                     f"{clause.op_name}(…) clause binder", clause, clause_env))
             clause_env = clause_env.push(param_slot, arg_local)
-        if state_slot_name is not None and state_local is not None:
-            clause_env = clause_env.push(state_slot_name, state_local)
+        clause_env = clause_env.push(state_slot_name, state_local)
 
         saved_in_clause = self._in_state_clause
         saved_cells = self._effect_op_cells

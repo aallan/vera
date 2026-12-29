@@ -216,6 +216,10 @@ with the blocking conjunct named rather than counted as a failure:
 The same reason is repeated in an `E701` warning, so a `--json` consumer reading
 only `diagnostics` still learns why nothing ran.
 
+A function whose effect row names `State<T>` is not run either, with an `E914`
+warning: no handler gives its cell a first value when `vera test` calls it. Test
+a function that calls it inside a handler.
+
 **Distrust the proofs.** By default a function the verifier proved is reported
 `VERIFIED (Tier 1)` and never run.
 `--distrust` runs those functions too: code generation emits a contract's
@@ -282,6 +286,9 @@ vera run file.vera --fn f -- 42    # call f with argument 42 (args after --)
 
 Everything after `--` is passed to the function, parsed by type (so `42` becomes
 an `@Int`). Use `--fn` to enter at a function other than `main`.
+A function whose effect row names `State<T>` cannot be entered at (`E914`): its
+cell has no value until a handler gives one, so run a function that calls it
+inside `handle[State<T>](@T = ...)`.
 
 Where the program writes nothing to standard output, `vera run` prints the
 function's result: a number, the text of a `String`, and nothing for `Unit`.
@@ -363,7 +370,7 @@ vera serve --port 8080 examples/http_server.vera  # explicit port
 curl -i http://127.0.0.1:8080/
 ```
 
-Each request runs on a **fresh module instance**, so `State<T>` cannot leak between requests. A runtime contract violation inside the handler answers **500** with the trap diagnostic as JSON (`trap_kind`, message, frames), the same envelope `vera run --json` uses. Handler `IO.print` output goes to the server console. Ctrl-C stops the server (exit 130). See spec §9.5.6 for the `Request` / `Response` types and semantics.
+Each request runs on a **fresh module instance**, so `State<T>` cannot leak between requests, and `handle` handles each cell it uses: one whose row names `State<T>` is refused (`E914`). A runtime contract violation inside the handler answers **500** with the trap diagnostic as JSON (`trap_kind`, message, frames), the same envelope `vera run --json` uses. Handler `IO.print` output goes to the server console. Ctrl-C stops the server (exit 130). See spec §9.5.6 for the `Request` / `Response` types and semantics.
 
 ## Recipe: inspect a program's structure
 

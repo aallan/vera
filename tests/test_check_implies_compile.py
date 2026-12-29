@@ -172,7 +172,12 @@ def build(main_path: Path, source: str, root: Path) -> Outcome:
         if isinstance(tld.decl, ast.FnDecl)
         and tld.visibility == "public" and not tld.decl.forall_vars
     ]
-    missing = [name for name in public if name not in result.exports]
+    # A function that leaves a cell unhandled compiles and is not exported,
+    # by the language's rule (E914, spec §12.3.3).
+    unhandled = {name for name, why in result.dropped_fns.items()
+                 if why is not None and why.error_code == "E914"}
+    missing = [name for name in public
+               if name not in result.exports and name not in unhandled]
     return Outcome(errors, result, drops, missing)
 
 

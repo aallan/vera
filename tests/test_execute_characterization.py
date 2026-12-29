@@ -281,26 +281,15 @@ class TestExecuteStateField734:
 
     def test_state_reflects_final_put(self) -> None:
         """state holds the final State<Int> value after a put."""
-        # overlaps test_codegen_effects.py::TestStateEffect::test_increment_pattern.
+        # The program ends inside the handler, so its cell is still current.
         result = _compile(
-            "public fn increment(@Unit -> @Unit) requires(true) ensures(true) "
-            "effects(<State<Int>>) { let @Int = get(()); put(@Int.0 + 1); () }"
+            "public fn main(@Unit -> @Unit) requires(true) ensures(true) "
+            "effects(<IO>) { handle[State<Int>](@Int = 41) { "
+            "get(@Unit) -> { resume(@Int.0) }, put(@Int) -> { resume(()) } } "
+            "in { put(get(()) + 1); IO.exit(3) } }"
         )
-        r = execute(result, fn_name="increment")  # @Unit param takes no arg
-        assert r.state["Int"] == 1
-        assert r.value is None  # Unit return, alongside the state mutation
-
-    def test_initial_state_round_trips(self) -> None:
-        """initial_state seeds the starting State<Int> value."""
-        # overlaps test_codegen_effects.py::test_state_initial_value.  10 is
-        # distinct from the State<Int> default of 0, so this fails if the
-        # initial_state seam is ignored.
-        result = _compile(
-            "public fn f(-> @Int) requires(true) ensures(true) "
-            "effects(<State<Int>>) { get(()) }"
-        )
-        r = execute(result, fn_name="f", initial_state={"Int": 10})
-        assert r.value == 10
+        r = execute(result)
+        assert (r.state, r.exit_code) == ({"Int": 42}, 3)
 
     def test_state_empty_when_pure(self) -> None:
         """A pure program leaves state empty."""

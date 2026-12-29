@@ -56,8 +56,8 @@
     <rect x="36.5" y="158.5" width="4" height="75" rx="2" fill="#8b6cad"/>
     <text class="f t" x="54" y="180">State&lt;T&gt; needs no binding</text>
     <text class="f d" x="54" y="198">a cell is the module's own global, exported as <tspan class="m" font-size="10px">vera.state.Int</tspan></text>
-    <text class="f d" x="54" y="212">for <tspan class="m" font-size="10px">State&lt;Int&gt;</tspan>: getState() reads it and resetState() sets it</text>
-    <text class="f d" x="54" y="226">to zero, so no host holds a cell</text>
+    <text class="f d" x="54" y="212">for <tspan class="m" font-size="10px">State&lt;Int&gt;</tspan>: getState() reads it.</text>
+    <text class="f d" x="54" y="226">A handler gives its first value, and no host sets it</text>
   </g>
 
   <!-- public API -->
@@ -68,7 +68,6 @@
     <rect class="card" x="276" y="282" width="100" height="26" rx="13"/><text x="326" y="299" text-anchor="middle" fill="#2d2b28">getStdout()</text>
     <rect class="card" x="384" y="282" width="100" height="26" rx="13"/><text x="434" y="299" text-anchor="middle" fill="#2d2b28">getStderr()</text>
     <rect class="card" x="492" y="282" width="96"  height="26" rx="13"/><text x="540" y="299" text-anchor="middle" fill="#2d2b28">getState()</text>
-    <rect class="card" x="596" y="282" width="104" height="26" rx="13"/><text x="648" y="299" text-anchor="middle" fill="#2d2b28">resetState()</text>
   </g>
 
   <!-- footer -->

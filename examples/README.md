@@ -29,7 +29,7 @@ Examples that use only the IO and Random host families (e.g. `hello_world.vera`,
 | `absolute_value.vera` | `vera run examples/absolute_value.vera --fn absolute_value -- -5` | If/else, contracts, simple function |
 | `factorial.vera` | `vera run examples/factorial.vera --fn factorial -- 10` | Recursion, `decreases` termination measure |
 | `fizzbuzz.vera` | `vera run examples/fizzbuzz.vera` | String interpolation, IO effect, loops via recursion |
-| `increment.vera` | `vera run examples/increment.vera --fn increment` | State effect, get/put operations |
+| `increment.vera` | `vera run examples/increment.vera` | State effect, get/put operations, `handle[State<Int>]` |
 
 ### Type System
 

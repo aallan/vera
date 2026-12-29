@@ -32,7 +32,7 @@ from vera.wasm import float_print
 
 if TYPE_CHECKING:
     from vera.ast import Program
-    from vera.codegen.api import ExecuteResult
+    from vera.codegen.api import CompileResult, ExecuteResult
     from vera.resolver import ResolvedModule
     from vera.tester import FunctionTestResult, TrialResult
     from vera.verifier import VerifyResult
@@ -297,21 +297,23 @@ def compile_failure_envelope(
 
 
 def no_exports_refusal(
-    path: str | None, program: Program, exports: list[str],
+    path: str | None, program: Program, result: CompileResult,
 ) -> Diagnostic | None:
     """E905, the refusal of a module that declares a public entry point and
-    exports nothing, or ``None`` when *program* and *exports* are not that
+    exports nothing, or ``None`` when *program* and its *result* are not that
     (#1183).
 
     Such a module is a failed compile: the artifact cannot be called at all,
     and reporting "Compiled: out.wasm (0 functions exported)" over it is a
     green light on an unusable output.  Gated on a public NON-GENERIC
-    declaration existing, because two shapes export nothing by design and
-    must stay successful: a file of private helpers, and a cross-module
-    generic library (a `forall` template has no monomorphic body to export —
-    its importers instantiate it).
+    declaration existing, because three shapes export nothing by design and
+    must stay successful: a file of private helpers, a cross-module generic
+    library (a `forall` template has no monomorphic body to export: its
+    importers instantiate it), and a library whose public functions leave a
+    `State<T>` cell to their caller's handler (E914).
     """
     from vera.ast import FnDecl
+    from vera.codegen import unhandled_state_refusal
 
     entry_candidates = [
         tld.decl.name
@@ -319,8 +321,9 @@ def no_exports_refusal(
         if isinstance(tld.decl, FnDecl)
         and tld.visibility == "public"
         and not tld.decl.forall_vars
+        and unhandled_state_refusal(result, tld.decl.name) is None
     ]
-    if not (entry_candidates and not exports):
+    if not (entry_candidates and not result.exports):
         return None
     declared = "".join(f"  - {n}\n" for n in entry_candidates)
     return command_errors.no_exports(path, (
@@ -930,6 +933,7 @@ def cmd_compile(
         from vera.codegen import (
             compile as codegen_compile,
             dropped_entry_message,
+            unhandled_state_refusal,
         )
         from vera.resolver import ModuleResolver
 
@@ -999,12 +1003,24 @@ def cmd_compile(
         # which modules export nothing by design).  The accumulated
         # warnings — the [E602]/[E620] drops, when that is why the exports
         # went away — travel with the failure.
-        no_exports = no_exports_refusal(path, ast, result.exports)
+        no_exports = no_exports_refusal(path, ast, result)
         if no_exports is not None:
             return _report_compile_failure(
                 path, no_exports, all_warnings, as_json=as_json,
                 extra={"exports": []},
             )
+
+        # #2112: a target that calls one function of the module is refused
+        # where the module does not export it for a State cell no handler
+        # starts.
+        called = ("main" if target == "browser"
+                  or (target == "wasi-p2" and world == "cli")
+                  else "handle" if target == "wasi-p2" else None)
+        if called is not None:
+            unhandled = unhandled_state_refusal(result, called)
+            if unhandled is not None:
+                return _report_compile_failure(
+                    path, unhandled, all_warnings, as_json=as_json)
 
         # #1183: the browser shell calls `main` unconditionally, so any
         # bundle without a `main` export is a page that fails at load —
@@ -1155,6 +1171,7 @@ def cmd_serve(
     """
     from vera.checker import typecheck_with_artifacts
     from vera.codegen import compile as codegen_compile
+    from vera.codegen import entry_refusal, refused_entry
     from vera.resolver import ModuleResolver
     from vera.runtime.server import make_server
 
@@ -1184,6 +1201,11 @@ def cmd_serve(
                 print(e.format(), file=sys.stderr)
             return 1
 
+        if refused_entry(result, "handle") is not None:
+            print(entry_refusal(
+                path, "handle", result, suggest_fn=False).format(),
+                file=sys.stderr)
+            return 1
         try:
             httpd = make_server(result, host=host, port=port)
         except ValueError as err:
@@ -1270,8 +1292,9 @@ def cmd_run(
         from vera.checker import typecheck_with_artifacts
         from vera.codegen import (
             compile as codegen_compile,
-            dropped_entry_message,
+            entry_refusal,
             execute,
+            refused_entry,
         )
         from vera.resolver import ModuleResolver
 
@@ -1339,20 +1362,15 @@ def cmd_run(
         # `main` and this construct is why it isn't there" is a strictly
         # better answer than "no exported functions; try declaring one
         # public" — which is actively misleading when `main` IS public.
-        requested_entry = fn_name
-        auto_selected_entry: str | None = None
-        if requested_entry is None and "main" not in result.exports:
-            if "main" in result.dropped_fns:
-                requested_entry = "main"
-            elif result.exports:
-                auto_selected_entry = result.exports[0]
-        if (
-            requested_entry is not None
-            and requested_entry not in result.exports
-            and requested_entry in result.dropped_fns
-        ):
-            dropped = command_errors.entry_dropped(
-                path, dropped_entry_message(requested_entry, result))
+        # A function that leaves a State cell unhandled is refused here too
+        # (E914, #2112).
+        refused = refused_entry(result, fn_name)
+        auto_selected_entry = (
+            result.exports[0]
+            if fn_name is None and refused is None and result.exports
+            and "main" not in result.exports else None)
+        if refused is not None:
+            dropped = entry_refusal(path, refused, result)
             if as_json:
                 dropped_envelope = run_refusal_envelope(path, [dropped])
                 if codegen_warnings:

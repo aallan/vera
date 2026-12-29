@@ -5,7 +5,10 @@ from vera.codegen.api import (
     ExecuteResult,
     compile,
     dropped_entry_message,
+    entry_refusal,
     execute,
+    refused_entry,
+    unhandled_state_refusal,
 )
 from vera.codegen.memory import (
     ConstructorLayout,
@@ -25,5 +28,8 @@ __all__ = [
     "_wasm_type_size",
     "compile",
     "dropped_entry_message",
+    "entry_refusal",
     "execute",
+    "refused_entry",
+    "unhandled_state_refusal",
 ]

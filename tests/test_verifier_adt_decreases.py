@@ -892,9 +892,12 @@ private fn sum(@List<Int> -> @Int)
         # #1502: `Random.random_int` states that its bounds are in order, so
         # `maximum_syntax.vera`'s `Random.random_int(1, 6)` owes that at the
         # call, proved: +1 T1: 506/99/605 -> 507/99/606.
-        assert t1 == 507, f"Expected 507 T1, got {t1}"
+        # #2112: `increment.vera` gains a `main` that handles the cell, its
+        # `requires` and its `ensures` proved: +2 T1:
+        # 507/99/606 -> 509/99/608.
+        assert t1 == 509, f"Expected 509 T1, got {t1}"
         assert t3 == 99, f"Expected 99 T3, got {t3}"
-        assert total == 606, f"Expected 606 total, got {total}"
+        assert total == 608, f"Expected 608 total, got {total}"
         # Zero is the load-bearing value, not a vacuous one: every corpus
         # narrowing is now covered by an emitted guard, so any reappearance
         # is a REGRESSION in guard coverage rather than a new example.  The
