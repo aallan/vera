@@ -933,6 +933,7 @@ def cmd_compile(
         from vera.codegen import (
             compile as codegen_compile,
             dropped_entry_message,
+            private_entry,
             unhandled_state_refusal,
         )
         from vera.resolver import ModuleResolver
@@ -1032,9 +1033,11 @@ def cmd_compile(
                 core = dropped_entry_message("main", result, suggest_fn=False)
             else:
                 exports = ", ".join(result.exports) if result.exports else "(none)"
+                private = private_entry(result, "main")
                 core = (
                     "no 'main' function is exported, so there is nothing "
                     f"for the page to call.  Exports: {exports}."
+                    + (f"  {private}." if private else "")
                 )
             refusal = command_errors.target_requirement(path, (
                 "--target browser: " + core
@@ -1294,7 +1297,10 @@ def cmd_run(
             compile as codegen_compile,
             entry_refusal,
             execute,
+            no_entry,
+            private_entry,
             refused_entry,
+            why_not_exported,
         )
         from vera.resolver import ModuleResolver
 
@@ -1382,54 +1388,11 @@ def cmd_run(
             print(dropped.format(), file=sys.stderr)
             return 1
 
-        # Check for no-exports or private-fn-targeted cases
-        if result.ok and not result.exports:
-            # Build a summary of declared functions and their visibility
-            fn_lines: list[str] = []
-            for tld in ast.declarations:
-                if isinstance(tld.decl, FnDecl):
-                    vis = tld.visibility or "private"
-                    fn_lines.append(f"  {vis} fn {tld.decl.name}")
-            msg = "No exported functions to call.\n"
-            if fn_lines:
-                msg += "\nDeclared functions:\n"
-                msg += "\n".join(fn_lines)
-                msg += "\n"
-            msg += (
-                "\nOnly public functions are exported as WASM entry points."
-                "\nTo make a function callable, declare it as public:\n"
-                "\n  public fn main(-> @Int)"
-                "\n    requires(true)"
-                "\n    ensures(true)"
-                "\n    effects(pure)"
-                "\n  {\n    0\n  }"
-                "\n\nAlternatively, use 'vera check' or 'vera verify' "
-                "to validate without running."
-            )
-            nothing = command_errors.no_exports(path, msg)
-            if as_json:
-                no_exports_envelope = run_refusal_envelope(path, [nothing])
-                if codegen_warnings:
-                    no_exports_envelope["warnings"] = [
-                        w.to_dict() for w in codegen_warnings
-                    ]
-                print(dump_envelope(no_exports_envelope, indent=2))
-                return 1
-            print(nothing.format(), file=sys.stderr)
-            return 1
-
         if result.ok and fn_name and fn_name not in result.exports:
-            # Check if function exists but is private
-            is_private = any(
-                isinstance(tld.decl, FnDecl)
-                and tld.decl.name == fn_name
-                and tld.visibility == "private"
-                for tld in ast.declarations
-            )
-            if is_private:
+            private = private_entry(result, fn_name)
+            if private is not None:
                 msg = (
-                    f"Function '{fn_name}' is declared private "
-                    f"and cannot be called directly.\n"
+                    f"Function {private} and cannot be called directly.\n"
                     f"\nTo make it callable, change its declaration to:\n"
                     f"\n  public fn {fn_name}"
                 )
@@ -1450,12 +1413,52 @@ def cmd_run(
             print(unexported.format(), file=sys.stderr)
             return 1
 
+        # Nothing to call: each function the program declares, and why
+        # no host can call it (#2112).
+        if result.ok and not result.exports:
+            fn_lines: list[str] = []
+            for tld in ast.declarations:
+                if isinstance(tld.decl, FnDecl):
+                    vis = tld.visibility or "private"
+                    name = tld.decl.name
+                    fn_lines.append(
+                        f"  {vis} fn {name}: {why_not_exported(result, name)}")
+            msg = no_entry(result) + "\n"
+            if fn_lines:
+                msg += "\nDeclared functions:\n"
+                msg += "\n".join(fn_lines)
+                msg += "\n"
+            msg += (
+                "\nOnly public functions are exported as WASM entry points."
+                "\nTo make a private function callable, declare it as public:\n"
+                "\n  public fn main(-> @Int)"
+                "\n    requires(true)"
+                "\n    ensures(true)"
+                "\n    effects(pure)"
+                "\n  {\n    0\n  }"
+                "\n\nAlternatively, use 'vera check' or 'vera verify' "
+                "to validate without running."
+            )
+            nothing = command_errors.no_exports(path, msg)
+            if as_json:
+                no_exports_envelope = run_refusal_envelope(path, [nothing])
+                if codegen_warnings:
+                    no_exports_envelope["warnings"] = [
+                        w.to_dict() for w in codegen_warnings
+                    ]
+                print(dump_envelope(no_exports_envelope, indent=2))
+                return 1
+            print(nothing.format(), file=sys.stderr)
+            return 1
+
         # #1183: auto-selection survives only for the never-declared case
         # (the single-function convenience), and announces itself so the
         # choice is never invisible.
         if auto_selected_entry is not None:
             print(
-                f"Note: no 'main' declared — running public function "
+                f"Note: no 'main' declared"
+                f"{' public' if private_entry(result, 'main') else ''}"
+                " — running public function "
                 f"'{auto_selected_entry}'.",
                 file=sys.stderr,
             )

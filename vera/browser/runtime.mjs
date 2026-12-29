@@ -20,7 +20,7 @@
 //   init() introspects the WASM module's imports via WebAssembly.Module.imports()
 //   and dynamically builds the import object.  Only bindings for imports the
 //   module actually declares are registered.  A State<T> cell needs none: it
-//   is a global of the module, and no host reads or sets it.
+//   is a global of the module, which this runtime neither reports nor sets.
 //
 // CRITICAL: Never cache TypedArray views across WASM calls — memory.buffer
 // can detach on memory.grow.  Always re-read memory.buffer before each access.

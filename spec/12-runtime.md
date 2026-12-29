@@ -26,7 +26,7 @@ Every compilable `public` top-level function is exported by name; a `private` fu
 
 Functions the backend cannot compile are dropped with an E6xx warning and do not appear in the module's exports: an unsupported parameter or return type, body expression, effect, or `State`/`Exn` type argument, or a call to a function that was itself dropped (E620). `Array<T>` parameters and return values are supported, as `(ptr, len)` pairs. Functions with `String` parameters are supported: the compiler emits a bump allocator and the host CLI allocates string arguments in linear memory before calling the function.
 
-A module also exports what its hosts need of the runtime, under names that start with `vera.`, which no Vera identifier can spell: its memory, allocator and shadow stack (Sections 12.2.3 and 12.5.4), and the global of each `State<T>` cell it uses, `vera.state.` and the name of the cell's type (Section 12.4.2).
+A module also exports items of the runtime, under names that start with `vera.`, which no Vera identifier can spell. Its hosts need its memory, allocator and shadow stack (Sections 12.2.3 and 12.5.4). The global of each `State<T>` cell it uses, `vera.state.` and the name of the cell's type, is there for an embedder or a debugger to read (Section 12.4.2).
 
 ### 12.2.2 Imports
 
@@ -113,14 +113,14 @@ The linker registers host functions before instantiation:
 
 After instantiation, the runtime resolves the function to call:
 
-1. If `--fn <name>` is specified, look up `name` in the module's exports.
+1. If `--fn <name>` is specified, look up `name` in the module's exports. A private function is refused as private, and any other the module does not export for the reason it is not exported.
 2. Otherwise, look up `main`.
-3. Otherwise, use the first export.
-4. If no exports exist, raise an error.
+3. Otherwise, use the first export. A private `main` is no export, so a program with one and another public function runs that function, and `vera run` says so.
+4. If no exports exist, raise an error. It says so where `main` is private, and `vera run` lists each function the program declares with the reason no host can call it.
 
-**A function that leaves `State<T>` unhandled is not exported.** Its cell has no value until a handler gives one (Chapter 7, Section 7.5.1), and a call from outside the program has no handler around it. The module holds the function, since the program calls it under a handler, and does not export it, public or not. `vera run`, `vera serve`, the reference runtime's `execute()`, the browser runtime's `call()` and the WASI targets refuse to run it with `E914`, which names the cell and writes the handler, and `vera test` does not run it and gives the same diagnostic as a warning. Where a program has no `main` and exports nothing, the first such function is refused in place of step 4's error. A module whose public functions are all of this kind compiles: its importers call them.
+**A function that leaves `State<T>` unhandled is not exported.** Its cell has no value until a handler gives one (Chapter 7, Section 7.5.1), and a call from outside the program has no handler around it. The module holds the function, since the program calls it under a handler, and does not export it, public or not. `vera run`, `vera serve`, the reference runtime's `execute()`, the browser runtime's `call()` and the WASI targets refuse to run it with `E914`, which names the cell and writes the handler. The handler goes in the function's own body, which is right for `main` and `handle` too, the functions a host calls by name; for an instance of a generic function it goes around a call. `vera test` gives the same diagnostic, as a warning, for a function it would otherwise run: one with an obligation the verifier did not prove and, under `--distrust`, one the verifier proved. It gives none for a function it has no reason to run: a proved one without `--distrust`, and one whose contracts are trivial. Where a program declares no `main` and exports nothing, the first such function is refused in place of step 4's error. A module whose public functions are all of this kind compiles: its importers call them.
 
-The module records each public function it does not export, with the reason, in a custom section named `"vera.unexported"`: a JSON object, from the function's name to the text of the refusal. A host that holds the module alone, as the browser runtime does, reads the reason there.
+The module records each public function it does not export, with the reason, in a custom section named `"vera.unexported"`: a JSON object, from the function's name to the text of the diagnostic, with its `Fix:` where it has one. The functions are the public ones of the program's own file, and the instances of its public generic functions under their own names. The reason is that the function leaves `State<T>` unhandled, or that code generation dropped it (Section 12.2.1). A private function is never in the section, and a module that exports every such function has none. A host that holds the module alone, as the browser runtime does, reads the reason there.
 
 Arguments are passed as WASM values. The CLI parses string arguments to integers or floats based on the function's WASM parameter types.
 
@@ -308,7 +308,9 @@ A byte held from a console key is returned before the console is read again, by 
 (global $state_Int (export "vera.state.Int") (mut i64) (i64.const 0))
 ```
 
-**State cells:** The module holds one mutable global per concrete `State<T>` type, and no host holds a cell. The global is the current cell: `get` reads it and `put` writes it. A cell has no default value: its first value is the one a handler in the program gives (Chapter 7, Section 7.5.1), and no host sets one. WebAssembly requires an initialiser on a global, so each has `const 0`. That is no value of the cell, and no program can read it: every `get` runs under a handler, which has set the global. No host reads a cell either: a program gives a value out by returning it or printing it.
+**State cells:** The module holds one mutable global per concrete `State<T>` type, and no host holds a cell. The global is the current cell: `get` reads it and `put` writes it. A cell has no default value: its first value is the one a handler in the program gives (Chapter 7, Section 7.5.1). WebAssembly requires an initialiser on a global, so each has `const 0`. That is no value of the cell, and no program can read it: every `get` runs under a handler, which has set the global.
+
+**The exported global:** The module exports each cell's global, for an embedder or a debugger to read. The reference runtime and the browser runtime do not report it or set it: a program gives a value out by returning it or printing it. The global's value is the live cell during a call, and after a call that ended at `IO.exit` or at a trap. After a call that returns it has no meaning. A host MUST NOT write it.
 
 **Type mapping:**
 | Vera State Type | WASM Type |
@@ -330,7 +332,7 @@ The export's name is `vera.state.` and the compiler's name for the cell's type:
 | A function type | Its parameters, result and effects | with `type F = fn(Int -> Int) effects(pure)`, `State<F>` exports `vera.state.fn(Int -> Int) effects(pure)` |
 | A `data` type that an imported module declares | `mod$`, the module's path and the declaration's name, joined by `$` | the type `Box` of module `box` exports `vera.state.mod$box$Box` |
 
-A host reads the names from the module's exports and never builds one. A cell whose value is a `(ptr, len)` pair (`String`, `Array<T>`) or has no representation (`Unit`, `Never`) is refused at check (`E340`, Chapter 7, Section 7.5.1).
+An embedder reads the names from the module's exports and never builds one. A cell whose value is a `(ptr, len)` pair (`String`, `Array<T>`) or has no representation (`Unit`, `Never`) is refused at check (`E340`, Chapter 7, Section 7.5.1).
 
 **Handlers:** A `handle[State<T>]` saves the global's value on entry, sets the global to its own initial value, and puts the saved value back on each way out of its body (Chapter 11, Section 11.11.1). A nested handler of the same type therefore has its own cell, and after a call each global holds what it held before it, unless the program ended at `IO.exit` or at a trap inside a handler.
 

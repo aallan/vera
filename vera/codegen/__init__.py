@@ -7,8 +7,11 @@ from vera.codegen.api import (
     dropped_entry_message,
     entry_refusal,
     execute,
+    no_entry,
+    private_entry,
     refused_entry,
     unhandled_state_refusal,
+    why_not_exported,
 )
 from vera.codegen.memory import (
     ConstructorLayout,
@@ -30,6 +33,9 @@ __all__ = [
     "dropped_entry_message",
     "entry_refusal",
     "execute",
+    "no_entry",
+    "private_entry",
     "refused_entry",
     "unhandled_state_refusal",
+    "why_not_exported",
 ]

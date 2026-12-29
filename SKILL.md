@@ -1641,7 +1641,7 @@ private fn increment(@Unit -> @Unit)
 
 In `ensures` clauses, `old(State<T>)` is the state before the call and `new(State<T>)` is the state after.
 
-A `State<T>` cell has no default value: a handler gives the first one, `handle[State<Int>](@Int = 0) { ... } in { increment(()) }` (see [Effect handlers](#effect-handlers)). So nothing outside the program runs a function whose row names `State<T>`: `vera run`, `vera serve` and the rest refuse it (`E914`), and `vera test` does not run it. Run a function that calls it inside a handler.
+A `State<T>` cell has no default value: a handler gives the first one, `handle[State<Int>](@Int = 0) { ... } in { increment(()) }` (see [Effect handlers](#effect-handlers)). So nothing outside the program runs a function whose row names `State<T>`: `vera run`, `vera serve` and the rest refuse it (`E914`), and `vera test` gives the same code as a warning where it would have run it. Handle the cell in the function's own body, which is the one way for `main` and for an HTTP `handle`, or run a function that calls it inside a handler.
 
 ### Exception effects
 

@@ -146,8 +146,8 @@ class CompileResult:
     # the name it is declared under, so a trap frame shows the user's
     # spelling (`vera.binding.display_names`).
     fn_display_names: dict[str, str] = field(default_factory=dict)
-    # #1183: user-declared top-level functions that were DROPPED from the
-    # emitted module by the #1100 skip propagation, mapped to the
+    # #1183: PUBLIC user-declared top-level functions that were DROPPED from
+    # the emitted module by the #1100 skip propagation, mapped to the
     # diagnostic explaining the drop (the function's own `[E602]`-class
     # root skip, or the `[E620]` it earned as a dangling caller).  The
     # distinction this field exists to make is "declared and dropped" vs
@@ -159,8 +159,11 @@ class CompileResult:
     # #2112: and each public function that leaves a ``State<T>`` cell
     # unhandled, mapped to its [E914].  The module holds that function and
     # does not export it, so this record is every public function a host
-    # cannot call, with the reason.
+    # cannot call, an instance of a generic one included, with the reason.
+    # A private function is in `private_fns` alone, dropped or not.
     dropped_fns: dict[str, "Diagnostic | None"] = field(default_factory=dict)
+    # #2112: the program's own private top-level functions.
+    private_fns: set[str] = field(default_factory=set)
     # #1479 — the per-module record of runtime checks: one
     # `vera.trap_registry.EmittedCheck` per check the module contains, with
     # the trap kind it reports, the verifier obligation kinds it is the
@@ -288,12 +291,13 @@ def refused_entry(result: CompileResult, fn_name: str | None) -> str | None:
     With no *fn_name* that is ``main`` where the program declares it.  A
     program with no ``main`` runs its first export, so one that exports
     nothing is refused for the first function that leaves a ``State<T>``
-    cell unhandled (#2112).
+    cell unhandled (#2112).  Where ``main`` is private, that it is private
+    is the answer (`no_entry`), not what another function is.
     """
     if fn_name is None:
         if "main" in result.exports or "main" in result.dropped_fns:
             fn_name = "main"
-        elif result.exports:
+        elif result.exports or "main" in result.private_fns:
             return None
         else:
             return next(
@@ -302,6 +306,36 @@ def refused_entry(result: CompileResult, fn_name: str | None) -> str | None:
     if fn_name in result.exports or fn_name not in result.dropped_fns:
         return None
     return fn_name
+
+
+def private_entry(result: CompileResult, fn_name: str) -> str | None:
+    """That *fn_name* is a private function of the program, the reason no
+    host calls it, or ``None`` where it is not one."""
+    if fn_name not in result.private_fns:
+        return None
+    return f"'{fn_name}' is declared private"
+
+
+def why_not_exported(result: CompileResult, fn_name: str) -> str:
+    """Why no host can call *fn_name*, a function the program declares and
+    the module does not export, in a few words for a list."""
+    if fn_name in result.private_fns:
+        return "only the program can call it"
+    if fn_name not in result.dropped_fns:
+        return "generic, and no instance of it is exported"
+    if unhandled_state_refusal(result, fn_name) is not None:
+        return "leaves a `State<T>` cell unhandled (E914)"
+    diag = result.dropped_fns[fn_name]
+    code = f" ({diag.error_code})" if diag is not None else ""
+    return f"dropped by code generation{code}"
+
+
+def no_entry(result: CompileResult) -> str:
+    """What a run says of a module that exports nothing to call, naming
+    ``main`` where the program's is private."""
+    private = private_entry(result, "main")
+    return "No exported functions to call" + (
+        f": {private}." if private else ".")
 
 
 def entry_refusal(
@@ -1183,10 +1217,14 @@ def execute(
             fn_name = result.exports[0]
             auto_selected = True
         else:
-            raise RuntimeError("No exported functions to call")
+            raise RuntimeError(no_entry(result))
 
     func = instance.exports(store).get(fn_name)
     if func is None or not isinstance(func, wasmtime.Func):
+        private = private_entry(result, fn_name)
+        if private is not None:
+            raise RuntimeError(
+                f"Function {private} and cannot be called directly.")
         exports_str = ", ".join(result.exports) if result.exports else "(none)"
         raise RuntimeError(
             f"Function '{fn_name}' not found in exports. "

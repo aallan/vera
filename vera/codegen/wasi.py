@@ -69,7 +69,8 @@ from vera.builtins import (
     host_import,
     wasi_refused,
 )
-from vera.codegen.api import dropped_entry_message, refused_entry
+from vera.codegen.api import (
+    dropped_entry_message, private_entry, refused_entry)
 from vera.codegen.function_table import FunctionTable, extend_core_table
 from vera.prelude import HOST_CALLED
 from vera.trap_registry import TRAP_KINDS, signal_instructions
@@ -2473,6 +2474,11 @@ def emit_wasi_component(result: CompileResult, world: str = "cli") -> str:
     if refused_entry(result, "main") is not None:
         raise ValueError(
             dropped_entry_message("main", result, suggest_fn=False))
+    private = private_entry(result, "main")
+    if private is not None:
+        raise ValueError(
+            "--target wasi-p2 requires a public zero-argument `main` entry "
+            f"point: {private}")
     _gate_families(result)
 
     used: dict[str, str] = {}

@@ -823,9 +823,11 @@ class AssemblyMixin:
         # runtime's `call()` gives it.  Written from the record
         # `CompileResult.dropped_fns` publishes.  No file or position: the
         # module says nothing of where it was built.
+        # A diagnostic with no fix has no `Fix:` heading.
         reasons = {
-            name: f"[{d.error_code}] {d.description}\n\n"
-                  f"{d.rationale}\n\nFix:\n\n{d.fix}"
+            name: "\n\n".join([
+                f"[{d.error_code}] {d.description}", d.rationale,
+                *([f"Fix:\n\n{d.fix}"] if d.fix else [])])
             for name, d in self._dropped_fns.items() if d is not None}
         if reasons:
             parts.append(
@@ -838,8 +840,9 @@ class AssemblyMixin:
                 f"  (tag $exn_{mangle_type_name(type_name)} (param {wasm_t}))"
             )
 
-        # State cells (#2105): each is one global, which the module alone
-        # holds and every host reads through its export (spec §12.4.2).
+        # State cells (#2105): each is one global of the module, exported
+        # for an embedder or a debugger to read.  The reference runtime and
+        # the browser's neither report nor set it (spec §12.4.2).
         # WebAssembly requires an initialiser, and this one is no value of
         # the cell: a handler writes the cell before anything reads it.
         for cell in self._state_cells:

@@ -57,7 +57,7 @@
     <text class="f t" x="54" y="180">State&lt;T&gt; needs no binding</text>
     <text class="f d" x="54" y="198">a cell is the module's own global, exported as <tspan class="m" font-size="10px">vera.state.Int</tspan></text>
     <text class="f d" x="54" y="212">for <tspan class="m" font-size="10px">State&lt;Int&gt;</tspan>.</text>
-    <text class="f d" x="54" y="226">A handler gives its first value, and no host reads or sets it</text>
+    <text class="f d" x="54" y="226">A handler gives its first value, and the runtime never sets it</text>
   </g>
 
   <!-- public API -->

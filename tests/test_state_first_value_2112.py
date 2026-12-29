@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import inspect
 import json
+import shutil
 import subprocess
 import textwrap
 import threading
@@ -39,6 +40,7 @@ from tests import pipeline
 from tests.node_helpers import (
     EXNREF_FLAG, needs_node, node_command, run_harness)
 from tests.test_state_cell_rooting_2105 import _CHURN, TYPES, Value
+from tests.test_wasi_target import _serve_request, _WasmtimeServe
 from vera import types
 from vera.codegen import execute
 from vera.codegen.wasi import emit_wasi_component
@@ -233,6 +235,24 @@ def test_a_handler_with_no_first_value_is_refused(ty: str) -> None:
     assert f"handle[State<{v.type}>](@{v.type} = " in refused.fix
 
 
+def _generic_with_no_first_value(v: Value, clauses: str) -> str:
+    """A generic function whose handler gives no first value, called at
+    *v*'s type: the refusal is of the function, whatever calls it."""
+    return (_reader(v) + "private forall<T> fn held(@T -> @T)\n"
+            "  requires(true)\n  ensures(true)\n  effects(pure)\n{\n"
+            f"  handle[State<T>] {{ {clauses} }} in {{ get(()) }}\n}}\n\n"
+            + _public("main(@Unit -> @Unit)", "pure",
+                      f"let @{v.type} = held({v.first});\n  ()"))
+
+
+@pytest.mark.parametrize("ty", TYPES)
+def test_a_generic_handler_with_no_first_value_is_refused(ty: str) -> None:
+    [refused] = pipeline.check(_generic_with_no_first_value(
+        TYPES[ty], "put(@T) -> { resume(()) }")).errors
+    assert refused.error_code == "E343"
+    assert "handle[State<T>](@T = <its first value>)" in refused.fix
+
+
 # =====================================================================
 # The dimensions are the compiler's
 # =====================================================================
@@ -368,6 +388,23 @@ def test_repro_2112_an_int_cell_starts_at_nothing_either() -> None:
     assert "handle[State<Int>](@Int = 0)" in refused.fix
 
 
+def test_repro_2112_a_generic_handler_gives_the_first_value() -> None:
+    """59be5c2b compiles it.  With this `get` clause `wi(41, 7)` is 7, the
+    clause's own answer; with the `put` clause alone, as in the matrix, both
+    instances read a cell nobody wrote.  A check that skips the handler of a
+    generic function is caught here."""
+    source = _BOX + (
+        "private forall<T> fn wi(@T, @T -> @T)\n  requires(true)\n"
+        "  ensures(true)\n  effects(pure)\n{\n  handle[State<T>] {\n"
+        "    get(@Unit) -> { resume(@T.0) },\n"
+        "    put(@T) -> { resume(()) }\n  } in { get(()) }\n}\n\n") + _public(
+            "main(@Unit -> @Int)", "pure",
+            "let @Box = wi(MkBox(41), MkBox(7));\n  wi(41, 7)")
+    [refused] = pipeline.check(source).errors
+    assert refused.error_code == "E343"
+    assert "handle[State<T>](@T = <its first value>)" in refused.fix
+
+
 # =====================================================================
 # The refusal
 # =====================================================================
@@ -376,22 +413,166 @@ def _run(source: str, tmp_path: Path, *args: str) -> pipeline.CliResult:
     return pipeline.cli("run", _written(source, tmp_path), *args)
 
 
-def test_repro_2112_the_fix_is_a_program_that_runs(tmp_path: Path) -> None:
-    """The handler E914 writes, for two cells, run as it says to."""
-    source = _public(
-        "bump(@Unit -> @Int)", "<State<Int>>", "put(get(()) + 1);\n  get(())")
-    refused = _run(source, tmp_path).stderr
+def _fix_applied(source: str, name: str, refusal: str, **first: str) -> str:
+    """*source* with *name* as E914's fix in *refusal* writes it: the row
+    and the body the fix shows, around the body the function had.  *first*
+    gives a cell type the value its placeholder stands for."""
+    shown = textwrap.dedent(refusal.split("Fix:")[1].split("  See:")[0])
+    assert f"  public fn {name}(...)\n" in shown, "it changes another function"
+    code = shown.split(f"  public fn {name}(...)\n    ...\n")[1]
+    code = textwrap.dedent(code.split("\n  }\n")[0])
+    for ty, value in first.items():
+        code = code.replace(f"(@{ty} = <its first value>)", f"(@{ty} = {value})")
+    before, after = source.split(f"public fn {name}(")
+    head, rest = after.split("  effects(", 1)
+    _, rest = rest.split("\n{\n", 1)
+    body, rest = rest.split("\n}\n", 1)
+    assert code.count("<the body as it is>") == 1, code
+    return (f"{before}public fn {name}({head}"
+            + code.replace("<the body as it is>", body.strip())
+            + "\n}\n" + rest)
+
+
+_BUMP = _public(
+    "bump(@Int -> @Int)", "<IO, State<Int>>",
+    "let @Int = get(());\n  put(@Int.0 + @Int.1);\n"
+    '  IO.print("b");\n  get(())')
+
+
+def test_repro_2112_the_fix_runs_for_a_function_under_fn(
+        tmp_path: Path) -> None:
+    """The body keeps its slots, and the row its other effects."""
+    refused = _run(_BUMP, tmp_path, "--fn", "bump", "--", "7").stderr
+    fixed = _fix_applied(_BUMP, "bump", refused)
+    assert "effects(<IO>)" in fixed
+    ran = _run(fixed, tmp_path, "--fn", "bump", "--", "7")
+    assert (ran.returncode, ran.stdout) == (0, "b\n"), (fixed, ran.stderr)
+    assert pipeline.run(_compiled(fixed), "bump", [7]).execution.value == 7
+
+
+def test_repro_2112_the_fix_runs_for_two_cells(tmp_path: Path) -> None:
+    """A bare operation is the first cell's in the row, and is still."""
+    source = _PEEKS + "\n" + _public(
+        "pair(@Unit -> @Int)", "<State<Int>, State<Box>>",
+        "put(4);\n  get(()) + peek(())")
+    refused = _run(source, tmp_path, "--fn", "pair").stderr
+    assert "leaves `State<Int>` and `State<Box>` unhandled" in refused
+    assert (refused.index("handle[State<Box>](@Box = <its first value>)")
+            < refused.index("handle[State<Int>](@Int = 0)"))
+    fixed = _fix_applied(source, "pair", refused, Box="MkBox(3)")
+    ran = _run(fixed, tmp_path, "--fn", "pair")
+    assert (ran.returncode, ran.stdout) == (0, "7\n"), (fixed, ran.stderr)
+
+
+def test_repro_2112_the_fix_runs_for_a_cell_typed_in_place(
+        tmp_path: Path) -> None:
+    """A handler keys its cell by a type name (E340), so the fix names the
+    refinement the row writes in place."""
+    source = _public("small(@Unit -> @Int)",
+                     "<State<{ @Int | @Int.0 > 0 }>>", "get(()) + 1")
+    refused = _run(source, tmp_path, "--fn", "small").stderr
+    alias = "type Cell = { @Int | @Int.0 > 0 };"
+    assert alias in refused
+    fixed = alias + "\n\n" + _fix_applied(source, "small", refused, Cell="8")
+    ran = _run(fixed, tmp_path, "--fn", "small")
+    assert (ran.returncode, ran.stdout) == (0, "9\n"), (fixed, ran.stderr)
+
+
+def test_repro_2112_the_fix_says_when_a_contract_loses_its_cell(
+        tmp_path: Path) -> None:
+    source = _public("up(@Unit -> @Unit)", "<State<Int>>", "put(get(()) + 1)",
+                     "new(State<Int>) == old(State<Int>) + 1")
+    said = "reads the cell with `old` or `new`"
+    refused = _run(source, tmp_path, "--fn", "up").stderr
+    assert said in refused
+    fixed = _fix_applied(source, "up", refused)
+    assert {d.error_code for d in pipeline.check(fixed).errors} == {"E177"}
+    fixed = fixed.replace("new(State<Int>) == old(State<Int>) + 1", "true")
+    assert _run(fixed, tmp_path, "--fn", "up").returncode == 0
+    assert said not in _run(_BUMP, tmp_path, "--fn", "bump").stderr
+
+
+_COUNTING_MAIN = _public(
+    "main(@Unit -> @Unit)", "<IO, State<Int>>",
+    "put(get(()) + 41);\n  IO.print(int_to_string(get(()) + 1))")
+
+
+@pytest.mark.parametrize("front", [
+    "run", "wasi", pytest.param("browser", marks=needs_node)])
+def test_repro_2112_the_fix_runs_for_main(front: str, tmp_path: Path) -> None:
+    """A page and a component call `main` alone, so advice to run another
+    function is no fix there."""
+    flags = {"run": (), "wasi": ("--target", "wasi-p2")}
+    refused = _run(_COUNTING_MAIN, tmp_path).stderr
+    if front == "browser":
+        refused = str(_in_browser(_COUNTING_MAIN, tmp_path)["error"]) + "\n"
+    fixed = _fix_applied(_COUNTING_MAIN, "main", refused)
+    assert "another function" not in refused
+    if front == "browser":
+        report = _in_browser(fixed, tmp_path)
+        assert (report["error"], report["stdout"]) == (None, "42")
+        page = pipeline.cli("compile", "--target", "browser",
+                            _written(fixed, tmp_path), "-o", tmp_path / "page")
+        assert page.returncode == 0, page.stderr
+        return
+    ran = _run(fixed, tmp_path, *flags[front])
+    assert (ran.returncode, ran.stdout) == (0, "42\n"), (fixed, ran.stderr)
+
+
+def test_repro_2112_the_fix_runs_for_a_served_handle(tmp_path: Path) -> None:
+    """`handle` is a keyword, so no function of the program can call it."""
+    refused = pipeline.cli("serve", _written(_COUNTS, tmp_path)).stderr
+    fixed = _compiled(_fix_applied(_COUNTS, "handle", refused)).result
+    httpd = make_server(fixed, port=0)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        url = f"http://127.0.0.1:{httpd.server_address[1]}/"
+        for _ in range(2):
+            with urllib.request.urlopen(url, timeout=30) as answer:
+                assert answer.read() == b"1"
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def test_repro_2112_the_fix_runs_for_a_server_component(
+        tmp_path: Path) -> None:
+    """The component builds, and answers where the `wasmtime` command is
+    there to serve it."""
+    flags = ("--target", "wasi-p2", "--world", "server")
+    refused = pipeline.cli("compile", *flags, _written(_COUNTS, tmp_path),
+                           "-o", tmp_path / "out").stderr
+    fixed = _fix_applied(_COUNTS, "handle", refused)
+    built = pipeline.cli("compile", *flags, _written(fixed, tmp_path),
+                         "-o", tmp_path / "out")
+    assert built.returncode == 0, built.stderr
+    if shutil.which("wasmtime") is None:
+        return
+    component = emit_wasi_component(_compiled(fixed).result, world="server")
+    with _WasmtimeServe(component, tmp_path,
+                        flags=("-W", "exceptions=y")) as served:
+        for _ in range(2):
+            status, _headers, body = _serve_request(
+                served.port, "GET", "/", [], "")
+            assert (status, body) == (200, "1")
+
+
+def test_repro_2112_the_fix_for_an_instance_runs(tmp_path: Path) -> None:
+    """A generic function has no first value of `T` to write in its body:
+    the fix for an instance is a function that calls it."""
+    source = ("public forall<T> fn swap(@T -> @T)\n  requires(true)\n"
+              "  ensures(true)\n  effects(<State<T>>)\n{\n"
+              "  let @T = get(());\n  put(@T.1);\n  @T.0\n}\n\n")
+    using = source + _public("main(@Unit -> @Int)", "pure",
+                             _handled(TYPES["int"], "swap(4)", "9"))
+    with pytest.raises(RuntimeError) as refused:
+        execute(_compiled(using).result, "swap$Int", [4])
     handler = textwrap.dedent(
-        refused.split("run that function:")[1].split("  See:")[0]).strip()
-    fixed = source + "\n" + _public("main(@Unit -> @Int)", "pure", handler)
-    ran = _run(fixed, tmp_path)
-    assert (ran.returncode, ran.stdout) == (0, "1\n"), (handler, ran.stderr)
-    pair = _public(
-        "pair(@Unit -> @Int)", "<State<Int>, State<Bool>>", "bump(())")
-    both = _run(pair + "\n" + source, tmp_path, "--fn", "pair").stderr
-    assert "leaves `State<Int>` and `State<Bool>` unhandled" in both
-    assert (both.index("handle[State<Int>](@Int = 0)")
-            < both.index("handle[State<Bool>](@Bool = false)"))
+        str(refused.value).split("run that function:")[1].split("  See:")[0])
+    assert "swap(...)" in handler
+    fixed = source + _public("main(@Unit -> @Int)", "pure",
+                             handler.strip().replace("...", "4"))
+    assert _run(fixed, tmp_path).stdout == "0\n"
 
 
 def test_repro_2112_a_library_of_state_functions_compiles(
@@ -450,19 +631,200 @@ def test_repro_2112_a_program_with_another_export_still_runs(
         execute(_compiled(source).result, "peek")
 
 
+_PRIVATE_MAIN = (
+    _public("bump(@Unit -> @Int)", "<State<Int>>", "put(get(()) + 1);\n  get(())")
+    + "\n" + _public("main(@Unit -> @Int)", "pure",
+                     _handled(TYPES["int"], "bump(())", "4"))
+    .replace("public fn main", "private fn main"))
+
+
+def test_repro_2112_a_private_main_is_named(tmp_path: Path) -> None:
+    """Nothing here can be run from outside, `main` because it is private:
+    the refusal says that, and of each function why."""
+    ran = _run(_PRIVATE_MAIN, tmp_path)
+    assert ran.returncode == 1
+    assert "[E905]" in ran.stderr
+    assert "'main' is declared private" in ran.stderr
+    assert "public fn bump: leaves a `State<T>` cell unhandled (E914)" in (
+        ran.stderr)
+    assert "private fn main: only the program can call it" in ran.stderr
+    with pytest.raises(RuntimeError, match="'main' is declared private"):
+        execute(_compiled(_PRIVATE_MAIN).result)
+
+
+def test_repro_2112_a_private_function_asked_for_is_named(
+        tmp_path: Path) -> None:
+    """A module that exports nothing answers `--fn` as any other does."""
+    ran = _run(_PRIVATE_MAIN, tmp_path, "--fn", "main")
+    assert "[E906]" in ran.stderr
+    assert "Function 'main' is declared private" in ran.stderr
+    assert "[E914]" in _run(_PRIVATE_MAIN, tmp_path, "--fn", "bump").stderr
+    missing = _run(_PRIVATE_MAIN, tmp_path, "--fn", "nope").stderr
+    assert "Function 'nope' not found in exports. Available: (none)" in missing
+    result = _compiled(_PRIVATE_MAIN).result
+    with pytest.raises(RuntimeError, match="'main' is declared private"):
+        execute(result, "main")
+    with pytest.raises(RuntimeError, match=r"\[E914\]"):
+        execute(result, "bump")
+
+
+def test_repro_2112_the_list_says_why_of_each_function(
+        tmp_path: Path) -> None:
+    source = (_NEVER + "\npublic forall<T> fn same(@T -> @T)\n"
+              "  requires(true)\n  ensures(true)\n  effects(pure)\n{\n"
+              "  @T.0\n}\n\n" + _PRIVATE_MAIN)
+    said = _run(source, tmp_path).stderr
+    listed = [line.strip() for line in said.split(
+        "Declared functions:\n")[1].split("\n  \n")[0].splitlines()]
+    assert listed == [
+        "private fn stop: only the program can call it",
+        "public fn uses: dropped by code generation (E620)",
+        "public fn same: generic, and no instance of it is exported",
+        "public fn bump: leaves a `State<T>` cell unhandled (E914)",
+        "private fn main: only the program can call it"]
+
+
+def test_repro_2112_the_fallback_runs_an_export_only(tmp_path: Path) -> None:
+    """`bump` comes first and is not exported, `main` is private: the first
+    export is run, and the note says what `main` is."""
+    source = _PRIVATE_MAIN + "\n" + _public("zero(@Unit -> @Int)", "pure", "8")
+    ran = _run(source, tmp_path)
+    assert (ran.returncode, ran.stdout) == (0, "8\n")
+    assert ("no 'main' declared public — running public function 'zero'"
+            in ran.stderr)
+    assert pipeline.run(_compiled(source)).execution.value == 8
+
+
+def test_repro_2112_a_target_names_the_private_entry(tmp_path: Path) -> None:
+    private_handle = _public(
+        "handle(@Request -> @Response)", "<HttpServer>",
+        'Response(200, map_new(), "x")').replace("public fn", "private fn")
+    path = _written(_PRIVATE_MAIN, tmp_path)
+    for flags in (("--target", "browser"), ("--target", "wasi-p2")):
+        built = pipeline.cli("compile", *flags, path, "-o", tmp_path / "out")
+        assert built.returncode == 1
+        assert "'main' is declared private" in built.stderr, flags
+    with pytest.raises(ValueError, match="'handle' is declared private"):
+        make_server(_compiled(private_handle).result, port=0).server_close()
+
+
+@needs_node
+def test_repro_2112_the_browser_names_the_entry(tmp_path: Path) -> None:
+    """`call()` looks nothing up but the function it is given."""
+    private = _in_browser(_PRIVATE_MAIN, tmp_path)
+    assert private["error"] == "No exported function 'main'"
+    asked = _in_browser(_PRIVATE_MAIN, tmp_path, "--fn", "bump")
+    assert asked["error"].startswith("[E914] Function 'bump' leaves ")
+
+
+#: A `decreases` on a function that calls itself nowhere is Tier 3.
+_PROVED, _TIER3 = "@Int.result == @Int.0", "true)\n  decreases(0"
+
+
+@pytest.mark.parametrize("ensures, distrust, refused", [
+    pytest.param(_PROVED, False, False, id="proved"),
+    pytest.param("true", False, False, id="trivial"),
+    pytest.param(_TIER3, False, True, id="tier3"),
+    pytest.param(_PROVED, True, True, id="proved-distrusted"),
+    pytest.param("true", True, False, id="trivial-distrusted"),
+    pytest.param(_TIER3, True, True, id="tier3-distrusted"),
+])
+def test_repro_2112_vera_test_refuses_what_it_would_run(
+        ensures: str, distrust: bool, refused: bool, tmp_path: Path) -> None:
+    """Spec §12.3.3: a function `vera test` does not have to run, one the
+    verifier proved, has no E914; `--distrust` runs it, and it has."""
+    source = _public("bump(@Int -> @Int)", "<State<Int>>",
+                     "put(3);\n  @Int.0", ensures)
+    flags = ("--distrust",) if distrust else ()
+    ran = pipeline.cli("test", "--json", *flags, _written(source, tmp_path))
+    report = json.loads(ran.stdout)
+    [bump] = report["functions"]
+    assert bump["trials_run"] == 0
+    codes = [d["error_code"] for d in report["diagnostics"]]
+    assert codes == (["E914"] if refused else []), report
+
+
 # =====================================================================
 # One place each
 # =====================================================================
 
+def _custom_sections(wasm: bytes) -> dict[str, bytes]:
+    """The custom sections of a core module, by name, read from the binary
+    format itself."""
+    def number(at: int) -> tuple[int, int]:
+        value = shift = 0
+        while True:
+            byte = wasm[at]
+            value |= (byte & 0x7F) << shift
+            at, shift = at + 1, shift + 7
+            if byte < 0x80:
+                return value, at
+
+    assert wasm[:8] == b"\0asm\1\0\0\0"
+    found: dict[str, bytes] = {}
+    at = 8
+    while at < len(wasm):
+        kind = wasm[at]
+        size, start = number(at + 1)
+        at = start + size
+        if kind == 0:
+            length, name_at = number(start)
+            name = wasm[name_at:name_at + length].decode("utf-8")
+            assert name not in found, name
+            found[name] = wasm[name_at + length:at]
+    return found
+
+
 def _unexported(source: str) -> dict[str, str]:
     """The module's own record of what it does not export."""
-    _, name, after = _compiled(source).result.wasm_bytes.partition(
-        b"vera.unexported")
-    assert name, "the module has no record"
-    record, _ = json.JSONDecoder().raw_decode(
-        after.decode("utf-8", errors="ignore"))
+    record = json.loads(
+        _custom_sections(_compiled(source).result.wasm_bytes)["vera.unexported"])
     assert isinstance(record, dict)
     return record
+
+
+_NEVER = ("private fn stop(@Unit -> @Never)\n  requires(true)\n"
+          "  ensures(true)\n  effects(<Exn<Int>>)\n{\n  throw(1)\n}\n\n"
+          + _public("uses(@Unit -> @Int)", "<Exn<Int>>",
+                    "if 1 == stop(()) then { 1 } else { 2 }"))
+
+
+def test_repro_2112_the_record_is_of_public_functions(tmp_path: Path) -> None:
+    """Spec §12.3.3: each public function the module does not export, and
+    why.  `stop` is private, so it is in neither copy, and `--fn stop` is
+    refused for that."""
+    source = (_NEVER + "\n" + _public("ok(@Unit -> @Int)", "pure", "8")
+              + "\n" + _PEEKS)
+    result = _compiled(source).result
+    record = _unexported(source)
+    assert set(record) == set(result.dropped_fns) == {"uses", "peek"}
+    assert record["uses"].startswith("[E620] Function 'uses' calls ")
+    assert result.exports == ["ok"]
+    ran = _run(source, tmp_path, "--fn", "stop")
+    assert "[E906]" in ran.stderr
+    assert "Function 'stop' is declared private" in ran.stderr
+
+
+def test_repro_2112_a_reason_with_no_fix_has_no_fix_heading() -> None:
+    """E620 is a warning with no fix of its own."""
+    source = _NEVER + "\n" + _PEEKS
+    record = _unexported(source)
+    for name, refusal in _compiled(source).result.dropped_fns.items():
+        assert refusal is not None
+        assert ("Fix:" in record[name]) == bool(refusal.fix), record[name]
+        assert record[name] == record[name].strip()
+    assert "Fix:" not in record["uses"]
+    assert "Fix:" in record["peek"]
+
+
+def test_repro_2112_a_dropped_instance_is_in_the_record() -> None:
+    """An instance of a public generic is a function of the module too."""
+    source = (_NEVER + "\npublic forall<T> fn twice(@T -> @T)\n"
+              "  requires(true)\n  ensures(true)\n  effects(<Exn<Int>>)\n{\n"
+              "  let @Int = uses(());\n  @T.0\n}\n\n"
+              + _public("calls(@Unit -> @Int)", "<Exn<Int>>", "twice(3)")
+              + "\n" + _public("ok(@Unit -> @Int)", "pure", "8"))
+    assert set(_unexported(source)) == {"uses", "twice$Int", "calls"}
 
 
 def test_repro_2112_the_module_and_python_hold_one_record() -> None:
@@ -483,7 +845,7 @@ def test_repro_2112_a_module_that_exports_every_function_has_no_record(
 ) -> None:
     source = _public("main(@Unit -> @Int)", "pure", "3")
     wasm = _compiled(source).result.wasm_bytes
-    assert b"vera.unexported" not in wasm
+    assert "vera.unexported" not in _custom_sections(wasm)
 
 
 def test_repro_2112_no_host_writes_a_cell() -> None:

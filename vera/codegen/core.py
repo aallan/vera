@@ -2427,9 +2427,12 @@ class CodeGenerator(
 
         # Build visibility map for export gating
         fn_visibility: dict[str, str] = {}
+        generic_fns: set[str] = set()
         for tld in program.declarations:
             if isinstance(tld.decl, ast.FnDecl):
                 fn_visibility[tld.decl.name] = tld.visibility or "private"
+                if tld.decl.forall_vars:
+                    generic_fns.add(tld.decl.name)
 
         # Generic bases with REGISTERED clones (Pass 1.5) — gates the dead
         # T-unused-template emission in the where-fn sweep below (PR #1013
@@ -2519,6 +2522,7 @@ class CodeGenerator(
         # preserving the diagnostic surface for genuinely-broken
         # generics whose clones all fail.
         compiled_mono_bases: set[str] = set()
+        public_clones: list[str] = []
         for mdecl in mono_decls:
             # #1014: strip ONE ``$<TypeArgs>`` suffix, keeping the full base —
             # a parent-qualified helper clone (``a$where$g$Int``) must gate its
@@ -2528,7 +2532,10 @@ class CodeGenerator(
             # visibility.  Mangled type args never contain ``$``, so one
             # rsplit is exact.
             orig_name = mdecl.name.rsplit("$", 1)[0]
-            is_public = self._is_exported(mdecl, fn_visibility.get(orig_name))
+            visibility = fn_visibility.get(orig_name)
+            is_public = self._is_exported(mdecl, visibility)
+            if visibility == "public":
+                public_clones.append(mdecl.name)
             # #998: a clone of an IMPORTED generic is the module's own code —
             # compile it against that module's span tables (or, absent tables,
             # the #986 suppressed lookups), exactly like Pass 2.5/2.6 bodies.
@@ -2768,7 +2775,9 @@ class CodeGenerator(
         # reason: the one record `CompileResult.dropped_fns` publishes and
         # the module's own `UNEXPORTED_SECTION` is written from.
         self._dropped_fns = self._user_dropped_fns(
-            program, exports, [m.name for m in mono_decls])
+            exports, [*(name for name, visibility in fn_visibility.items()
+                        if visibility == "public"
+                        and name not in generic_fns), *public_clones])
 
         # Assemble the module
         wat = self._assemble_module(
@@ -2861,6 +2870,9 @@ class CodeGenerator(
             fn_source_map=dict(self._fn_source_map),
             prelude_fn_names=set(self._prelude_fn_names),
             dropped_fns=self._dropped_fns,
+            private_fns={name for name, visibility in fn_visibility.items()
+                         if visibility != "public"
+                         and name not in self._prelude_fn_names},
             emitted_checks=emitted_checks,
             unguarded_return_leaves=list(self._unguarded_return_leaves),
         )
@@ -2885,11 +2897,13 @@ class CodeGenerator(
         return False
 
     def _user_dropped_fns(
-        self, program: ast.Program, exports: list[str], clones: list[str],
+        self, exports: list[str], public: list[str],
     ) -> dict[str, Diagnostic | None]:
-        """USER-declared top-level functions the module does not export
-        though they are public (#1183): code generation dropped the function,
-        or it leaves a ``State<T>`` cell unhandled (`_is_exported`).
+        """The functions of *public*, the program's own and the instances of
+        its generic ones, that the module does not export (#1183): code
+        generation dropped the function, or it leaves a ``State<T>`` cell
+        unhandled (`_is_exported`).  A private function is never one: that
+        it is private is why no host calls it (#2112).
 
         ``_dropped_fn_diags`` is the raw codegen bookkeeping: it also holds
         prelude injections and ``forall`` templates, both of which are
@@ -2912,13 +2926,7 @@ class CodeGenerator(
         surviving = {id(d) for d in self.diagnostics}
         exported = set(exports)
         dropped: dict[str, Diagnostic | None] = {}
-        for tld in program.declarations:
-            decl = tld.decl
-            if not isinstance(decl, ast.FnDecl):
-                continue
-            name = decl.name
-            if decl.forall_vars:
-                continue
+        for name in public:
             if name in exported or name in self._prelude_fn_names:
                 continue
             if name not in self._dropped_fn_diags:
@@ -2929,10 +2937,6 @@ class CodeGenerator(
             if diag is not None and id(diag) not in surviving:
                 continue
             dropped[name] = diag
-        # The clones of a public generic, which no declaration above names.
-        for clone in clones:
-            if clone in self._unhandled_state_fns:
-                dropped[clone] = self._unhandled_state_fns[clone]
         return dropped
 
     # -----------------------------------------------------------------

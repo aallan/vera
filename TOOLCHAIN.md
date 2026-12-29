@@ -216,9 +216,12 @@ with the blocking conjunct named rather than counted as a failure:
 The same reason is repeated in an `E701` warning, so a `--json` consumer reading
 only `diagnostics` still learns why nothing ran.
 
-A function whose effect row names `State<T>` is not run either, with an `E914`
-warning: no handler gives its cell a first value when `vera test` calls it. Test
-a function that calls it inside a handler.
+A function whose effect row names `State<T>` is not run either: no handler gives
+its cell a first value when `vera test` calls it. Where `vera test` would have
+run it, because it is Tier 3, or proved and under `--distrust` (below), an
+`E914` warning says so; a proved function without `--distrust`, or one with
+trivial contracts, is reported as any other is, with no `E914`. Test a function
+that handles the cell in its own body, or one that calls it inside a handler.
 
 **Distrust the proofs.** By default a function the verifier proved is reported
 `VERIFIED (Tier 1)` and never run.
@@ -287,8 +290,9 @@ vera run file.vera --fn f -- 42    # call f with argument 42 (args after --)
 Everything after `--` is passed to the function, parsed by type (so `42` becomes
 an `@Int`). Use `--fn` to enter at a function other than `main`.
 A function whose effect row names `State<T>` cannot be entered at (`E914`): its
-cell has no value until a handler gives one, so run a function that calls it
-inside `handle[State<T>](@T = ...)`.
+cell has no value until a handler gives one. Handle the cell in its own body
+with `handle[State<T>](@T = ...)` and take `State<T>` out of its row, or run a
+function that calls it inside that handler.
 
 Where the program writes nothing to standard output, `vera run` prints the
 function's result: a number, the text of a `String`, and nothing for `Unit`.
