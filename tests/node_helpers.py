@@ -22,6 +22,10 @@ from pathlib import Path
 
 import pytest
 
+from vera.codegen import CompileResult
+from vera.codegen.api import host_arguments, parameters_taken
+from vera.types import wasm_representation
+
 ROOT = Path(__file__).resolve().parent.parent
 HARNESS = ROOT / "vera" / "browser" / "harness.mjs"
 NODE = shutil.which("node")
@@ -83,8 +87,39 @@ def harness_command(wasm: str | PathLike[str], *args: str,
                     harness: str | PathLike[str] = HARNESS) -> list[str]:
     """The command line that runs the compiled module *wasm* in the browser
     harness (or a copy of it at *harness*): :data:`EXNREF_FLAG` and any
-    further Node *flags*, then the harness's own *args* (``--fn``, ``--``)."""
+    further Node *flags*, then the harness's own *args* (``--fn``, and
+    :func:`fn_call`'s)."""
     return node_command(harness, str(wasm), *args, flags=(EXNREF_FLAG, *flags))
+
+
+def fn_call(wasm: str | PathLike[str], result: CompileResult, fn: str,
+            args: Sequence[int | float | str] | None = None,
+            raw_args: Sequence[str] | None = None) -> list[str]:
+    """The harness's own arguments that call *fn* of *result*, the module
+    written to *wasm*, with *args*, or with what *raw_args* write, both as
+    ``vera.codegen.execute`` takes them.
+
+    :func:`vera.codegen.api.host_arguments` reads and checks them, as it does
+    for ``vera run``, so a call that command refuses raises
+    ``ArgumentRefusal`` here and starts no Node.  The harness is given the
+    values, in a file beside the module."""
+    values = host_arguments(result, fn, args, raw_args)
+    encoded: list[object] = []
+    for (_, declared), value in zip(
+            parameters_taken(result, fn), values, strict=True):
+        if isinstance(value, bytes):
+            encoded.append(value.decode("utf-8"))
+        elif wasm_representation(declared) == "i64":
+            assert isinstance(value, int)
+            encoded.append({"i64": str(int(value))})
+        else:
+            assert isinstance(value, (int, float))
+            # A `bool` is an int here and a `true` in JSON.
+            encoded.append(int(value) if isinstance(value, bool) else value)
+    path = Path(wasm).with_name(Path(wasm).name + ".args.json")
+    # JSON has no infinity and no NaN: one is refused here, not misread there.
+    path.write_text(json.dumps(encoded, allow_nan=False), encoding="utf-8")
+    return ["--fn", fn, "--fn-args-file", str(path)]
 
 
 def run_harness(wasm: str | PathLike[str], *args: str,

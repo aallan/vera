@@ -563,7 +563,7 @@ REFUSALS: dict[str, Refusal] = {
         _RUN),
     "E909-none": Refusal(
         "E909", ("run", "--fn", "add", "{ok}"),
-        "Function 'add' expects 2 parameters but 0 were provided.\n\n"
+        "Function 'add' expects 2 arguments but 0 were provided.\n\n"
         "Available exports: main, add\n\nTo call a specific function with "
         "arguments:\n\n  vera run <file> --fn add -- <args>", _RUN),
     # E800: the program trapped.

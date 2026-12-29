@@ -579,7 +579,7 @@ Arguments are passed to the WASM function as typed values:
 - `Bool` / `Byte` arguments → `i32` values
 - `Float64` arguments → `f64` values
 
-The command line (`vera run file.vera --fn f -- 42 3.14`) gives each argument as text, one for each parameter that holds a value (a `Unit` parameter takes none). An argument is read by its parameter's declared type, with aliases resolved, and text for a number or a `Bool` is read by the language's own parsing function (§9.6.15), so the command line accepts exactly the text that function accepts, the ASCII white space it strips included:
+The command line (`vera run file.vera --fn f -- 42 3.14`) gives each argument as text, one for each parameter that holds a value (a `Unit` parameter takes none). A call given another number of arguments is refused with `E909`, which states how many the declared parameters take: a `String` is one argument, though it is passed as two WASM values. An argument is read by its parameter's declared type, with aliases resolved, and text for a number or a `Bool` is read by the language's own parsing function (§9.6.15), so the command line accepts exactly the text that function accepts, the ASCII white space it strips included:
 
 | Parameter type | How the argument is read |
 |---|---|
@@ -685,8 +685,10 @@ import init, { call, getStdout, getStderr, getState, resetState } from './vera-r
 // Initialize with a WASM module (URL or ArrayBuffer)
 await init('module.wasm');
 
-// Call exported functions
+// Call exported functions: a bigint for an Int or a Nat, a number for a
+// Float64, a Byte or a Bool (1 or 0), a string for a String
 call('main');
+call('greet', 'Ada');
 
 // Retrieve captured output
 const stdout = getStdout();

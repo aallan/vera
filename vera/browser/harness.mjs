@@ -6,7 +6,7 @@
 // Usage:
 //   node vera/browser/harness.mjs module.wasm
 //   node vera/browser/harness.mjs module.wasm --fn myFunc
-//   node vera/browser/harness.mjs module.wasm --fn myFunc -- 42 3
+//   node vera/browser/harness.mjs module.wasm --fn myFunc --fn-args-file args.json
 //   node vera/browser/harness.mjs module.wasm --stdin "line1\nline2"
 //   node vera/browser/harness.mjs module.wasm --stdin-file input.bin
 //   node vera/browser/harness.mjs module.wasm --prompt-file answers.json
@@ -61,18 +61,30 @@ function parseArgs() {
         if (eq > 0) result.env[pair.slice(0, eq)] = pair.slice(eq + 1);
       }
       i += 2;
+    } else if (argv[i] === '--fn-args-file' && i + 1 < argv.length) {
+      // The function's arguments as values, a JSON array: a number is an f64
+      // or an i32, `{"i64": "-5"}` an i64 in the digits BigInt writes (a JSON
+      // number holds no i64), and a string a `String`.  Whoever writes the
+      // file has read the text (`vera.codegen.api.host_arguments`).
+      result.fnArgs = JSON.parse(readFileSync(argv[i + 1], 'utf8')).map(argumentValue);
+      i += 2;
     } else if (argv[i] === '--') {
-      // Function arguments after --
-      result.fnArgs = argv.slice(i + 1).map(a => {
-        if (a.includes('.')) return parseFloat(a);
-        return BigInt(a);
-      });
-      break;
+      throw new Error(
+        'the harness reads no argument text: give the arguments as values with --fn-args-file');
     } else {
       i++;
     }
   }
   return result;
+}
+
+function argumentValue(given) {
+  if (typeof given === 'number' || typeof given === 'string') return given;
+  const value = BigInt(given.i64);
+  if (String(value) !== given.i64) {
+    throw new Error(`--fn-args-file: ${JSON.stringify(given)} is no i64 as BigInt writes one`);
+  }
+  return value;
 }
 
 async function main() {

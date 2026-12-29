@@ -16,6 +16,12 @@ The class: every parameter type, crossed with every spelling (`SPELLINGS`).
 - Every other type: the call is refused, naming the parameter and its type,
   whatever the text.
 
+There are two front ends, `FRONTS`: `vera run`, and the browser harness, which
+runs a module under Node.  The harness had a reader of its own (`parseFloat`
+and `BigInt`).  It now reads no text: `tests/node_helpers.py`'s `fn_call` asks
+`host_arguments`, as `execute` does, and hands it the values.  So each cell is
+the same in both, and a spelling `vera run` refuses starts no Node.
+
 The types are the compiler's own: every primitive of `PRIMITIVES`, every data
 type of `reserved_type_names()`, a function type and a declared `data`, each as written, behind an alias and
 refined.  `test_every_type_the_compiler_has_is_placed` fails for a new one.
@@ -26,10 +32,12 @@ import functools
 import json
 import math
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from tests import pipeline
+from tests.node_helpers import fn_call, needs_node, run_harness
 from vera import types
 from vera.codegen import CompileResult
 from vera.codegen.api import ArgumentRefusal, execute
@@ -37,7 +45,8 @@ from vera.environment import TypeEnv
 from vera.prelude import reserved_type_names
 
 pytestmark = pytest.mark.matrix(decides=[
-    "vera/codegen/api.py", "vera/evaluate.py"])
+    "vera/codegen/api.py", "vera/evaluate.py",
+    "vera/browser/harness.mjs", "vera/browser/runtime.mjs"])
 
 #: What reads each writable type's text (the spec's table), and how the
 #: function under test prints a value of it.
@@ -124,19 +133,44 @@ def _literal(text: str) -> str:
         for c in text) + '"'
 
 
+def _in_node(module: CompileResult, tmp_path: Path, fn: str,
+             **given: list[Any]) -> dict[str, Any]:
+    """What the harness reports of a call of *fn*, or the refusal
+    `host_arguments` raises for it."""
+    wasm = tmp_path / "f.wasm"
+    wasm.write_bytes(module.wasm_bytes)
+    ran = run_harness(wasm, *fn_call(wasm, module, fn, **given))
+    assert ran.returncode == 0, ran.stderr
+    out: dict[str, Any] = json.loads(ran.stdout)
+    assert out["error"] is None, out
+    return out
+
+
+def _printed(front: str, module: CompileResult, text: str,
+             tmp_path: Path) -> str:
+    """What `f` prints, given *text* by the front end *front*."""
+    if front == "run":
+        return pipeline.run(module, "f", raw_args=[text]).execution.stdout
+    return str(_in_node(module, tmp_path, "f", raw_args=[text])["stdout"])
+
+
+FRONTS = ("run", pytest.param("harness", marks=needs_node))
+
+
 @pytest.mark.parametrize("text", SPELLINGS, ids=ascii)
 @pytest.mark.parametrize("form", FORMS)
 @pytest.mark.parametrize("ty", READ_BY)
+@pytest.mark.parametrize("front", FRONTS)
 def test_a_written_argument_is_what_the_language_reads(
-        ty: str, form: str, text: str) -> None:
+        front: str, ty: str, form: str, text: str, tmp_path: Path) -> None:
     want = execute(_oracle(ty), fn_name=f"o{SPELLINGS.index(text)}").stdout
     assert want, "the oracle printed nothing"
     module = _writable(ty, form)
     if want.startswith("Err "):
         with pytest.raises(ArgumentRefusal, match=f"parameter type @{ty}"):
-            execute(module, fn_name="f", raw_args=[text])
+            _printed(front, module, text, tmp_path)
         return
-    assert execute(module, fn_name="f", raw_args=[text]).stdout == want
+    assert _printed(front, module, text, tmp_path) == want
 
 
 # =====================================================================
@@ -190,6 +224,17 @@ def test_an_argument_with_no_text_form_is_refused(
     assert said.startswith(f"Parameter 2 of 'f' is of type @{CALLED.get(ty, ty)}, "), said
 
 
+@pytest.mark.parametrize("form", FORMS)
+@pytest.mark.parametrize("ty", UNWRITABLE)
+def test_the_harness_is_refused_an_argument_with_no_text_form(
+        ty: str, form: str, tmp_path: Path) -> None:
+    for text in SPELLINGS:
+        with pytest.raises(ArgumentRefusal, match="cannot write"):
+            fn_call(tmp_path / "f.wasm", _unwritable(ty, form), "f",
+                    raw_args=["3", text])
+    assert list(tmp_path.iterdir()) == []
+
+
 def test_every_type_the_compiler_has_is_placed() -> None:
     """A primitive or a kind of type the compiler gains fails here until the
     command line says how it is read.  A data type needs no place: each one
@@ -209,12 +254,14 @@ def test_every_type_the_compiler_has_is_placed() -> None:
 
 
 @pytest.mark.parametrize("form", FORMS)
-def test_a_string_argument_is_the_text_itself(form: str) -> None:
+@pytest.mark.parametrize("front", FRONTS)
+def test_a_string_argument_is_the_text_itself(
+        front: str, form: str, tmp_path: Path) -> None:
     declares, slot = _forms("String")[form]
     module = pipeline.compile(declares + _fn(
         "f", f"@{slot}", "@Unit", f"IO.print(@{slot}.0)", "<IO>")).result
     for text in SPELLINGS:
-        assert execute(module, fn_name="f", raw_args=[text]).stdout == text
+        assert _printed(front, module, text, tmp_path) == text
 
 
 def test_a_unit_parameter_takes_no_argument() -> None:
@@ -311,6 +358,164 @@ def test_repro_a_refined_argument_is_held_to_its_predicate() -> None:
 def test_a_zero_s_sign_reaches_the_function() -> None:
     value = execute(_issues(), fn_name="g", raw_args=["-0.0"]).value
     assert isinstance(value, float) and math.copysign(1.0, value) == -1.0
+
+
+# =====================================================================
+# The harness reads no argument text
+# =====================================================================
+
+
+@needs_node
+@pytest.mark.parametrize("given", [
+    [], ["42"], ["1.5"], ["1.5abc"], ["1_0.5"], ["0x10"]])
+def test_repro_the_harness_reads_no_argument_text(
+        given: list[str], tmp_path: Path) -> None:
+    """`1.5abc` was 1.5, `1_0.5` was 1 and `0x10` was 16."""
+    wasm = tmp_path / "issues.wasm"
+    wasm.write_bytes(_issues().wasm_bytes)
+    fn = "g" if any("." in text for text in given) else "h"
+    ran = run_harness(wasm, "--fn", fn, "--", *given)
+    assert (ran.returncode, ran.stdout) == (2, "")
+    assert "the harness reads no argument text" in ran.stderr
+
+
+@needs_node
+@pytest.mark.parametrize("digits", ["0x10", "1_0", "", " 5", "+5", "007", "abc"])
+def test_the_harness_takes_an_i64_in_canonical_digits_alone(
+        digits: str, tmp_path: Path) -> None:
+    wasm = tmp_path / "issues.wasm"
+    wasm.write_bytes(_issues().wasm_bytes)
+    args = tmp_path / "args.json"
+    args.write_text(json.dumps([{"i64": digits}]), encoding="utf-8")
+    ran = run_harness(wasm, "--fn", "h", "--fn-args-file", str(args))
+    assert (ran.returncode, ran.stdout) == (2, "")
+
+
+@needs_node
+def test_repro_the_harness_is_handed_values(tmp_path: Path) -> None:
+    """Each value arrives as it is: an i64 no JavaScript number holds, a
+    zero's sign, text that looks like a number, and an empty string."""
+    module = pipeline.compile(
+        _fn("i", "@Int, @Nat", "@Unit", "IO.print(string_concat("
+            "int_to_string(@Int.0), nat_to_string(@Nat.0)))", "<IO>")
+        + _fn("f", "@Float64", "@Unit", "IO.print(float_to_string(1.0 / "
+              "@Float64.0))", "<IO>")
+        + _fn("s", "@String, @Bool, @String", "@Unit",
+              "IO.print(string_concat(string_concat(@String.1, "
+              'bool_to_string(@Bool.0)), @String.0))', "<IO>")).result
+    least, most = -(2 ** 63), 2 ** 63 - 1
+    for fn, args in (("i", [least, most]), ("f", [-0.0]),
+                     ("s", ["1.5", True, "é\u0000"]), ("s", ["", False, ""])):
+        assert (_in_node(module, tmp_path, fn, args=args)["stdout"]
+                == execute(module, fn_name=fn, args=args).stdout), (fn, args)
+
+
+@needs_node
+@pytest.mark.parametrize("eager", [False, True], ids=["ordinary", "eager"])
+def test_the_harness_roots_each_string_it_builds(
+        eager: bool, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """The function allocates before it reads the first of two strings, and
+    building the second allocates with only the host holding the first."""
+    monkeypatch.setenv("VERA_EAGER_GC", "1" if eager else "")
+    module = pipeline.compile(_fn(
+        "f", "@String, @String", "@Unit",
+        "let @String = string_repeat(\"z\", 64);\n"
+        "  IO.print(string_concat(@String.2, @String.1))", "<IO>")).result
+    given = ["a" * 40, "b" * 40]
+    assert _in_node(module, tmp_path, "f", raw_args=given)["stdout"] == (
+        "".join(given))
+
+
+# =====================================================================
+# How many arguments a function takes
+# =====================================================================
+
+
+def _refusal(module: CompileResult, fn: str, **given: list[Any]) -> str:
+    with pytest.raises(ArgumentRefusal) as refused:
+        pipeline.run(module, fn, **given)
+    return str(refused.value)
+
+
+@pytest.mark.parametrize("form", FORMS)
+@pytest.mark.parametrize("ty", [*READ_BY, "String", *UNWRITABLE])
+def test_a_call_with_no_argument_is_told_the_declared_count(
+        ty: str, form: str) -> None:
+    """Whatever the parameter's representation: a `String` and an `Array`
+    are two WebAssembly values."""
+    declares, slot = _forms(ty)[form]
+    module = pipeline.compile(UNWRITABLE.get(ty, "") + declares + _fn(
+        "f", f"@{slot}, @Unit, @Int", "@Int", "@Int.0")).result
+    for given in ({}, {"args": []}, {"raw_args": []}):
+        assert _refusal(module, "f", **given).startswith(
+            "Function 'f' expects 2 arguments but 0 were provided.")
+
+
+_COUNTS = (
+    _fn("text", "@String", "@Unit", "IO.print(@String.0)", "<IO>")
+    + _fn("texts", "@String, @String", "@Unit",
+          "IO.print(string_concat(@String.1, @String.0))", "<IO>")
+    + _fn("array", "@Array<Int>", "@Nat", "array_length(@Array<Int>.0)")
+    + _fn("pair", "@Tuple<Int, Int>", "@Int",
+          "match @Tuple<Int, Int>.0 { Tuple(@Int, @Int) -> @Int.0 }")
+    + _fn("unit", "@Unit", "@Int", "5")
+    + _fn("mixed", "@Unit, @String, @Int", "@Int", "@Int.0")
+)
+
+
+@functools.cache
+def _counts() -> CompileResult:
+    return pipeline.compile(_COUNTS).result
+
+
+def test_repro_a_string_parameter_is_one_argument(tmp_path: Path) -> None:
+    path = tmp_path / "counts.vera"
+    path.write_text(_COUNTS, encoding="utf-8")
+    ran = pipeline.cli("run", str(path), "--fn", "text")
+    assert ran.returncode == 1
+    assert "[E909]" in ran.stderr
+    assert ("Function 'text' expects 1 argument but 0 were provided."
+            in ran.stderr)
+
+
+def test_repro_two_strings_are_two_arguments() -> None:
+    assert _refusal(_counts(), "texts").startswith(
+        "Function 'texts' expects 2 arguments but 0 were provided.")
+    assert _refusal(_counts(), "texts", args=["a"]).startswith(
+        "Function 'texts' expects 2 arguments but 1 was provided.")
+    assert _refusal(_counts(), "texts", args=["a", "b", "c"]).startswith(
+        "Function 'texts' expects 2 arguments but 3 were provided.")
+
+
+def test_repro_an_array_parameter_is_one_argument() -> None:
+    assert _refusal(_counts(), "array").startswith(
+        "Function 'array' expects 1 argument but 0 were provided.")
+
+
+def test_repro_a_tuple_parameter_is_one_argument() -> None:
+    assert _refusal(_counts(), "pair").startswith(
+        "Function 'pair' expects 1 argument but 0 were provided.")
+
+
+def test_repro_a_unit_parameter_is_no_argument() -> None:
+    assert execute(_counts(), fn_name="unit").value == 5
+    assert _refusal(_counts(), "unit", args=[1]).startswith(
+        "Function 'unit' expects 0 arguments but 1 was provided.")
+    assert execute(_counts(), fn_name="mixed", args=["a", 7]).value == 7
+    assert execute(_counts(), fn_name="mixed", args=[0, 0, 7]).value == 7
+    assert _refusal(_counts(), "mixed", args=["a"]).startswith(
+        "Function 'mixed' expects 2 arguments but 1 was provided.")
+
+
+def test_a_pointer_and_a_length_are_one_argument() -> None:
+    """A caller that holds an address in the module passes a `String` or an
+    `Array` as two values, which are one argument."""
+    assert execute(_counts(), fn_name="array", args=[0, 0]).value == 0
+    assert execute(_counts(), fn_name="text", args=[0, 0]).stdout == ""
+    assert _refusal(_counts(), "array", args=[0]).startswith(
+        "Parameter 1 of 'array' is of type @Array<Int>, ")
+    assert _refusal(_counts(), "array", args=[0, 0, 0]).startswith(
+        "Function 'array' expects 1 argument but 2 were provided.")
 
 
 # =====================================================================

@@ -1732,7 +1732,7 @@ public fn add(@Int, @Int -> @Int)
         rc = cmd_run(path)
         assert rc == 1
         err = capsys.readouterr().err
-        assert "expects 2 parameters but 0 were provided" in err
+        assert "expects 2 arguments but 0 were provided" in err
         assert "No 'main' function found" in err
         assert "--fn add" in err
 
@@ -1755,7 +1755,7 @@ public fn add(@Int, @Int -> @Int)
         assert rc == 1
         data = json.loads(capsys.readouterr().out)
         assert data["ok"] is False
-        assert "expects 2 parameters" in data["diagnostics"][0]["description"]
+        assert "expects 2 arguments" in data["diagnostics"][0]["description"]
 
     def test_run_no_exports(
         self, capsys: pytest.CaptureFixture[str]
