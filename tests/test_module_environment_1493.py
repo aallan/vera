@@ -732,26 +732,6 @@ class TestRegistrationIsMemoised:
 class TestOneDerivation:
     """`vera.module_view`: what one namespace can see through its imports."""
 
-    def test_imported_data_types_lists_every_supplier(self) -> None:
-        from vera.module_view import imported_data_types
-
-        shape = "public data Shape {\n  S\n}\nprivate data Hidden {\n  H\n}\n"
-        modules = {
-            ("ma",): parse_to_ast("module ma;\n\n" + shape),
-            ("mb",): parse_to_ast("module mb;\n\n" + shape),
-            ("mc",): parse_to_ast(
-                "module mc;\n\npublic data Unlisted {\n  U\n}\n"),
-        }
-        program = parse_to_ast(
-            "import ma(Shape, Hidden);\nimport mb;\nimport mc(f);\n"
-            "import gone(X);\n\n"
-            "public fn f(@Int -> @Int)\n" + _CONTRACT + "{\n  1\n}\n")
-        got = imported_data_types(program, modules)
-        # Public only; filtered by the import list (`mc`'s names a function,
-        # not `Unlisted`); both suppliers of `Shape` kept; an unresolved
-        # import supplying nothing.
-        assert got == {"Shape": (("ma",), ("mb",))}
-
     def test_visible_modules_are_re_scoped_and_ordered(self) -> None:
         from vera.module_view import modules_visible_to
         from vera.resolver import ResolvedModule

@@ -2135,7 +2135,7 @@ class TypeChecker(
         are bound as that module's namespace, beside the other modules."""
         from pathlib import Path
 
-        from vera.binding import bind_program
+        from vera.binding import bind_program, import_tables
         from vera.prelude import prelude_declarations
         from vera.resolver import ResolvedModule
 
@@ -2156,10 +2156,16 @@ class TypeChecker(
         # (`vera.prelude._LibraryFile`), so a second copy would be these
         # same nodes, each call bound twice by its identity.  No call under
         # it binds to a prelude declaration rather than its own.
+        # The import lists are resolved over the programs' text (#2050), so
+        # the second pass over them reads the first's.
+        programs = {m.path: m.program for m in modules}
+        imports = (self._names.imports if self._names is not None
+                   else import_tables(entry, programs))
         prelude, source = ((), "") if self._prelude_namespace else (
-            prelude_declarations(entry, {m.path: m.program for m in modules}))
+            prelude_declarations(entry, programs, imports))
         self._bound_prelude = (prelude, source)
-        return bind_program(entry, modules, prelude, refused=refused)
+        return bind_program(entry, modules, prelude, refused=refused,
+                            imports=imports)
 
     def _bound_function(self, node: ast.Node) -> FunctionInfo | None:
         """The function the call *node* binds to, read from the binding.

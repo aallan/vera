@@ -29,6 +29,7 @@ from vera import ast
 from vera.heads import FnHead, Head, read_heads
 
 if TYPE_CHECKING:  # pragma: no cover — vera.builtins reads this module
+    from vera.binding import ImportTable
     from vera.builtins import BuiltinSpec, Signature
     from vera.environment import AdtInfo
     from vera.naming import AliasEnv
@@ -423,32 +424,21 @@ def _source_mentions_http_server(program: ast.Program) -> bool:
     return _mentions(program, _HTTP_SERVER_NAMES)
 
 
-def _imported_type_names(
-    program: ast.Program,
-    modules: Mapping[tuple[str, ...], ast.Program],
-) -> set[str]:
-    """The data type names *program* imports, and their constructors'.
+def _imported_type_names(table: ImportTable | None) -> set[str]:
+    """The data type names a namespace imports, and their constructors'.
 
     Importing a type brings its constructors with it (§8.4.2), so each of
-    these names means the imported declaration in *program*, whatever the
-    prelude calls by the same name.  What *program* imports is the one
-    derivation the checker reads (:func:`vera.module_view.imported_data_types`).
-    """
-    from vera.module_view import imported_data_types
-
-    names: set[str] = set()
-    for type_name, suppliers in imported_data_types(program, modules).items():
-        names.add(type_name)
-        for path in suppliers:
-            for tld in modules[path].declarations:
-                decl = tld.decl
-                if isinstance(decl, ast.DataDecl) and decl.name == type_name:
-                    names.update(c.name for c in decl.constructors or ())
-    return names
+    these names means the imported declaration there, whatever the prelude
+    calls by the same name.  What a namespace imports is the binder's
+    import table (:class:`vera.binding.ImportTable`)."""
+    if table is None:  # pragma: no cover — every module has a table
+        return set()
+    return {*table.data_types, *table.constructors}
 
 
 def _modules_demand(
     modules: Mapping[tuple[str, ...], ast.Program],
+    imports: Mapping[tuple[str, ...], ImportTable],
     names: frozenset[str],
 ) -> bool:
     """Whether an imported module uses a demand-injected prelude block.
@@ -463,10 +453,9 @@ def _modules_demand(
     constructor only the prelude's type declares, makes a value of the
     prelude's type.
     """
-    for module in modules.values():
-        if _mentions(module, names - _imported_type_names(module, modules)):
-            return True
-    return False
+    return any(
+        _mentions(module, names - _imported_type_names(imports.get(path)))
+        for path, module in modules.items())
 
 
 def _node_mentions(node: object, names: frozenset[str]) -> bool:
@@ -823,6 +812,7 @@ def inject_prelude(
 def prelude_declarations(
     program: ast.Program,
     modules: Mapping[tuple[str, ...], ast.Program] = MappingProxyType({}),
+    imports: Mapping[tuple[str, ...], ImportTable] | None = None,
 ) -> tuple[tuple[ast.TopLevelDecl, ...], str]:
     """The prelude declarations *program* is compiled with, and the source
     buffer their spans index into; *program* is not changed.
@@ -863,8 +853,14 @@ def prelude_declarations(
     declaration there, which an imported type's constructor of the name
     does not (:func:`_modules_demand`).  Code generation and the verifier's
     monomorphization discovery pass the same programs, so the two sides
-    inject the same prelude.
+    inject the same prelude.  *imports* is the binder's import tables over
+    the same programs (:func:`vera.binding.import_tables`), which it is
+    asked for where the caller has none.
     """
+    if imports is None:
+        from vera.binding import import_tables
+
+        imports = import_tables(program, modules)
     # Every name a prelude declaration takes is reserved (#1469: E151 for a
     # function, E158 for a type), so no declaration a program makes stands
     # in for one, and none is skipped: the prelude is a module whose names
@@ -877,14 +873,14 @@ def prelude_declarations(
     entry_http = _source_mentions_http_server(program)
     demanded = {
         "json": (_source_mentions_json(program)
-                 or _modules_demand(modules, _JSON_NAMES)),
+                 or _modules_demand(modules, imports, _JSON_NAMES)),
         "html": (_source_mentions_html(program)
-                 or _modules_demand(modules, _HTML_NAMES)),
+                 or _modules_demand(modules, imports, _HTML_NAMES)),
         "markdown": (_mentions(program, _MD_NAMES)
-                     or _modules_demand(modules, _MD_NAMES)),
+                     or _modules_demand(modules, imports, _MD_NAMES)),
         **{
             http_type.lower(): entry_http or _modules_demand(
-                modules, _HTTP_SERVER_TYPE_NAMES[http_type])
+                modules, imports, _HTTP_SERVER_TYPE_NAMES[http_type])
             for http_type in _HTTP_SERVER_TYPE_NAMES
         },
     }
@@ -898,7 +894,7 @@ def prelude_declarations(
         if name in demanded:
             return demanded[name]
         return (_mentions(program, _file_names(name))
-                or _modules_demand(modules, _file_names(name)))
+                or _modules_demand(modules, imports, _file_names(name)))
 
     return tuple(
         ast.TopLevelDecl(visibility="private", decl=tld.decl, span=None,

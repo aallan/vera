@@ -24,8 +24,9 @@ Each function below is the only place its question is answered:
   resolver pass's constructor fallback (:mod:`vera.binding`, #1513).
 * :func:`modules_visible_to` — the resolved modules a namespace can reach,
   with ``direct`` re-derived against its own import list.
-* :func:`imported_data_types` — which module each data type name a namespace
-  imports comes from.
+
+Which declaration each imported name is, is the binder's to answer
+(:func:`vera.binding.import_tables`), once for every reader (#2050).
 """
 
 from __future__ import annotations
@@ -37,7 +38,6 @@ from vera import ast
 from vera.resolver import ResolvedModule, merged_import_filters
 
 __all__ = [
-    "imported_data_types",
     "modules_visible_to",
     "reachable_paths",
 ]
@@ -93,44 +93,3 @@ def modules_visible_to(
         for path in reachable_paths(
             program, {m.path: m.program for m in resolved})
     ]
-
-
-def imported_data_types(
-    program: ast.Program,
-    modules: Mapping[tuple[str, ...], ast.Program],
-) -> dict[str, tuple[tuple[str, ...], ...]]:
-    """Each data type name *program* imports, with every module supplying it.
-
-    A name is imported when a module *program* imports DIRECTLY declares it
-    ``public`` and *program*'s filter for that module admits it
-    (:func:`vera.resolver.merged_import_filters`).  Suppliers are listed in import order.  A module
-    *program* imports that is not in *modules* did not resolve, and supplies
-    nothing.
-
-    A name with two suppliers denotes no one declaration (spec §8.5.2.2), and
-    what that means is each consumer's to say: the checker refuses it (E156)
-    and binds it to neither, while code generation, the backstop behind that
-    refusal, still knows the name is a data type.
-
-    Every namespace is asked the same question this way — the entry file and
-    each module, by the checker registering a module's signatures and by code
-    generation measuring them and compiling its bodies — so they cannot
-    disagree about which data types a module's declarations may name.
-    """
-    suppliers: dict[str, list[tuple[str, ...]]] = {}
-    for path, name_filter in merged_import_filters(program.imports).items():
-        dep = modules.get(path)
-        if dep is None:
-            continue
-        for tld in dep.declarations:
-            decl = tld.decl
-            if not isinstance(decl, ast.DataDecl):
-                continue
-            if (tld.visibility or "private") != "public":
-                continue
-            if name_filter is not None and decl.name not in name_filter:
-                continue
-            owners = suppliers.setdefault(decl.name, [])
-            if path not in owners:
-                owners.append(path)
-    return {name: tuple(owners) for name, owners in suppliers.items()}
