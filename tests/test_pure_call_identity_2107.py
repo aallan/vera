@@ -24,12 +24,14 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from tests import pipeline
 from vera.obligations.session import VerificationSession
 from vera.smt import SmtContext
+from vera.types import PureEffectRow
 
 pytestmark = pytest.mark.matrix(decides=["vera/smt.py", "vera/obligations/cache.py"])
 
@@ -474,6 +476,175 @@ def test_repro_2107_one_function_slot_is_one_argument() -> None:
     written = program(closure("@Int.0 > 5"))
     assert _rows(written, "ensures") == [("tier3", "E522")]
     assert pipeline.run(written, "go", []).ok
+
+
+def test_repro_2107_no_two_declarations_share_a_symbol() -> None:
+    """A function is its declaration, and its symbol's label is only a label.
+    The solver reads two symbols of one label and one signature as one, so
+    the labels of two declarations differ whatever the two are named: alike,
+    or the second as a numbered label of the first would spell it."""
+    names = ("f", "f", "f_1", "f_2", "f", "1_f", "0_f", "f$1", "f#1")
+    smt = SmtContext()
+    argument = smt.declare_int("x")
+    results = []
+    for i, name in enumerate(names):
+        declared = SimpleNamespace(name=name, effect=PureEffectRow())
+        pair = [smt.declare_bool(f"r{i}_{j}") for j in range(2)]
+        for result in pair:
+            smt._one_result(declared, [argument], result)
+        assert smt.check_valid(pair[0] == pair[1], []).status == "verified"
+        results.append(pair[0])
+    shared = [
+        (names[i], names[j])
+        for i in range(len(names)) for j in range(i + 1, len(names))
+        if smt.check_valid(results[i] == results[j], []).status != "violated"]
+    assert shared == []
+
+
+ABOVE = APPLY + fn("above(@Int -> @F)", f"  {closure('@Int.0 > @Int.1')}")
+LONG = fn("long(@String -> @Bool)", "  string_length(@String.0) > 3")
+SOME = fn("some(@Array<Int> -> @Bool)", "  array_length(@Array<Int>.0) > 0")
+NEED = POS + fn("need(@Int -> @Bool)", "  true", requires="pos(@Int.0)")
+ANY = generic(fn("any(@T, @Int -> @Bool)", "  @Int.0 > 0"))
+
+
+def twice(declares: str, params: str, call: str, before: str = "",
+          **clauses: str) -> str:
+    """One call compared with itself, claimed equal."""
+    return declares + fn(f"same({params} -> @Bool)",
+                         f"  {before}{call} == {call}",
+                         ensures="@Bool.result", **clauses)
+
+
+def narrowed(declares: str, base: str, predicate: str) -> str:
+    """A value the `requires` shows to meet a refinement, narrowed to it."""
+    held = predicate.format(f"@{base}.0")
+    return declares + f"type Held = {{ @{base} | {held} }};\n\n" + fn(
+        f"same(@{base} -> @Bool)", f"  let @Held = @{base}.0;\n  true",
+        requires=held)
+
+
+def under(quantifier: str) -> str:
+    return POS + fn(
+        "same(@Int -> @Bool)", "  true", requires="pos(@Int.0)",
+        ensures=f"{quantifier}(@Nat, 3, fn(@Nat -> @Bool) effects(pure) "
+                "{ pos(@Int.0) })")
+
+
+PROVED = {("verified", "")}
+#: Each sentence of §6.4.2's rule on two calls of a pure function: a program
+#: of it, the kind of the row that reads it, and what the row says.
+SENTENCES: dict[str, tuple[str, str, set[tuple[str, str]]]] = {
+    # The rule.
+    "whatever_the_ensures_says": (
+        twice(POS, "@Int", "pos(@Int.0)"), "ensures", PROVED),
+    "a_callee_with_the_same_requires": (
+        NEED + fn("same(@Int -> @Bool)", "  need(@Int.0)",
+                  requires="pos(@Int.0)"), "call_pre", PROVED),
+    "its_own_ensures": (
+        POS + fn("same(@Int -> @Bool)", "  true", requires="pos(@Int.0)",
+                 ensures="pos(@Int.0)"), "ensures", PROVED),
+    "a_type_pos_refines": (
+        narrowed(POS, "Int", "pos({})"), "refine_bind", PROVED),
+    "a_library_generic": (
+        twice("", "@Option<Int>", "option_unwrap_or(@Option<Int>.0, 0)"),
+        "ensures", PROVED),
+    "two_instances_of_a_generic": (
+        ITSELF + fn("same(@Nat -> @Bool)",
+                    "  itself(@Nat.0) == itself(nat_to_int(@Nat.0))",
+                    ensures="@Bool.result"), "ensures", {("tier3", "E522")}),
+    # Equal arguments.
+    "two_slots_a_fact_makes_equal": (
+        POS + fn("same(@Int, @Int -> @Bool)", "  pos(@Int.0) == pos(@Int.1)",
+                 requires="@Int.0 == @Int.1", ensures="@Bool.result"),
+        "ensures", PROVED),
+    "two_floats_that_are_==": (
+        UP + fn("same(@Float64, @Float64 -> @Bool)",
+                "  up(@Float64.0) == up(@Float64.1)",
+                requires="@Float64.0 == @Float64.1", ensures="@Bool.result"),
+        "ensures", {("violated", "")}),
+    "two_calls_of_a_built_in": (
+        twice(LONG, "@String", "long(string_upper(@String.0))"),
+        "ensures", {("tier3", "E522")}),
+    "a_built_in_bound_by_a_let": (
+        twice(LONG, "@String", "long(@String.0)",
+              "let @String = string_upper(@String.0);\n  "),
+        "ensures", PROVED),
+    "two_array_literals": (
+        twice(SOME, "@Int", "some([@Int.0])"),
+        "ensures", {("violated", "")}),
+    "an_array_literal_bound_by_a_let": (
+        twice(SOME, "@Int", "some(@Array<Int>.0)",
+              "let @Array<Int> = [@Int.0];\n  "), "ensures", PROVED),
+    "two_closure_literals": (
+        twice(APPLY, "@Unit", f"at({closure('@Int.0 > 5')}, 7)"),
+        "ensures", {("tier3", "E522")}),
+    # Closures.
+    "a_closure_parameter": (
+        twice(APPLY, "@F", "at(@F.0, 7)"), "ensures", PROVED),
+    "a_closure_a_call_returns": (
+        twice(ABOVE, "@Unit", "at(above(5), 7)"), "ensures", PROVED),
+    "a_let_of_a_calls_closure": (
+        twice(ABOVE, "@Unit", "at(@F.0, 7)", "let @F = above(5);\n  "),
+        "ensures", PROVED),
+    "a_let_of_a_closure_parameter": (
+        twice(APPLY, "@F", "at(@F.0, 7)", "let @F = @F.0;\n  "),
+        "ensures", PROVED),
+    "a_let_of_a_closure_literal": (
+        twice(APPLY, "@Unit", "at(@F.0, 7)",
+              f"let @F = {closure('@Int.0 > 5')};\n  "),
+        "ensures", {("tier3", "E522")}),
+    "a_closure_a_pattern_binds": (
+        APPLY + fn("same(@Option<F> -> @Bool)",
+                   "  match @Option<F>.0 { Some(@F) -> "
+                   "at(@F.0, 7) == at(@F.0, 7), None -> true }",
+                   ensures="@Bool.result"),
+        "ensures", {("tier3", "E522")}),
+    # Equal results, and any other row.
+    "a_result_that_may_be_nan": (
+        twice(fn("root(@Float64 -> @Float64)", "  sqrt(@Float64.0)"),
+              "@Float64", "root(@Float64.0)"),
+        "ensures", {("violated", "")}),
+    "a_callee_with_an_effect": (
+        twice(fn("seen(@Int -> @Bool)", "  get(()) > @Int.0", effects=STATE),
+              "@Int", "seen(@Int.0)", effects=STATE),
+        "ensures", {("violated", "")}),
+    # Places the rule does not reach.
+    "in_a_forall": (under("forall"), "ensures", {("tier3", "E522")}),
+    "in_an_exists": (under("exists"), "ensures", {("tier3", "E522")}),
+    "in_a_closures_body": (
+        NEED + fn("same(@Int -> @Bool)",
+                  "  let @Array<Bool> = array_map([true], fn(@Bool -> @Bool) "
+                  "effects(pure) { need(@Int.0) });\n  true",
+                  requires="pos(@Int.0)"),
+        "call_pre", {("tier3", "E532")}),
+    "in_a_handlers_clause": (
+        NEED + fn("same(@Int -> @Bool)",
+                  "  handle[Exn<Bool>] { throw(@Bool) -> { need(@Int.0) } } "
+                  "in { throw(true) }", requires="pos(@Int.0)"),
+        "call_pre", {("tier3", "E532")}),
+    "in_a_refinement_that_calls_a_generic": (
+        narrowed(ANY, "Int", "any(true, {})"),
+        "refine_bind", {("tier3", "E506")}),
+    **{f"in_a_refinement_over_{name}": (
+        narrowed(fn(f"h(@{base} -> @Bool)", "  true"), base, "h({})"),
+        "refine_bind", {("tier3", "E506")})
+       for name, base in (
+           ("an_array", "Array<Int>"), ("a_map", "Map<String, Int>"),
+           ("a_set", "Set<Int>"), ("a_decimal", "Decimal"),
+           ("data_that_holds_an_array", "Option<Array<Int>>"))},
+    "of_an_arrays_element": (
+        POS + "type Held = { @Int | pos(@Int.0) };\n\n" + fn(
+            "same(@Array<Held> -> @Bool)", "  pos(@Array<Held>.0[0])",
+            requires="array_length(@Array<Held>.0) > 0",
+            ensures="@Bool.result"), "ensures", {("violated", "")}),
+}
+
+
+@pytest.mark.parametrize("sentence", SENTENCES)
+def test_repro_2107_each_sentence_of_the_spec(sentence: str) -> None:
+    program, kind, says = SENTENCES[sentence]
+    assert set(_rows(program, kind)) == says
 
 
 def test_repro_2107_a_call_with_an_unproved_precondition() -> None:

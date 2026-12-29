@@ -5570,6 +5570,10 @@ class SmtContext:
         function of its own (`_instantiated_callee`), so there is one symbol
         for each choice of type arguments.
 
+        A function is its declaration, never its name.  The solver reads two
+        symbols of one label and one signature as one, so a symbol's label
+        starts with a number of its own.
+
         It holds because equal terms are equal values.  The solver's
         equality of two `Float64` is identity, which tells `0.0` from
         `-0.0`; a program's `==` on them is `fpEQ`, and states no such
@@ -5594,10 +5598,9 @@ class SmtContext:
         key = (id(callee_info), sorts)
         calls = self._pure_calls.get(key)
         if calls is None:
-            taken = sum(1 for other in self._pure_calls.values()
-                        if other.callee.name == callee_info.name)
-            name = f"_result_of_{callee_info.name}" + (
-                f"_{taken}" if taken else "")
+            # The number is no other symbol's and ends at the first "_" after
+            # it, so no name, whatever it holds, spells another's label.
+            name = f"_result_{len(self._pure_calls)}_of_{callee_info.name}"
             calls = self._pure_calls[key] = PureCalls(
                 callee_info, z3.Function(name, *sorts), {})
         if result.get_id() in calls.results:
