@@ -1888,7 +1888,9 @@ public fn go(@Unit -> @Int)
         assert [(d.severity, d.error_code) for d in diags] == [
             ("warning", "E210"), ("warning", "E320"), ("warning", "E320")], (
             "naming the constructor admitted it", diags)
-        assert all("'import ilib(Shape, Sq);'" in d.fix for d in diags), diags
+        # The import to write lists the type and drops the name that binds
+        # nothing (#2050).
+        assert all("'import ilib(Shape);'" in d.fix for d in diags), diags
         verify_errors, result, cg_errors = build_multi_module(
             tmp_path / "type",
             {"ilib.vera": self._LIB, "main.vera": self._USE % "Shape"})

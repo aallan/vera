@@ -344,7 +344,7 @@ class ListedName:
 
     @property
     def refused(self) -> bool:
-        """Whether the import is refused for this name (E150, E191)."""
+        """Whether the import is refused for this name (E150, E192)."""
         return self.outcome in _REFUSED_AT_IMPORT
 
 

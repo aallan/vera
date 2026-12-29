@@ -12,15 +12,13 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from vera import ast
-from vera.binding import DeclId, ImportTable
+from vera.binding import DeclId, ImportedModule, ImportTable, Listed, ListedName
 from vera.environment import AdtInfo, ConstructorInfo, FunctionInfo, TypeEnv
 from vera.errors import Diagnostic
-from vera.module_view import modules_visible_to
+from vera.module_view import imported_paths, modules_visible_to
 from vera.prelude import BUILTIN_TYPE_NAMES
-from vera.registration import where_helper_parents
 from vera.resolver import (
     ResolvedModule,
-    merged_import_filters,
     own_module_path,
 )
 
@@ -161,7 +159,7 @@ def _dependency_order(
     """
     def deps(path: tuple[str, ...]) -> list[tuple[str, ...]]:
         return [
-            p for p in merged_import_filters(by_path[path].program.imports)
+            p for p in imported_paths(by_path[path].program)
             if p in by_path
         ]
 
@@ -190,8 +188,9 @@ class ModulesMixin:
     def _register_modules(self, program: ast.Program) -> None:
         """Register declarations from resolved modules (C7b/C7c).
 
-        1. Build an import-name filter from the program's ``import``
-           declarations (selective vs wildcard).
+        1. Refuse a listed name in the library's reserved namespace.  What
+           each import list names is the binder's import table
+           (:meth:`_import_table`), read by every step below.
         1a. #1304: refuse a bare function, data-type or constructor name
            two of this namespace's imports both supply, and keep it out of
            the environment.
@@ -206,24 +205,16 @@ class ModulesMixin:
            bare calls (``abs(42)`` after ``import vera.math(abs)``)
            resolve through the normal ``_check_call_with_args`` path.
         """
-        # 1. Build import filter, unioned across repeated imports of one
-        # path (#1433) — the one derivation the verifier and codegen read too.
-        self._import_names.update(merged_import_filters(program.imports))
-        # #1731: a name in the library's reserved namespace in an import's
+        # 1. #1731: a name in the library's reserved namespace in an import's
         # name list, a function's or a type's, which no module can export.
-        for imp in program.imports:
-            for name in imp.names or ():
-                self._refuse_library_name(
-                    imp, name, "function" if name[:1].islower() else "type",
-                    declared=False)
-        resolved_paths = {m.path for m in self._resolved_modules}
-        # #1489: an import whose module did not resolve (E011/E012/E013)
-        # supplies nothing; E136 names it when a type it lists is used.
-        self._unresolved_imports = {
-            path: (frozenset(names) if names is not None else None)
-            for path, names in self._import_names.items()
-            if path not in resolved_paths
-        }
+        imports = self._import_table().modules
+        for imported in imports.values():
+            for listed in imported.names.values():
+                if listed.outcome is Listed.RESERVED:
+                    self._refuse_library_name(
+                        listed.site, listed.name,
+                        "function" if listed.name[:1].islower() else "type",
+                        declared=False)
 
         # Snapshot builtin names (TypeEnv registers builtins in __post_init__).
         # Hoisted above the #1304 refusal, which needs them: every injection
@@ -308,10 +299,10 @@ class ModulesMixin:
             # #1469: a refused public type's constructors, for an import
             # that admits the type: like a refused declaration's own
             # (#1497), a use of one draws no error after the module's.
-            if mod.path in self._import_names:
-                admitted = self._import_names[mod.path]
+            supplied = imports.get(mod.path)
+            if supplied is not None:
                 for type_name, ctor_names in reg.refused_ctors.items():
-                    if admitted is None or type_name in admitted:
+                    if type_name in supplied.data_types:
                         self._refused_ctor_names.update(ctor_names)
                         # #1563: and the name, where it is a built-in
                         # type's, as for a refused declaration of this
@@ -319,89 +310,13 @@ class ModulesMixin:
                         if type_name in BUILTIN_TYPE_NAMES:
                             self._refused_type_names.add(type_name)
 
-            # 4. C7c: check selective imports for private names
-            name_filter = self._import_names.get(mod.path)
-            mod_label = ".".join(mod.path)
-            if name_filter is not None:
-                imp_node = self._find_import_decl(program, mod.path)
-                mod_helpers = where_helper_parents(
-                    tld.decl for tld in mod.program.declarations
-                    if isinstance(tld.decl, ast.FnDecl)
-                )
-                for name in sorted(name_filter):
-                    priv_fn = all_fns.get(name)
-                    priv_dt = all_data.get(name)
-                    if (priv_fn is not None
-                            and not self._is_public(priv_fn.visibility)):
-                        self._error(
-                            imp_node,
-                            f"Cannot import '{name}' from module "
-                            f"'{mod_label}': it is private.",
-                            rationale=(
-                                "Only public declarations can be imported."
-                            ),
-                            fix=(
-                                f"Mark '{name}' as public in the module, "
-                                f"or remove it from the import list."
-                            ),
-                            spec_ref=(
-                                'Chapter 8, Section 8.4 '
-                                '"Visibility"'
-                            ),
-                            error_code="E150",
-                        )
-                    elif (priv_dt is not None
-                            and not self._is_public(priv_dt.visibility)):
-                        self._error(
-                            imp_node,
-                            f"Cannot import '{name}' from module "
-                            f"'{mod_label}': it is private.",
-                            rationale=(
-                                "Only public declarations can be imported."
-                            ),
-                            fix=(
-                                f"Mark '{name}' as public in the module, "
-                                f"or remove it from the import list."
-                            ),
-                            spec_ref=(
-                                'Chapter 8, Section 8.4 '
-                                '"Visibility"'
-                            ),
-                            error_code="E150",
-                        )
-                    elif name in mod_helpers:
-                        # #1307: a helper is not a module-level declaration
-                        # at all, so it is absent from the tables above —
-                        # the name is refused here on the module's own AST.
-                        owners = ", ".join(
-                            f"'{o}'" for o in sorted(mod_helpers[name])
-                        )
-                        self._error(
-                            imp_node,
-                            f"Cannot import '{name}' from module "
-                            f"'{mod_label}': it is a where-helper of "
-                            f"{owners}, not a declaration of the module.",
-                            rationale=(
-                                "Only a module's public top-level "
-                                "declarations can be imported.  A function "
-                                "declared in a `where` block is local to the "
-                                "function that declares it — it takes no "
-                                "visibility modifier and is not part of the "
-                                "module's namespace."
-                            ),
-                            fix=(
-                                f"Remove '{name}' from the import list and "
-                                f"call {owners} instead, or — if the helper "
-                                f"is meant to be shared — lift it out of the "
-                                f"`where` block to a top-level 'public fn "
-                                f"{name}(...)' in that module."
-                            ),
-                            spec_ref=(
-                                'Chapter 5, Section 5.8 '
-                                '"Function Visibility"'
-                            ),
-                            error_code="E150",
-                        )
+            # 4. C7c: refuse each listed name the import cannot bind.  A
+            #    declaration the module's own check refused is reported there.
+            if supplied is not None:
+                for _name, listed in sorted(supplied.names.items()):
+                    if (listed.refused and id(listed.decl)
+                            not in reg.checker._refused_decl_ids):
+                        self._refuse_listed_name(supplied, listed)
 
             # 5. Inject public names into main env for bare calls.
             #
@@ -413,8 +328,7 @@ class ModulesMixin:
             # call into it, but its names must not enter the importer's bare
             # namespace, and its qualified-call registries above stay unset for
             # it — ``main`` can neither bare-call nor ``base::``-call it.
-            imported = self._import_table().modules.get(mod.path)
-            if not mod.direct or imported is None:
+            if not mod.direct or supplied is None:
                 continue
             for fn_name, fn_info in mod_fns.items():
                 # #1304: an ambiguous name is not injected AT ALL.  Injecting
@@ -428,7 +342,7 @@ class ModulesMixin:
                 # ``_module_functions[path]``, never this environment.
                 if fn_name in self._ambiguous_import_fn_names:
                     continue
-                if fn_name in imported.functions:
+                if fn_name in supplied.functions:
                     self.env.functions.setdefault(fn_name, fn_info)
         # 5b. #1694: the data type and constructor names an import supplies
         #     are what the resolver pass binds them to (the type names were
@@ -436,6 +350,47 @@ class ModulesMixin:
         #     binds, two leave the name denoting nothing (#1304), and an
         #     import names a constructor by its TYPE (spec §8.5.4).
         self._take_imported_constructors()
+
+    def _refuse_listed_name(
+        self, module: ImportedModule, listed: ListedName,
+    ) -> None:
+        """The error an import owes for a listed name it cannot bind, at the
+        import that lists it."""
+        name, label = listed.name, ".".join(module.path)
+        if listed.outcome is Listed.PRIVATE:
+            self._error(
+                listed.site,
+                f"Cannot import '{name}' from module '{label}': it is "
+                f"private.",
+                rationale="Only public declarations can be imported.",
+                fix=(f"Mark '{name}' as public in the module, or remove it "
+                     f"from the import list."),
+                spec_ref='Chapter 8, Section 8.4 "Visibility"',
+                error_code="E150",
+            )
+        elif listed.outcome is Listed.HELPER:
+            # #1307: a helper is not a module-level declaration at all.
+            owners = ", ".join(f"'{o}'" for o in listed.owners)
+            self._error(
+                listed.site,
+                f"Cannot import '{name}' from module '{label}': it is a "
+                f"where-helper of {owners}, not a declaration of the module.",
+                rationale=(
+                    "Only a module's public top-level declarations can be "
+                    "imported.  A function declared in a `where` block is "
+                    "local to the function that declares it — it takes no "
+                    "visibility modifier and is not part of the module's "
+                    "namespace."
+                ),
+                fix=(
+                    f"Remove '{name}' from the import list and call {owners} "
+                    f"instead, or — if the helper is meant to be shared — "
+                    f"lift it out of the `where` block to a top-level "
+                    f"'public fn {name}(...)' in that module."
+                ),
+                spec_ref='Chapter 5, Section 5.8 "Function Visibility"',
+                error_code="E150",
+            )
 
     def _import_table(self) -> ImportTable:
         """This namespace's import lists, each listed name resolved by the

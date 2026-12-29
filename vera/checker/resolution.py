@@ -730,8 +730,9 @@ class ResolutionMixin:
                 f"Resolve the E156 clash: import at most one supplier of "
                 f"'{name}', or declare '{name}' in this file.",
             )
-        for path, names in self._unresolved_imports.items():
-            if names is None or name in names:
+        imports = self._import_table().modules
+        for path, imported in imports.items():
+            if not imported.resolved and imported.admits(name):
                 label = ".".join(path)
                 return (
                     f"  It is imported from module '{label}', which did not "
@@ -778,8 +779,8 @@ class ResolutionMixin:
                     f"Declare your own copy of the alias in this file — "
                     f"'{text}' — or write the type it stands for.",
                 )
-        for path, names in self._import_names.items():
-            if names is not None and name in names:
+        for path, imported in imports.items():
+            if not imported.wildcard and imported.admits(name):
                 label = ".".join(path)
                 return (
                     f"  'import {label}(...)' lists it, but module '{label}' "

@@ -2784,8 +2784,9 @@ class CallsMixin:
         # An import names a type by the name its module declares it under,
         # whatever identity the type carries here (#1694).
         name = bare_name(name)
-        existing = self._import_names.get(mod_path)
-        names = sorted(existing | {name}) if existing else [name]
+        existing = self._import_table().modules.get(mod_path)
+        names = ([name] if existing is None or existing.wildcard
+                 else sorted({*existing.bound_names, name}))
         return f"'import {label}({', '.join(names)});'"
 
     def _stranger_constructor(
@@ -2920,7 +2921,8 @@ class CallsMixin:
         mod_label = ".".join(mod_path)
         type_name = bare_name(ci.parent_type)
         line = self._import_line(mod_path, type_name)
-        if self._import_names.get(mod_path):
+        existing = self._import_table().modules.get(mod_path)
+        if existing is not None and not existing.wildcard:
             fix = (f"Add '{type_name}' to this file's import of "
                    f"'{mod_label}': {line}.")
         else:
@@ -3924,13 +3926,13 @@ class CallsMixin:
             return UnknownType()
 
         # 2. Selective import filter
-        import_filter = self._import_names.get(mod_path)
-        if import_filter is not None and fn_name not in import_filter:
+        imported = self._import_table().modules.get(mod_path)
+        if imported is not None and not imported.admits(fn_name):
             self._error(
                 expr,
                 f"'{fn_name}' is not imported from module "
                 f"'{mod_label}'. "
-                f"Imported names: {sorted(import_filter)}.",
+                f"Imported names: {list(imported.bound_names)}.",
                 rationale=(
                     "The import declaration uses selective imports. "
                     "Add the name to the import list to use it."
@@ -3938,7 +3940,7 @@ class CallsMixin:
                 fix=(
                     f"Change the import to include '{fn_name}': "
                     f"import {mod_label}"
-                    f"({', '.join(sorted(import_filter | {fn_name}))});"
+                    f"({', '.join(sorted({*imported.bound_names, fn_name}))});"
                 ),
                 spec_ref='Chapter 8, Section 8.3.2 "Selective Import"',
                 error_code="E231",

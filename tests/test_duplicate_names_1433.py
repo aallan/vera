@@ -177,8 +177,7 @@ NAMESPACES: dict[str, Namespace] = {
                    "EffectDecl.type_params", "AbilityDecl.type_params"}),
         "type-parameter list"),
     "import": Namespace(
-        frozenset({"ImportDecl.names", "Program.imports",
-                   "TypeChecker._import_names"}),
+        frozenset({"ImportDecl.names", "Program.imports"}),
         "module path (the lists of one path are unioned)"),
 }
 
@@ -270,9 +269,6 @@ NOT_NAMESPACES: dict[str, str] = {
     "TypeChecker._module_registration_cache": (
         "keyed by module PATH, a memo of each module's registration (#1275); "
         "the names inside it are registered by that module's own pass"),
-    "TypeChecker._unresolved_imports": (
-        "keyed by the module PATH of an import that did not resolve, with "
-        "the names its list mentions, for E136's instruction (#1489)"),
     "TypeChecker._refused_patterns": (
         "keyed by a pattern's IDENTITY, the patterns the check refused, "
         "which the coverage judgement reads as catch-alls (#1697)"),

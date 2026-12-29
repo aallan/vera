@@ -820,10 +820,6 @@ class TypeChecker(
         self._module_constructors: dict[
             tuple[str, ...], dict[str, object]
         ] = {}
-        # C7b: import-name filter from ImportDecl nodes.
-        self._import_names: dict[
-            tuple[str, ...], set[str] | None
-        ] = {}
         # #1244: paths whose BODIES this run has already checked under their
         # own import filter, shared down the nested checkers so a module
         # reached from several importers is checked once and an import cycle
@@ -887,12 +883,6 @@ class TypeChecker(
         # denotes here is read from it (`_take_type_names`,
         # `_take_imported_constructors`, `_stranger_constructor`).
         self._names: Binding | None = None
-        # #1489: each import whose module did not resolve, with its name list
-        # (``None`` for a wildcard), so an E136 on a name it lists can say
-        # which import to fix.  Set by `_register_modules`.
-        self._unresolved_imports: dict[
-            tuple[str, ...], frozenset[str] | None
-        ] = {}
         # #1489 / #1275: each resolved module's declarations, registered in
         # the module's OWN namespace — its imports' data types first — and
         # what they export, once per path for the whole run.  Shared down the
