@@ -2564,8 +2564,13 @@ public fn main(@Unit -> @Unit)
         arrives, so there is no window to miss; the ``late`` cell's
         request arrives after the old one closed.  The waits that remain
         are hang guards, and a guard that runs out is reported as what
-        it is rather than as an uninterrupted run."""
+        it is rather than as an uninterrupted run.
+
+        ``interrupt_main()`` does nothing while SIGINT is ignored, which is
+        how a shell starts a background job, so the test holds Python's
+        own handler for the run and restores the one it found."""
         import http.server
+        import signal
         import sys
         import threading
         import time
@@ -2638,6 +2643,7 @@ public fn main(@Unit -> @Unit)
             f"{[d.description for d in result.diagnostics]}"
         )
 
+        found = signal.signal(signal.SIGINT, signal.default_int_handler)
         try:
             exec_result = execute(result)
         except KeyboardInterrupt:  # pragma: no cover
@@ -2646,6 +2652,7 @@ public fn main(@Unit -> @Unit)
                 "in-flight fetch — must map to exit_code=130 (#841)."
             ) from None
         finally:
+            signal.signal(signal.SIGINT, found)
             server.shutdown()
             server.server_close()
 
