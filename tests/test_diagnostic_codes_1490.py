@@ -935,9 +935,12 @@ _PINS: list[tuple[Any, dict[str, Any]]] = [
          'description': 'D909',
          'location': {'line': 0, 'column': 0, 'file': 'main.vera'},
          'rationale': '`vera run` passes the arguments after `--` to the function it '
-                      "calls, one per parameter, each read as its parameter's type and "
+                      "calls, one for each parameter that holds a value (a `Unit` "
+                      "parameter takes none), each read as its parameter's type and "
                       "held to that type's range.",
-         'fix': 'Pass one argument per parameter, each a value of its type:\n'
+         'fix': 'Pass the arguments the function takes, one for each parameter that '
+                'holds a value (a `Unit` parameter takes none), each a value of its '
+                'type:\n'
                 '\n'
                 '  vera run program.vera --fn f -- 1 2',
          'spec_ref': 'Chapter 0, Section 0.5.1 "Diagnostic Structure"',
@@ -947,7 +950,8 @@ _PINS: list[tuple[Any, dict[str, Any]]] = [
          'description': 'D909',
          'location': {'line': 0, 'column': 0, 'file': 'main.vera'},
          'rationale': '`vera run` passes the arguments after `--` to the function it '
-                      "calls, one per parameter, each read as its parameter's type and "
+                      "calls, one for each parameter that holds a value (a `Unit` "
+                      "parameter takes none), each read as its parameter's type and "
                       "held to that type's range.",
          'fix': 'Write a `main` that builds the value and calls the function, and run '
                 'that:\n'

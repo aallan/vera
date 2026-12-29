@@ -33,6 +33,7 @@ from __future__ import annotations
 import functools
 import json
 import math
+import re
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -51,7 +52,7 @@ from vera.environment import TypeEnv
 from vera.prelude import reserved_type_names
 
 pytestmark = pytest.mark.matrix(decides=[
-    "vera/codegen/api.py", "vera/evaluate.py",
+    "vera/codegen/core.py", "vera/codegen/api.py", "vera/evaluate.py",
     "vera/browser/harness.mjs", "vera/browser/runtime.mjs"])
 
 #: What reads each writable type's text (the spec's table), and how the
@@ -358,7 +359,7 @@ def test_repro_the_command_refuses_an_argument_with_e909(
     assert "[E909]" in err
     assert ("Parameter 1 of 'first' is of type @Array<Int>, which the "
             "command line cannot write.") in err
-    assert "main" in err and "Pass one argument per parameter" not in err
+    assert "main" in err and "Pass the arguments" not in err
 
     code, out, _ = _run(tmp_path, "g", "1e400", "--json")
     [found] = json.loads(out)["diagnostics"]
@@ -366,7 +367,7 @@ def test_repro_the_command_refuses_an_argument_with_e909(
     assert found["description"] == (
         "Argument '1e400' is not valid for parameter type @Float64: "
         "out of range")
-    assert "Pass one argument per parameter" in found["fix"]
+    assert "Pass the arguments" in found["fix"]
 
 
 def test_repro_the_command_runs_what_the_text_writes(
@@ -439,6 +440,78 @@ def test_repro_the_harness_refuses_a_string(
     assert (ran.returncode, ran.stdout) == (2, "")
     assert f"{json.dumps(value)} is a string" in ran.stderr
     assert "main" in ran.stderr
+
+
+#: Each option of the harness and an operand it takes: `{file}` is a file that
+#: holds `[]`.
+_HARNESS_OPTIONS = {
+    "--fn": "unit", "--fn-args-file": "{file}", "--stdin": "line",
+    "--stdin-file": "{file}", "--prompt-file": "{file}", "--args": "a,b",
+    "--env": "KEY=val",
+}
+
+
+def _harness_on_unit(
+        tmp_path: Path, *options: str) -> subprocess.CompletedProcess[str]:
+    """The harness given *options* after a call of `unit`, which takes no
+    argument, so a run that ignores one of them succeeds."""
+    wasm = tmp_path / "counts.wasm"
+    wasm.write_bytes(_counts().wasm_bytes)
+    return run_harness(wasm, "--fn", "unit", *options)
+
+
+@needs_node
+@pytest.mark.parametrize("after", [[], ["--fn", "unit"], ["--"]],
+                         ids=["last", "before an option", "before --"])
+@pytest.mark.parametrize("option", _HARNESS_OPTIONS)
+def test_repro_a_harness_option_with_no_operand_is_refused(
+        option: str, after: list[str], tmp_path: Path) -> None:
+    """An option that was the last token was skipped, so the entry point ran
+    without what it asked for.  One before another option took that option's
+    name as its operand."""
+    ran = _harness_on_unit(tmp_path, option, *after)
+    assert (ran.returncode, ran.stdout) == (2, "")
+    assert f"{option} needs an operand" in ran.stderr
+
+
+@needs_node
+@pytest.mark.parametrize("option", _HARNESS_OPTIONS)
+def test_repro_a_harness_option_with_its_operand_runs(
+        option: str, tmp_path: Path) -> None:
+    file = tmp_path / "empty.json"
+    file.write_text("[]", encoding="utf-8")
+    ran = _harness_on_unit(
+        tmp_path, option, _HARNESS_OPTIONS[option].format(file=file))
+    assert ran.returncode == 0, ran.stderr
+    assert json.loads(ran.stdout)["value"] == 5
+
+
+@needs_node
+@pytest.mark.parametrize("token", ["--fn-arg-file", "stray", ""])
+def test_repro_a_token_the_harness_does_not_know_is_refused(
+        token: str, tmp_path: Path) -> None:
+    """The branch that skipped an option with no operand skipped these too."""
+    ran = _harness_on_unit(tmp_path, token)
+    assert (ran.returncode, ran.stdout) == (2, "")
+    assert f"takes no {json.dumps(token)}" in ran.stderr
+
+
+@needs_node
+def test_repro_the_harness_runs_no_other_function_for_an_empty_name(
+        tmp_path: Path) -> None:
+    """`--fn ''` ran `main`."""
+    wasm = tmp_path / "main.wasm"
+    wasm.write_bytes(pipeline.compile(
+        _fn("main", "@Unit", "@Int", "5")).result.wasm_bytes)
+    out = json.loads(run_harness(wasm, "--fn", "").stdout)
+    assert (out["value"], out["error"]) == (None, "No exported function ''")
+
+
+def test_every_harness_option_is_placed() -> None:
+    """An option the harness gains fails here until its operand is tested."""
+    table = re.findall(
+        r"^  '(--[\w-]+)':", HARNESS.read_text(encoding="utf-8"), re.M)
+    assert table == list(_HARNESS_OPTIONS)
 
 
 @functools.cache
@@ -573,6 +646,25 @@ def test_repro_two_strings_are_two_arguments() -> None:
         "Function 'texts' expects 2 arguments but 1 was provided.")
     assert _refusal(_counts(), "texts", args=["a", "b", "c"]).startswith(
         "Function 'texts' expects 2 arguments but 3 were provided.")
+
+
+def test_repro_the_refusal_says_a_unit_parameter_takes_no_argument(
+        tmp_path: Path) -> None:
+    """E909 told a call that gave `()` for a `Unit`, and was refused for it,
+    to pass one argument per parameter."""
+    path = tmp_path / "counts.vera"
+    path.write_text(_COUNTS, encoding="utf-8")
+    ran = pipeline.cli("run", "--json", str(path), "--fn", "mixed", "--",
+                       "()", "a", "7")
+    [found] = json.loads(ran.stdout)["diagnostics"]
+    assert (ran.returncode, found["error_code"]) == (1, "E909")
+    assert found["description"].startswith(
+        "Function 'mixed' expects 2 arguments but 3 were provided.")
+    for said in (found["fix"], found["rationale"]):
+        assert ("one for each parameter that holds a value (a `Unit` "
+                "parameter takes none)") in said
+    ran = pipeline.cli("run", str(path), "--fn", "mixed", "--", "a", "7")
+    assert (ran.returncode, ran.stdout) == (0, "7\n")
 
 
 def test_repro_an_array_parameter_is_one_argument() -> None:

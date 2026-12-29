@@ -280,8 +280,9 @@ vera run file.vera                 # compile + execute main() via wasmtime
 vera run file.vera --fn f -- 42    # call f with argument 42 (args after --)
 ```
 
-Everything after `--` is passed to the function, one argument for each parameter,
-read by the parameter's declared type (spec §12.6.2). Use `--fn` to enter at a
+Everything after `--` is passed to the function, one argument for each parameter
+that holds a value (a `Unit` parameter takes none), read by the parameter's
+declared type (spec §12.6.2). Use `--fn` to enter at a
 function other than `main`. Text for an `Int`, a `Nat`, a `Float64` or a `Bool`
 is what `parse_int`, `parse_nat`, `parse_float64` or `parse_bool` accepts: `-5`,
 `1.5e3`, `true`, and not `1_000`, `inf` or `TRUE`. A `Byte` is a whole number

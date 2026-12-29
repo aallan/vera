@@ -319,7 +319,9 @@ def arguments_do_not_fit(
 
     *no_text* is for a parameter whose type no argument can write."""
     fix = (
-        "Pass one argument per parameter, each a value of its type:\n\n"
+        "Pass the arguments the function takes, one for each parameter that "
+        "holds a value (a `Unit` parameter takes none), each a value of its "
+        "type:\n\n"
         "  vera run program.vera --fn f -- 1 2"
     )
     if no_text:
@@ -333,7 +335,8 @@ def arguments_do_not_fit(
         location=_at(path),
         rationale=(
             "`vera run` passes the arguments after `--` to the function it "
-            "calls, one per parameter, each read as its parameter's type and "
+            "calls, one for each parameter that holds a value (a `Unit` "
+            "parameter takes none), each read as its parameter's type and "
             "held to that type's range."
         ),
         fix=fix,

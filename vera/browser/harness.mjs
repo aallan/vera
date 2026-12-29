@@ -21,6 +21,35 @@
 import { readFileSync } from 'fs';
 import { initFromBytes, call, getStdout, getStderr, getState, getExitCode, getExports } from './runtime.mjs';
 
+// What each option does with its operand, the token after it.  Every option
+// takes one, so `parseArgs` asks for it in one place.
+const OPTIONS = {
+  '--fn': (result, name) => { result.fn = name; },
+  // The function's arguments as values, a JSON array: a number is an f64
+  // or an i32, and `{"i64": "-5"}` an i64 in the digits BigInt writes (a
+  // JSON number holds no i64).  Whoever writes the file has read the text
+  // (`vera.codegen.api.host_arguments`).
+  '--fn-args-file': (result, path) => {
+    result.fnArgs = JSON.parse(readFileSync(path, 'utf8')).map(argumentValue);
+  },
+  '--stdin': (result, text) => { result.stdin = text.split('\\n'); },
+  // The file's bytes as they are, the program's standard input: a NUL
+  // and a byte that is not UTF-8 included, and input too large for a
+  // command line (Windows refuses one over 32,767 characters).
+  '--stdin-file': (result, path) => { result.stdin = new Uint8Array(readFileSync(path)); },
+  // A JSON array of what a browser's `prompt()` answers, in order: a
+  // string is a line typed, `null` a cancelled prompt.
+  '--prompt-file': (result, path) => { result.prompts = JSON.parse(readFileSync(path, 'utf8')); },
+  '--args': (result, text) => { result.args = text.split(','); },
+  '--env': (result, text) => {
+    result.env = {};
+    for (const pair of text.split(',')) {
+      const eq = pair.indexOf('=');
+      if (eq > 0) result.env[pair.slice(0, eq)] = pair.slice(eq + 1);
+    }
+  },
+};
+
 function parseArgs() {
   const argv = process.argv.slice(2);
   const result = {
@@ -33,47 +62,23 @@ function parseArgs() {
     i++;
   }
 
-  while (i < argv.length) {
-    if (argv[i] === '--fn' && i + 1 < argv.length) {
-      result.fn = argv[i + 1];
-      i += 2;
-    } else if (argv[i] === '--stdin' && i + 1 < argv.length) {
-      result.stdin = argv[i + 1].split('\\n');
-      i += 2;
-    } else if (argv[i] === '--stdin-file' && i + 1 < argv.length) {
-      // The file's bytes as they are, the program's standard input: a NUL
-      // and a byte that is not UTF-8 included, and input too large for a
-      // command line (Windows refuses one over 32,767 characters).
-      result.stdin = new Uint8Array(readFileSync(argv[i + 1]));
-      i += 2;
-    } else if (argv[i] === '--prompt-file' && i + 1 < argv.length) {
-      // A JSON array of what a browser's `prompt()` answers, in order: a
-      // string is a line typed, `null` a cancelled prompt.
-      result.prompts = JSON.parse(readFileSync(argv[i + 1], 'utf8'));
-      i += 2;
-    } else if (argv[i] === '--args' && i + 1 < argv.length) {
-      result.args = argv[i + 1].split(',');
-      i += 2;
-    } else if (argv[i] === '--env' && i + 1 < argv.length) {
-      result.env = {};
-      for (const pair of argv[i + 1].split(',')) {
-        const eq = pair.indexOf('=');
-        if (eq > 0) result.env[pair.slice(0, eq)] = pair.slice(eq + 1);
-      }
-      i += 2;
-    } else if (argv[i] === '--fn-args-file' && i + 1 < argv.length) {
-      // The function's arguments as values, a JSON array: a number is an f64
-      // or an i32, and `{"i64": "-5"}` an i64 in the digits BigInt writes (a
-      // JSON number holds no i64).  Whoever writes the file has read the text
-      // (`vera.codegen.api.host_arguments`).
-      result.fnArgs = JSON.parse(readFileSync(argv[i + 1], 'utf8')).map(argumentValue);
-      i += 2;
-    } else if (argv[i] === '--') {
+  // No token is skipped: a run that ignored one would report on a call
+  // nobody asked for.
+  for (; i < argv.length; i += 2) {
+    const [option, operand] = argv.slice(i, i + 2);
+    if (option === '--') {
       throw new Error(
         'the harness reads no argument text: give the arguments as values with --fn-args-file');
-    } else {
-      i++;
     }
+    if (!Object.hasOwn(OPTIONS, option)) {
+      throw new Error(`the harness takes no ${JSON.stringify(option)}`);
+    }
+    // As on `vera`'s own command line, an option in the operand's place is
+    // not the operand.
+    if (operand === undefined || operand === '--' || Object.hasOwn(OPTIONS, operand)) {
+      throw new Error(`${option} needs an operand after it`);
+    }
+    OPTIONS[option](result, operand);
   }
   return result;
 }
@@ -118,7 +123,7 @@ async function main() {
 
   await initFromBytes(bytes, options);
 
-  const fnName = config.fn || 'main';
+  const fnName = config.fn ?? 'main';
   let error = null;
   let trapKind = null;
   let fix = null;
