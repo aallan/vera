@@ -2136,17 +2136,20 @@ class OperatorsMixin:
     def _translate_old_expr(self, expr: ast.OldExpr) -> list[str] | None:
         """Translate old(State<T>) → local.get of saved pre-execution state."""
         # The snapshot map is keyed by the cell FAMILY (see
-        # `_collect_old_types`), so `old(State<Count>)` reads the `Nat`
+        # `_find_old_state_families`), so `old(State<Count>)` reads the `Nat`
         # snapshot (#1205) and `old(State<MaybeInt>)` the `Option<Int>` one
         # (#1209) — one derivation, `_state_effect_family`, on both sides.
         local_idx = self.get_old_state_local(
             self._state_effect_family(expr.effect_ref))
         if local_idx is None:
-            # Reachable, and pinned: the checker accepts a contract naming a
-            # `State<T>` the function's effect row does not declare, so there
-            # is no snapshot to read.  E699 says exactly that ("the type
-            # checker should have rejected the input"), which is the honest
-            # report until it does — tracked as #1298.
+            # The checker refuses a family the row in force lacks (E177,
+            # #1298).  What still arrives here is an `old()` that is no child
+            # expression of the `ensures` evaluated in the function's own
+            # frame: one in the predicate of a refinement type written there,
+            # one in the body of a closure whose own row declares the state
+            # (lifted, so it holds none of these locals), and one that names
+            # only the state of a `handle` in the clause.  Pinned in
+            # `tests/test_old_state_positions_2113.py`.
             raise CodegenInvariantError(
                 "old(State<T>) has no saved pre-execution state local", expr)
         return [f"local.get {local_idx}"]
