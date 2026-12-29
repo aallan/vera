@@ -523,8 +523,9 @@ private forall<T> fn set_five(@T -> @Unit)
 }
 ```
 
-A handler's initial value is evaluated before the handler's cell exists, so either form may be written there. Elsewhere, bind the value outside and use the binding:
+A handler's initial value is evaluated before the handler's cell exists, so either form may be written there. In a handled body, a handler's clause or an anonymous function, bind the value outside and use the binding:
 
+<!-- vera:run fn="main" stdout="5" -->
 ```
 private fn add_two(@Unit -> @Unit)
   requires(true)
@@ -532,7 +533,7 @@ private fn add_two(@Unit -> @Unit)
     let @Int = new(State<Int>);
     handle[State<Int>](@Int = old(State<Int>)) {
       get(@Unit) -> { resume(@Int.0) },
-      put(@Int) -> { resume(()) } with @Int = @Int.0
+      put(@Int) -> { resume(()) }
     } in {
       put(get(()) + 2);
       get(()) == @Int.0
@@ -542,9 +543,23 @@ private fn add_two(@Unit -> @Unit)
 {
   put(get(()) + 2)
 }
+
+public fn main(@Unit -> @Int)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  handle[State<Int>](@Int = 3) {
+    get(@Unit) -> { resume(@Int.0) },
+    put(@Int) -> { resume(()) }
+  } in {
+    add_two(());
+    get(())
+  }
+}
 ```
 
-A condition that would stand in a type's predicate is written in the clause itself, beside the binding.
+A type's predicate cannot read such a binding, so a condition that would stand in one is written in the clause itself, beside the `let` that has the type.
 
 ## 7.10 Effect Composition
 

@@ -51,7 +51,8 @@ from vera.checker.core import TypeChecker
 
 pytestmark = pytest.mark.matrix(
     decides=["vera/codegen/contracts.py", "vera/fold.py",
-             "vera/checker/expressions.py", "vera/obligations/cache.py"])
+             "vera/checker/expressions.py", "vera/obligations/cache.py",
+             "vera/wasm/operators.py"])
 
 _LIB = """\
 module lib;

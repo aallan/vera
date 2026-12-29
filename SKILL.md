@@ -1639,7 +1639,7 @@ private fn increment(@Unit -> @Unit)
 }
 ```
 
-In `ensures` clauses, `old(State<T>)` is the state before the call and `new(State<T>)` is the state after.  Both name the cell of the function's own row.  Inside a `handle[State<T>]` for the same `T` or for a type parameter, in an anonymous function, and in a type they are refused (`E191`): bind the value first, `let @Int = new(State<Int>);`, and use the binding there.
+In `ensures` clauses, `old(State<T>)` is the state before the call and `new(State<T>)` is the state after.  Both name the cell of the function's own row.  Inside a `handle[State<T>]` for the same `T` or for a type parameter, in an anonymous function, and in a type they are refused (`E191`).  For a handler or an anonymous function, bind the value outside it first, `let @Int = new(State<Int>);`, and use the binding there.  A type's predicate reads only the value it refines, so write that condition in the `ensures` clause itself.
 
 ### Exception effects
 
