@@ -29,13 +29,13 @@ local at entry, and a reused one holds another value's leftover instead.
 would mislead both.  It refuses an instruction :data:`INSTRUCTIONS` does not
 name, and what it read is held to a plain text search (:func:`searched`)
 that shares neither its tokens nor its table: the same local references with
-the same operands, and the same control instructions, in the same order, in
-the text it was given and again in the text that leaves.
+the same operands, and the same control instructions with the same labels, in
+the same order, in the text it was given and again in the text that leaves.
 
-Every failure is a :class:`~vera.skip.CodegenInvariantError`, reported as
-one ``[E699]`` and no module.  Nothing here moves, adds or removes an
-instruction: the operand of a ``local.*`` is all that changes, so the shadow
-stack and every root are what they were at every instruction.
+Every failure is a :class:`LocalReuseRefusal`, reported as one ``[E699]``
+and no module.  Nothing here moves, adds or removes an instruction: the
+operand of a ``local.*`` is all that changes, so the shadow stack and every
+root are what they were at every instruction.
 """
 
 from __future__ import annotations
@@ -50,6 +50,25 @@ from dataclasses import dataclass, field
 from typing import NamedTuple
 
 from vera.skip import CodegenInvariantError
+
+
+class LocalReuseRefusal(CodegenInvariantError):
+    """The refusal of one function's code, *why* being what was found, and
+    all that the ``[E699]`` says of it, whichever text it was found in."""
+
+    rationale = (
+        "The program is valid and this is a defect in the compiler.  It "
+        "renumbers the locals of the code it generates and checks that every "
+        "read still finds the value it was given; that check refused the "
+        "code of this function, so no module is produced (#2046).")
+    fix = (
+        "Nothing in the program needs to change.  Please file a bug report "
+        "with the program and this diagnostic at "
+        "https://github.com/aallan/vera/issues")
+
+    def __init__(self, why: str) -> None:
+        super().__init__(
+            f"the compiler's check of its own output refused it: {why}")
 
 
 class Form(enum.Enum):
@@ -141,8 +160,8 @@ _LABEL = re.compile(r"\$[^\s()]+|\d+")
 _ANY = re.compile(r"[^()]+")
 
 
-def _refuse(line: str, why: str) -> CodegenInvariantError:
-    return CodegenInvariantError(
+def _refuse(line: str, why: str) -> LocalReuseRefusal:
+    return LocalReuseRefusal(
         f"the local-reuse reader cannot read '{line.strip()}': {why}")
 
 
@@ -246,13 +265,18 @@ def read(text: str) -> list[Step]:
 # The plain text search the reader is held to
 # =====================================================================
 
-#: A local reference with its operand, or a control instruction.  A symbol
-#: that spells one (`$:local.get`) follows a `$`, never a space.
+#: A local reference with its operand, or a control instruction with the
+#: label it opens, the labels it goes to or the tag it throws; and what each
+#: clause of a ``try_table`` names, its tag and its label.  A symbol that
+#: spells one (`$:local.get`) follows a `$`, never a space.
 _PLAIN = re.compile(
-    r"(?<![^\s(])(?:local\.\w+ \S+"
-    r"|(?:block|loop|if|else|end|try|br|call|return|throw|rethrow"
-    r"|unreachable)(?!\S)"
-    r"|(?:try|br|call|return|throw)_\w+)")
+    r"(?<![^\s(])(?:(?:local\.\w+|br|br_if|throw) \S+"
+    r"|br_table(?: (?:\$[^\s()]+|\d+))+"
+    r"|(?:block|loop|if|try_table)(?!\S)(?: \$[^\s()]+)?"
+    r"|(?:else|end|try|call|return|rethrow|unreachable)(?!\S)"
+    r"|(?:try|br|call|return|throw)_\w+)"
+    r"|(?:(?<=\(catch )|(?<=\(catch_ref )|(?<=\(catch_all )"
+    r"|(?<=\(catch_all_ref ))[^()]+")
 
 
 def searched(text: str) -> list[str]:
@@ -260,20 +284,30 @@ def searched(text: str) -> list[str]:
     return _PLAIN.findall(text)
 
 
+def _spelled(step: Step, index: Mapping[int, int] | None) -> list[str]:
+    """What :func:`searched` finds where *step* stands, a local under its
+    number in *index* (its own where there is none)."""
+    if step.form is Form.LOCAL:
+        return [f"{step.word} "
+                f"{step.local if index is None else index[step.local]}"]
+    if step.form in (Form.CALL, Form.LEAVE):
+        return [step.word]  # where it goes is no block of the function
+    return [" ".join((step.word, *step.names)),
+            *(label if tag is None else f"{tag} {label}"
+              for tag, label in step.catches)]
+
+
 def _hold(text: str, steps: Sequence[Step], index: Mapping[int, int] | None,
           where: str) -> None:
     """Refuse *steps* unless they are what :func:`searched` finds in *text*,
-    each local under its number in *index* (its own where there is none)."""
+    each local under its number in *index*."""
     found = searched(text)
-    expected = [
-        s.word if s.form is not Form.LOCAL
-        else f"{s.word} {s.local if index is None else index[s.local]}"
-        for s in steps]
+    expected = [word for step in steps for word in _spelled(step, index)]
     if found == expected:
         return
     at = next((i for i, (a, b) in enumerate(zip(found, expected)) if a != b),
               min(len(found), len(expected)))
-    raise CodegenInvariantError(
+    raise LocalReuseRefusal(
         f"the local-reuse reader and a plain search of {where} disagree at "
         f"instruction {at}: {len(expected)} read, {len(found)} found")
 
@@ -306,12 +340,12 @@ def lifetimes(steps: Sequence[Step]) -> dict[int, tuple[int, int]]:
                 loops.append(at)
         elif step.form is Form.END:
             if not blocks:
-                raise CodegenInvariantError(
+                raise LocalReuseRefusal(
                     "an `end` closes no block of its function")
             if steps[blocks.pop()].word == "loop":
                 loop_end[loops.pop()] = at
     if blocks:
-        raise CodegenInvariantError("a block of the function has no `end`")
+        raise LocalReuseRefusal("a block of the function has no `end`")
     return {v: (start, max(last[v], loop_end.get(carried.get(v, -1), -1)))
             for v, start in first.items()}
 
@@ -328,7 +362,7 @@ def plan(steps: Sequence[Step], n_params: int, types: Mapping[int, str],
         if v < n_params:
             continue
         if v not in types:
-            raise CodegenInvariantError(f"local {v} is used and not declared")
+            raise LocalReuseRefusal(f"local {v} is used and not declared")
         held = busy.setdefault(types[v], [])
         free = idle.setdefault(types[v], [])
         while held and held[0][0] < start:
@@ -400,7 +434,7 @@ class _Check:
                     return at
         elif int(label) <= depth:
             return depth - int(label)
-        raise CodegenInvariantError(f"a branch to no open block: '{label}'")
+        raise LocalReuseRefusal(f"a branch to no open block: '{label}'")
 
     def _branch(self, target: int) -> None:
         """Join the state here into what frame *target*'s label receives."""
@@ -447,7 +481,7 @@ class _Check:
     def _else(self) -> None:
         frame = self.frames[-1]
         if frame.step.word != "if" or frame.both_arms:
-            raise CodegenInvariantError("an `else` that belongs to no `if`")
+            raise LocalReuseRefusal("an `else` that belongs to no `if`")
         if self.live:
             self._branch(len(self.frames) - 1)
         self._rewind(frame)
@@ -492,7 +526,7 @@ class _Check:
             what = {_UNWRITTEN: "nothing written",
                     _MIXED: "a value that depends on the path"}.get(
                         held, f"the value of local {held}")
-            raise CodegenInvariantError(
+            raise LocalReuseRefusal(
                 f"a read of local {step.local} finds {what} in the local "
                 f"{new} it was given")
 
@@ -534,7 +568,7 @@ def check(steps: Sequence[Step], index: Mapping[int, int], n_params: int,
         else:
             kept = new >= n_params and types[old] == declared[new - n_params]
         if not kept:
-            raise CodegenInvariantError(
+            raise LocalReuseRefusal(
                 f"local {old} was given local {new}, which is "
                 "a parameter's or of another type")
     _Check(steps, index, n_params, len(declared)).run()
@@ -555,8 +589,8 @@ def finish_function(n_params: int, allocated: Sequence[tuple[str, str]],
 
     *allocated* is each local ``WasmContext`` handed out, as its name
     (``$l<index>``) and its type; the parameters are the *n_params* indices
-    below them.  Raises :class:`~vera.skip.CodegenInvariantError` when the
-    reader cannot read the body or the check refuses the numbering."""
+    below them.  Raises :class:`LocalReuseRefusal` when the reader cannot
+    read the body or the check refuses the numbering."""
     lines = "\n".join(body).split("\n")
     # An arm nested deep is mostly indentation, which nothing here reads.
     text = "\n".join([line.lstrip() for line in lines])

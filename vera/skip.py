@@ -169,7 +169,16 @@ class CodegenInvariantError(Exception):
         Optional AST node whose presence triggered the invariant
         check.  When present, attached to the diagnostic for
         source-location purposes.
+
+    ``rationale`` and ``fix`` are what the ``[E699]`` says of it.  A
+    subclass whose cause is another states its own.
     """
+
+    rationale = (
+        "This is a codegen invariant violation — the type checker should "
+        "have rejected the input before it reached this point.  Please file "
+        "a bug report with the offending program.")
+    fix = ""
 
     def __init__(
         self, msg: str, node: "ast.Node | None" = None

@@ -8,7 +8,9 @@ one [E699] and no module.
 
 - Seeded faults: a lifetime that ignores a loop, one that starts at the
   nearest write, a value put in a local of another type, a root's push not
-  counted as a use, and a reader that skips `local.tee`.
+  counted as a use, a reader that skips an instruction, and one that reads
+  a branch as going to another block.
+- The refusal: the same error, whichever text code generation finishes.
 - The census: every instruction the emitters' source spells is one the
   reader's table names.
 - The oracle: over generated functions, the check's verdict on a numbering
@@ -22,12 +24,15 @@ from __future__ import annotations
 import ast as pyast
 import random
 import re
+import sys
 from collections.abc import Callable, Iterator, Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
 
 from tests import pipeline
+from tests.guard_emitter_scan import codegen_sources
 from vera.skip import CodegenInvariantError
 from vera.wasm import context, local_reuse
 from vera.wasm.local_reuse import Form, Step
@@ -197,50 +202,206 @@ def test_an_instruction_the_reader_does_not_know_is_refused(
         local_reuse._read_line.cache_clear()
 
 
-#: A function in each of the four texts code generation finishes, by the
-#: start of the text's first instruction or a word only it holds.
-_TEXTS: dict[str, tuple[str, str]] = {
-    "a split function's entry": ("call $:f@body", """\
+#: Targets read wrong, by the instruction whose operand is misread: each
+#: label as another block that is open there, so the structure still holds.
+_ELSEWHERE = {"$a": "$b", "$b": "$a", "0": "1", "1": "0"}
+_TARGETS = """\
+block $a
+block $b
+block
+local.get 0
+br_if $a
+local.get 0
+br_if 1
+try_table (catch $e $a) (catch_all $b)
+call $g
+end
+local.get 0
+br_table $b $a 0
+end
+br $a
+end
+end
+local.get 0
+drop"""
+
+
+def _misread(step: Step, word: str) -> Step:
+    if word == "catch" and step.catches:
+        return step._replace(catches=tuple(
+            (tag, _ELSEWHERE[label]) for tag, label in step.catches))
+    if word == "one target" and step.word == "br_table":
+        return step._replace(names=step.names[:1])
+    if step.word == word:
+        return step._replace(names=tuple(_ELSEWHERE[n] for n in step.names))
+    return step
+
+
+@pytest.mark.parametrize(
+    "word", ["br", "br_if", "br_table", "one target", "catch", "block"])
+def test_a_reader_that_misreads_a_target_is_refused(
+        word: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The pass and the check believe the reader about where a branch goes,
+    so a target misread as another open block is one the check alone
+    accepts: the plain search compares every label."""
+    body = _TARGETS.split("\n")
+    assert local_reuse.finish_function(1, [], body)
+    real = local_reuse._read_line
+
+    def misread(line: str) -> tuple[Step, ...]:
+        if word == "block":
+            # A block's own label, and so where every branch by it goes.
+            return tuple(
+                s._replace(names=tuple(_ELSEWHERE[n] for n in s.names))
+                if s.word == "block" else s for s in real(line))
+        return tuple(_misread(s, word) for s in real(line))
+
+    monkeypatch.setattr(local_reuse, "_read_line", misread)
+    with pytest.raises(local_reuse.LocalReuseRefusal,
+                       match="a plain search of the function disagree"):
+        local_reuse.finish_function(1, [], body)
+    monkeypatch.setattr(local_reuse, "_hold", lambda *args: None)
+    assert local_reuse.finish_function(1, [], body)
+
+
+@dataclass(frozen=True)
+class _Text:
+    """One of the texts code generation finishes."""
+
+    #: What only this text of the program holds.
+    word: str
+    #: The function of the compiler that finishes it, and the name it has
+    #: there where that function finishes two.
+    caller: str
+    name: str
+    source: str
+
+
+_SPLIT = """\
 public fn f(@Int -> @Int)
   requires(@Int.0 >= 0)
   ensures(@Int.result != 77)
   decreases(@Int.0)
   effects(pure)
-{ if @Int.0 == 0 then { 5 } else { f(@Int.0 - 1) } }
+{ if @Int.0 == 0 then { 4242 } else { f(@Int.0 - 1) } }
+"""
+
+
+def _derived(op: str, ret: str) -> str:
+    return f"""\
+private data L {{ Nil, Cons(Int, L) }}
+
+public fn f(@Int, @L -> @{ret})
+  requires(true) ensures(true) effects(pure)
+{{ {op}(@L.0) }}
+"""
+
+
+#: A function in each text, with a word no other text of its program holds.
+_TEXTS: dict[str, _Text] = {
+    "a declaration": _Text("i64.const 4242", "_compile_fn", "whole", """\
+public fn f(@Int -> @Int)
+  requires(true) ensures(true) effects(pure)
+{ @Int.0 + 4242 }
 """),
-    "a closure": ("i64.const 4242", """\
+    "a split function's entry": _Text(
+        "local.get 0\ncall $:f@body", "_compile_fn", "entry", _SPLIT),
+    "a split function's body": _Text(
+        "i64.const 4242", "_compile_fn", "whole", _SPLIT),
+    "a closure": _Text("i64.const 4242", "_compile_lifted_closure", "", """\
 public fn f(@Int -> @Int)
   requires(true) ensures(true) effects(pure)
 { apply_fn(fn(@Int -> @Int) effects(pure) { @Int.0 + 4242 }, @Int.0) }
 """),
-    "a derived `show`": ("call $show_", """\
-private data L { Nil, Cons(Int, L) }
-
-public fn f(@L -> @String)
-  requires(true) ensures(true) effects(pure)
-{ show(@L.0) }
-"""),
+    # `f` renders the first level itself, in the helper's own words, but its
+    # value is parameter 1, and nothing in it reads parameter 0.
+    "a derived `show`": _Text(
+        "\nlocal.get 0\n", "_generate_show_hash_helper_body", "",
+        _derived("show", "String")),
+    "a derived `hash`": _Text(
+        "\nlocal.get 0\n", "_generate_show_hash_helper_body", "",
+        _derived("hash", "Int")),
 }
 
 
-@pytest.mark.parametrize("text", _TEXTS)
-def test_a_refusal_in_every_text_is_one_error_and_no_module(
-        text: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    word, source = _TEXTS[text]
-    assert pipeline.compile(source).ok
+def _refuse_the_text(word: str, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Refuse each text that holds *word*; returns those met from here on."""
     real = context.finish_function
     met: list[str] = []
 
     def refuse(n_params: int, allocated: Sequence[tuple[str, str]],
                body: Sequence[str]) -> list[str]:
-        if any(word in line for line in body):
-            met.append(word)
-            raise CodegenInvariantError("refused by the test")
+        text = "\n".join(
+            ["", *(ln.strip() for ln in "\n".join(body).split("\n")), ""])
+        if word in text:
+            met.append(text)
+            raise local_reuse.LocalReuseRefusal("refused by the test")
         return real(n_params, allocated, body)
 
     monkeypatch.setattr(context, "finish_function", refuse)
-    assert "refused by the test" in _refused(source)
-    assert met
+    return met
+
+
+@pytest.mark.parametrize("text", _TEXTS)
+def test_a_refusal_in_every_text_is_one_error_and_no_module(
+        text: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Whichever text it is found in, the error says what the pass says: the
+    program is valid, the compiler is at fault, and what to do."""
+    row = _TEXTS[text]
+    assert pipeline.compile(row.source).ok
+    met = _refuse_the_text(row.word, monkeypatch)
+    compiled = pipeline.compile(row.source)
+    assert len(met) == 1
+    assert not compiled.ok and "f" not in compiled.exports
+    [error] = compiled.errors
+    assert error.error_code == "E699"
+    assert error.description == (
+        "Internal compiler error while compiling 'f': the compiler's check "
+        "of its own output refused it: refused by the test")
+    assert error.rationale == local_reuse.LocalReuseRefusal.rationale
+    assert error.fix == local_reuse.LocalReuseRefusal.fix
+    assert error.rationale.startswith("The program is valid")
+    assert "file a bug report" in error.fix
+
+
+@pytest.mark.parametrize("text", _TEXTS)
+def test_every_text_s_row_sees_its_own_text_alone(
+        text: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """With the one text of a row written as it was emitted, never finished,
+    nothing is left for the row to refuse, so the test above fails for it."""
+    row = _TEXTS[text]
+    real = context.WasmContext.finish_function
+    bypassed: list[str] = []
+
+    def bypass(self: context.WasmContext, body: list[str]) -> list[str]:
+        caller = sys._getframe(1)
+        if caller.f_code.co_name == row.caller and (
+                not row.name or caller.f_locals[row.name] is body):
+            bypassed.append(row.caller)
+            return [*(f"    (local {name} {ty})"
+                      for name, ty in self._locals), *body]
+        return real(self, body)
+
+    monkeypatch.setattr(context.WasmContext, "finish_function", bypass)
+    met = _refuse_the_text(row.word, monkeypatch)
+    compiled = pipeline.compile(row.source)
+    assert compiled.ok, [d.format() for d in compiled.errors]
+    assert bypassed and not met
+
+
+def test_the_rows_name_every_place_a_text_is_finished() -> None:
+    """The functions of the code-generation layer that call
+    `finish_function` are the ones the rows name."""
+    callers = set()
+    for path in codegen_sources():
+        for node in pyast.walk(pyast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, pyast.FunctionDef) and any(
+                    isinstance(n, pyast.Call)
+                    and isinstance(n.func, pyast.Attribute)
+                    and n.func.attr == "finish_function"
+                    for n in pyast.walk(node)):
+                callers.add(node.name)
+    assert callers == {row.caller for row in _TEXTS.values()}
 
 
 def test_nothing_but_the_operand_of_a_local_changes(
@@ -474,6 +635,12 @@ _FORMS: dict[str, tuple[bool, str]] = {
     "a table with one target past an overwrite": (
         False, "local.set 0\nblock $a\nblock $b\nbr_table $a $b\nend\n"
                "local.set 1\nend\nlocal.get 0"),
+    "a branch by depth to the block it stands in": (
+        False, "local.set 0\nblock\nblock\nbr 0\nend\nlocal.set 1\nend\n"
+               "local.get 0"),
+    "a branch by a name two open blocks have": (
+        False, "local.set 0\nblock $b\nblock $b\nbr $b\nend\nlocal.set 1\n"
+               "end\nlocal.get 0"),
     "dead code": (True, "return\nlocal.get 0"),
     "a throw after an overwrite": (
         False, "local.set 0\nblock $c\ntry_table (catch $e $c)\nlocal.set 1\n"

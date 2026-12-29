@@ -421,16 +421,7 @@ class FunctionCompilationMixin:
             # `invariant_error` leg of the stubbed-lift regression in
             # tests/test_codegen_orphan_call_indirect_1185.py.
             self._closure_lift_skips.append(symbol(decl.name))
-            self._harvest_interp_inference_failures(ctx)
-            self._error(
-                inv.node if inv.node is not None else decl,
-                f"Internal compiler error while compiling '{decl.name}': "
-                f"{inv.msg}",
-                rationale="This is a codegen invariant violation — the type "
-                "checker should have rejected the input before it reached this "
-                "point.  Please file a bug report with the offending program.",
-                error_code="E699",
-            )
+            self._invariant_error(ctx, decl, inv)
             return True
         if closure_failed:
             # #1185: record the rolled-back lift.  A lift that rolls back
@@ -456,6 +447,21 @@ class FunctionCompilationMixin:
             )
             return True
         return False
+
+    def _invariant_error(self, ctx: WasmContext, decl: ast.FnDecl,
+                         inv: CodegenInvariantError) -> None:
+        """The one [E699] an invariant's failure is, in the words the
+        exception's class gives its cause."""
+        self._harvest_interp_inference_failures(ctx)
+        self._error(
+            inv.node if inv.node is not None else decl,
+            f"Internal compiler error while compiling '{decl.name}': "
+            f"{inv.msg}",
+            rationale=inv.rationale,
+            fix=inv.fix,
+            spec_ref='Chapter 0, Section 0.5.1 "Diagnostic Structure"',
+            error_code="E699",
+        )
 
     def _compile_fn(
         self, decl: ast.FnDecl, *, export: bool = True,
@@ -897,16 +903,7 @@ class FunctionCompilationMixin:
             # postcondition paths: surface ONE loud [E699] (a compiler bug —
             # E206 should have rejected it at check).
             # Covered by tests/test_codegen_invariant_e699.py.
-            self._harvest_interp_inference_failures(ctx)
-            self._error(
-                inv.node if inv.node is not None else decl,
-                f"Internal compiler error while compiling '{decl.name}': "
-                f"{inv.msg}",
-                rationale="This is a codegen invariant violation — the type "
-                "checker should have rejected the input before it reached this "
-                "point.  Please file a bug report with the offending program.",
-                error_code="E699",
-            )
+            self._invariant_error(ctx, decl, inv)
             return None
 
         pre_instrs = refine_guard_instrs + precond_instrs
@@ -932,17 +929,7 @@ class FunctionCompilationMixin:
             return None
         except CodegenInvariantError as inv:
             # Mirror the precondition net's #939 arm: one loud [E699].
-            self._harvest_interp_inference_failures(ctx)
-            self._error(
-                inv.node if inv.node is not None else decl,
-                f"Internal compiler error while compiling '{decl.name}': "
-                f"{inv.msg}",
-                rationale="This is a codegen invariant violation — the type "
-                "checker should have rejected the input before it reached "
-                "this point.  Please file a bug report with the offending "
-                "program.",
-                error_code="E699",
-            )
+            self._invariant_error(ctx, decl, inv)
             return None
         # #1883: the head reads the flag a self-tail hop leaves for this
         # entry before anything (a precondition's call) can re-enter.
@@ -972,17 +959,7 @@ class FunctionCompilationMixin:
             # attributed as a compiler bug.  MUST precede the `CodegenSkip`
             # catch below only if it were a subclass; it is not, so order is
             # free and this reads in raise-severity order.
-            self._harvest_interp_inference_failures(ctx)
-            self._error(
-                inv.node if inv.node is not None else decl,
-                f"Internal compiler error while compiling '{decl.name}': "
-                f"{inv.msg}",
-                rationale="This is a codegen invariant violation — the type "
-                "checker should have rejected the input before it reached "
-                "this point.  Please file a bug report with the offending "
-                "program.",
-                error_code="E699",
-            )
+            self._invariant_error(ctx, decl, inv)
             return None
         except CodegenSkip as skip:
             self._harvest_interp_inference_failures(ctx)
@@ -1074,17 +1051,7 @@ class FunctionCompilationMixin:
             # silently dropped.  Empirically invariants fire early
             # (before interp translation runs) so this is mostly
             # symmetry insurance — CodeRabbit nitpick on #658.
-            self._harvest_interp_inference_failures(ctx)
-            self._error(
-                inv.node if inv.node is not None else decl,
-                f"Internal compiler error while compiling "
-                f"'{decl.name}': {inv.msg}",
-                rationale="This is a codegen invariant violation — "
-                "the type checker should have rejected the input "
-                "before it reached this point.  Please file a bug "
-                "report with the offending program.",
-                error_code="E699",
-            )
+            self._invariant_error(ctx, decl, inv)
             return None
 
         if body_instrs is None:
@@ -1160,16 +1127,7 @@ class FunctionCompilationMixin:
             # check, so this is the defensive backstop — but it MUST exist for
             # symmetry, exactly as the body/closure/precondition catches do.
             # Covered by tests/test_codegen_invariant_e699.py.
-            self._harvest_interp_inference_failures(ctx)
-            self._error(
-                inv.node if inv.node is not None else decl,
-                f"Internal compiler error while compiling '{decl.name}': "
-                f"{inv.msg}",
-                rationale="This is a codegen invariant violation — the type "
-                "checker should have rejected the input before it reached this "
-                "point.  Please file a bug report with the offending program.",
-                error_code="E699",
-            )
+            self._invariant_error(ctx, decl, inv)
             return None
 
         # #1245: the SECOND lift pass.  `_compile_postconditions` lowers the
@@ -1309,18 +1267,7 @@ class FunctionCompilationMixin:
                         except CodegenInvariantError as inv:
                             # One loud [E699] for the function, as every
                             # earlier phase of `_compile_fn` reports one.
-                            self._harvest_interp_inference_failures(ctx)
-                            self._error(
-                                inv.node if inv.node is not None else decl,
-                                "Internal compiler error while compiling "
-                                f"'{decl.name}': {inv.msg}",
-                                rationale="This is a codegen invariant "
-                                "violation — the type checker should have "
-                                "rejected the input before it reached this "
-                                "point.  Please file a bug report with the "
-                                "offending program.",
-                                error_code="E699",
-                            )
+                            self._invariant_error(ctx, decl, inv)
                             return None
                         spliced += 1
                         patched_dec.extend(ws + part for part in copy)
@@ -1485,20 +1432,7 @@ class FunctionCompilationMixin:
                 if split else [])
             lines = [header, *ctx.finish_function(whole), "  )"]
         except CodegenInvariantError as inv:
-            self._harvest_interp_inference_failures(ctx)
-            self._error(
-                decl,
-                f"Internal compiler error while compiling '{decl.name}': "
-                f"{inv.msg}",
-                rationale="This is a codegen invariant violation — every "
-                "function's locals are renumbered so that values never live "
-                "together share one, and the check that each read still "
-                "finds its own value refused this function (#2046).",
-                fix="No change to the program is the remedy: report it, "
-                "with this diagnostic, at https://github.com/aallan/vera/issues",
-                spec_ref='Chapter 0, Section 0.5.1 "Diagnostic Structure"',
-                error_code="E699",
-            )
+            self._invariant_error(ctx, decl, inv)
             return None
         # #1849: the tripwire behind `ObligationTable.tail_calls`.  No
         # recorded check may stand after a `return_call` on the path its

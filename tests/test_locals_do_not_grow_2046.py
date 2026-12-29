@@ -18,7 +18,9 @@ the operators, the built-in registry and the effect and ability registry,
 read from the compiler, so a new member with no row fails
 :func:`test_every_syntax_class_has_a_row`.  Each generic built-in is
 instantiated at a scalar and at every shape of heap value, since an emitter
-that roots one reads its local.  The kinds whose
+that roots one reads its local.  Every row's emitters must ask for more
+locals at `2N` than at `N`, or the row would hold with no reuse at all; the
+kinds that ask for none are :data:`NO_LOCALS` and no row.  The kinds whose
 values are live together (:data:`GROWS`) must grow, and by the same number
 of locals for every repeat: their reason is a claim, and it is tested.
 """
@@ -26,7 +28,7 @@ of locals for every repeat: their reason is a claim, and it is tested.
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -36,13 +38,20 @@ from tests import pipeline
 from vera import ast
 from vera.builtins import listed_builtins
 from vera.environment import FunctionInfo, TypeEnv
+from vera.wasm import context
 from vera.types import (
     AdtType, ConcreteEffectRow, FunctionType, Type, TypeVar, pretty_type,
     strip_builtin_typevar_marker, substitute, INT, STRING,
 )
 
 pytestmark = pytest.mark.matrix(decides=[
-    "vera/wasm/local_reuse.py", "vera/wasm/context.py"])
+    # The numbering, and the allocator that hands it one local a value.
+    "vera/wasm/local_reuse.py", "vera/wasm/context.py",
+    # The four texts that are finished through it.
+    "vera/codegen/functions.py", "vera/codegen/closures.py",
+    "vera/wasm/calls_handlers.py",
+    # The emitters that write a root's local before they push it.
+    "vera/wasm/calls_arrays.py", "vera/wasm/calls_encoding.py"])
 
 #: The repeats compared: `N` and `2N`.
 N = 4
@@ -435,7 +444,7 @@ def _helper_kinds() -> dict[str, Kind]:
             "hash": Kind(source("hash", "Int"), symbol="$hash_")}
 
 
-FLAT: dict[str, Kind] = {
+_KINDS: dict[str, Kind] = {
     **{f"{cls.__name__}: {label}": kind
        for cls, rows in SYNTAX.items() for label, kind in rows.items()},
     **{f"operator: {k}": v for k, v in _operator_kinds().items()},
@@ -450,6 +459,22 @@ FLAT: dict[str, Kind] = {
         "State": _in_a_closure("let @Int = " + _STATE),
     }.items()},
 }
+
+#: The kinds that ask for no local, whatever the repeat: their emitters leave
+#: every value on WebAssembly's stack, or write it to memory as it is made.
+#: Without reuse they declare the same number of locals at `N` and `2N` too,
+#: so a row of theirs would say nothing about it.
+NO_LOCALS = frozenset({
+    "UnitLit: statement", "AssumeExpr: statement", "ArrayLit: scalars",
+    "IfExpr: else-if chain", "MatchExpr: arms, scalar",
+    "operator: ADD Float64, a chain", "operator: SUB Float64, a chain",
+    "operator: MUL Float64, a chain", "operator: DIV Float64, a chain",
+    "operator: AND Bool, a chain", "operator: OR Bool, a chain",
+    "effect: Exn.throw", "effect: IO.print", "effect: IO.sleep",
+    "effect: IO.stderr", "effect: State.put",
+})
+
+FLAT = {name: kind for name, kind in _KINDS.items() if name not in NO_LOCALS}
 
 #: The kinds whose locals still follow the repeats, each with the reason:
 #: its values are live at the same time, so no two of them can share.
@@ -499,6 +524,21 @@ def _names(wat: str) -> list[str]:
     return [m[1] for line in wat.splitlines() if (m := _FUNC.match(line))]
 
 
+def _asked(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """The locals the emitters ask for from here on, one count for each text
+    finished."""
+    asked: list[int] = []
+    real = context.finish_function
+
+    def count(n_params: int, allocated: Sequence[tuple[str, str]],
+              body: Sequence[str]) -> list[str]:
+        asked.append(len(allocated))
+        return real(n_params, allocated, body)
+
+    monkeypatch.setattr(context, "finish_function", count)
+    return asked
+
+
 def _locals(kind: Kind, n: int, tmp_path: Path) -> int:
     source: str | Path = kind.source(n)
     if kind.files:
@@ -511,9 +551,29 @@ def _locals(kind: Kind, n: int, tmp_path: Path) -> int:
 
 @pytest.mark.parametrize("kind", FLAT)
 def test_a_repeated_kind_declares_no_more_locals(
-        kind: str, tmp_path: Path) -> None:
-    once, twice = (_locals(FLAT[kind], n, tmp_path) for n in (N, 2 * N))
+        kind: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    asked = _asked(monkeypatch)
+    once = _locals(FLAT[kind], N, tmp_path)
+    before = sum(asked)
+    twice = _locals(FLAT[kind], 2 * N, tmp_path)
     assert twice == once, f"{kind}: {once} locals at {N}, {twice} at {2 * N}"
+    assert sum(asked) - before > before, (
+        f"{kind}: its emitters ask for no more locals at {2 * N}, so this row "
+        "holds without reuse")
+
+
+def test_the_kinds_with_no_row_ask_for_no_local(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """:data:`NO_LOCALS` is a claim: a kind whose emitter starts to ask for
+    one belongs among the rows."""
+    assert NO_LOCALS <= set(_KINDS)
+    asked = _asked(monkeypatch)
+    for name in sorted(NO_LOCALS):
+        asked.clear()
+        _locals(_KINDS[name], N, tmp_path)
+        before = sum(asked)
+        _locals(_KINDS[name], 2 * N, tmp_path)
+        assert sum(asked) == 2 * before, name
 
 
 @pytest.mark.parametrize("kind", GROWS)
@@ -562,11 +622,36 @@ def test_repro_two_hundred_match_arms_share_their_locals() -> None:
     assert declared(compiled.wat, "$:tree") < 20
 
 
-def test_repro_a_sort_of_strings_writes_its_root_before_it_pushes_it() -> None:
+def test_repro_a_sort_of_strings_writes_its_root_before_it_pushes_it(
+        monkeypatch: pytest.MonkeyPatch) -> None:
     """`array_sort_by` reserves a root for the element it holds before it
     holds one.  It pushed the element's local unwritten and relied on
     WebAssembly's zero, which a reused local does not have: the check
-    refused the program with an E699."""
+    refused the program with an E699.
+
+    A guard on a fault that reuse introduces: with a local for every
+    temporary the zero was there, so the program compiled before #2046 too.
+    What turns this red is the emitter without its initialisation, which
+    the last lines show by taking that out of the text it hands over."""
     kind = FLAT["builtin: array_sort_by String"]
     compiled = pipeline.compile(kind.source(2))
     assert compiled.ok, [d.format() for d in compiled.errors]
+
+    real = context.finish_function
+    #: The zero, then the push of the local it was written to.
+    root = re.compile(r"i32\.const 0\nlocal\.set (\d+)\n(?=global\.get \$gc_sp\n"
+                      r"i32\.const 16383\ni32\.and\nif\n"
+                      r"  global\.get \$gc_sp\n  local\.get \1\n)")
+    taken: list[int] = []
+
+    def without(n_params: int, allocated: Sequence[tuple[str, str]],
+                body: Sequence[str]) -> list[str]:
+        text, n = root.subn("", "\n".join(body))
+        taken.append(n)
+        return real(n_params, allocated, text.split("\n"))
+
+    monkeypatch.setattr(context, "finish_function", without)
+    compiled = pipeline.compile(kind.source(2))
+    assert max(taken) == 2, "one root a sort"
+    assert [d.error_code for d in compiled.errors] == ["E699"]
+    assert "nothing written" in compiled.errors[0].description
