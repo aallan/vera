@@ -1038,6 +1038,20 @@ class CallKey(NamedTuple):
     state: tuple[Any, ...] | None
 
 
+@dataclass
+class PureCalls:
+    """What is known of one pure function's calls
+    (:meth:`SmtContext._one_result`, #2107)."""
+
+    #: The function, held so that its id, the key, is no other's.
+    callee: Any
+    #: The solver's symbol for it, of its arguments' sorts and its result's.
+    symbol: z3.FuncDeclRef
+    #: Each call's result, by its id, with the symbol's application to the
+    #: call's arguments.
+    results: dict[int, tuple[z3.ExprRef, z3.ExprRef]]
+
+
 @dataclass(frozen=True)
 class CalleeScope:
     """How a callee's OWN contract has to be read (#1208, #1225).
@@ -1602,6 +1616,9 @@ class SmtContext:
         self._known_values: dict[int, tuple[z3.ExprRef, z3.ExprRef]] = {}
         #: The ids of those a fact of the base context reads (`assume`).
         self._known_in_base: set[int] = set()
+        # #2107: each pure callee's symbol and the calls read of it
+        # (`_one_result`), by the callee and the sorts it is applied at.
+        self._pure_calls: dict[Any, PureCalls] = {}
         #: Whether a query is being asked with no known value stated
         #: (`_values_withheld`).
         self._withholding = False
@@ -4775,7 +4792,9 @@ class SmtContext:
         args: tuple[ast.Expr, ...],
         call_node: ast.FnCall | ast.ModuleCall,
         env: SlotEnv,
-    ) -> None:
+        *,
+        for_result: bool = False,
+    ) -> tuple[Any, list[z3.ExprRef]] | None:
         """The precondition half of `_translate_call_with_info`, for a call
         the walk reaches whether or not translation does.
 
@@ -4784,14 +4803,19 @@ class SmtContext:
         no clone to read, and an argument that does not translate (#882),
         demote (E532); otherwise each precondition is checked against the
         translated arguments.
+
+        Returns the callee the call instantiates and its arguments' terms,
+        or None where one of them cannot be read.  A callee with nothing to
+        check is read only *for_result*, where the caller names the result
+        by them (#2107).
         """
         has_nontrivial_pre = any(
             isinstance(c, ast.Requires)
             and not (isinstance(c.expr, ast.BoolLit) and c.expr.value)
             for c in callee_info.contracts
         )
-        if not has_nontrivial_pre:
-            return
+        if not (has_nontrivial_pre or for_result):
+            return None
         written = callee_info
         shown: dict[int, ast.Requires] | None = None
         if callee_info.forall_vars:
@@ -4802,26 +4826,32 @@ class SmtContext:
             # clause its runtime check is emitted for.
             concrete = self._instantiated_callee(callee_info, call_node)
             if concrete is None:
-                self._record_call_demotion(callee_info, callee_name, call_node)
-                return
-            shown = dict(zip(
-                (id(c) for c in concrete.contracts
-                 if isinstance(c, ast.Requires)),
-                (c for c in callee_info.contracts
-                 if isinstance(c, ast.Requires)), strict=True))
+                if has_nontrivial_pre:
+                    self._record_call_demotion(
+                        callee_info, callee_name, call_node)
+                return None
+            if has_nontrivial_pre:
+                shown = dict(zip(
+                    (id(c) for c in concrete.contracts
+                     if isinstance(c, ast.Requires)),
+                    (c for c in callee_info.contracts
+                     if isinstance(c, ast.Requires)), strict=True))
             callee_info = concrete
         if len(args) != len(callee_info.param_type_exprs):
-            return
+            return None
         zero_size = self._zero_size_params(callee_info)
         z3_args = self._translate_call_args(args, env, zero_size)
         if z3_args is None:
-            self._record_call_demotion(written, callee_name, call_node)
-            return
-        with self.at_run_point(call_node):  # #1925
-            self._check_call_preconditions(
-                callee_info, callee_name, z3_args, call_node, zero_size,
-                shown=shown, env=env,
-            )
+            if has_nontrivial_pre:
+                self._record_call_demotion(written, callee_name, call_node)
+            return None
+        if has_nontrivial_pre:
+            with self.at_run_point(call_node):  # #1925
+                self._check_call_preconditions(
+                    callee_info, callee_name, z3_args, call_node, zero_size,
+                    shown=shown, env=env,
+                )
+        return callee_info, z3_args
 
     def _instantiated_callee(
         self, generic: Any, call_node: ast.FnCall | ast.ModuleCall,
@@ -5362,10 +5392,13 @@ class SmtContext:
         if callee_info.forall_vars:
             # #1468: the precondition is checked against the call's clone
             # (`_check_callee_precondition`), and the result stays opaque.
-            if has_nontrivial_pre:
-                self._check_callee_precondition(
-                    callee_info, callee_name, args, call_node, env)
-            return None
+            # It is that clone's result for these arguments (#2107), which
+            # are translated once for both.
+            called = self._check_callee_precondition(
+                callee_info, callee_name, args, call_node, env,
+                for_result=True)
+            return None if called is None else self._unmodelled_result(
+                *called, call_node, env)
 
         # Must have matching arity
         if len(args) != len(callee_info.param_type_exprs):
@@ -5401,7 +5434,8 @@ class SmtContext:
                 env=env,
             )
         if not held:
-            return None
+            return self._unmodelled_result(
+                callee_info, z3_args, call_node, env)
 
         # Rebuild the callee env for the ensures-assumption step below (the
         # postcondition may reference the callee's own parameters).
@@ -5486,6 +5520,8 @@ class SmtContext:
         else:
             ret_var = self.declare_int(fresh)
 
+        self._one_result(callee_info, z3_args, ret_var)
+
         # #1406/#1407: this call's RESULT is the disclosed value.  Recorded
         # here — the one place a call's term is minted — so every later
         # reader of that term (a `let` binding, a projection, a branch join,
@@ -5516,6 +5552,74 @@ class SmtContext:
                 callee_info, call_node, call, callee_env, ret_var,
                 refined_chain)
         return ret_var
+
+    def _one_result(
+        self, callee_info: Any, z3_args: list[z3.ExprRef],
+        result: z3.ExprRef,
+    ) -> None:
+        """State that *result* is what *callee_info* returns for *z3_args*:
+        THE one place that says which two calls have one result (#2107,
+        spec §6.4.2).
+
+        A pure function returns one value for one list of arguments, so it
+        has one symbol, and each call's result is the symbol applied to the
+        terms of the call's arguments.  The call's node is no part of that:
+        two calls on equal terms have equal results, wherever they are
+        written.  A function whose row is not pure has no symbol, and
+        nothing ties its calls together.  An instance of a generic is a
+        function of its own (`_instantiated_callee`), so there is one symbol
+        for each choice of type arguments.
+
+        It holds because equal terms are equal values.  The solver's
+        equality of two `Float64` is identity, which tells `0.0` from
+        `-0.0`; a program's `==` on them is `fpEQ`, and states no such
+        equality (`_datatype_value_eq`).  A type with no `==` (an `Array`,
+        a `Map`, a `Decimal`, a function) is modelled by constants nothing
+        equates, so its values are equal only as one term.  A stand-in is
+        one value, since its key is all that its node reads (#2097).  A
+        closure written as an argument has no term, and its call does not
+        come here.
+
+        The result keeps a constant of its own, which is what taint,
+        disclosure and a call's lineage are recorded of, and which
+        `ContractVerifier._per_element` finds in a fact that cannot be
+        stated of every element (#1929).  The equation says what the
+        constant is and nothing of its arguments, so it holds at every
+        point.  One call's says nothing either, and is not stated until
+        there is a second.
+        """
+        if not isinstance(callee_info.effect, PureEffectRow):
+            return
+        sorts = (*(a.sort() for a in z3_args), result.sort())
+        key = (id(callee_info), sorts)
+        calls = self._pure_calls.get(key)
+        if calls is None:
+            taken = sum(1 for other in self._pure_calls.values()
+                        if other.callee.name == callee_info.name)
+            name = f"_result_of_{callee_info.name}" + (
+                f"_{taken}" if taken else "")
+            calls = self._pure_calls[key] = PureCalls(
+                callee_info, z3.Function(name, *sorts), {})
+        if result.get_id() in calls.results:
+            return
+        calls.results[result.get_id()] = (result, calls.symbol(*z3_args))
+        if len(calls.results) == 1:
+            return
+        stated = list(calls.results.values())
+        for term, applied in stated if len(stated) == 2 else stated[-1:]:
+            self.assume_everywhere(term == applied)
+
+    def _unmodelled_result(
+        self, callee_info: Any, z3_args: list[z3.ExprRef],
+        call_node: ast.FnCall | ast.ModuleCall, env: SlotEnv,
+    ) -> z3.ExprRef | None:
+        """The stand-in of a call whose callee's facts are not assumed: a
+        generic's, or one whose precondition is not established.  It is
+        still the callee's result for those arguments (`_one_result`)."""
+        term = self._stand_in(call_node, env)
+        if term is not None:
+            self._one_result(callee_info, z3_args, term)
+        return term
 
     @contextlib.contextmanager
     def _call_bound(self, binding: z3.ExprRef | None) -> Iterator[None]:
@@ -8134,6 +8238,7 @@ class SmtContext:
         self._known_values.clear()
         self._known_in_base.clear()
         self._known_only.clear()
+        self._pure_calls.clear()  # #2107: with the links just reset
         self._entered.clear()
         self._facts_of_type.clear()
         self._unmeetable.clear()

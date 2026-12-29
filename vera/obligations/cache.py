@@ -317,8 +317,9 @@ def callee_component(
 ) -> str:
     """Hash the *interfaces* of everything *decl*'s verification reads.
 
-    Interface = signature + contracts + type parameters — everything
-    the caller's verification reads.  Callee bodies are excluded so a
+    Interface = signature + contracts + type parameters + effect row (which
+    decides whether two calls have one result, #2107) — everything the
+    caller's verification reads.  Callee bodies are excluded so a
     body-only edit in a callee does not invalidate its callers.
     Unresolvable names (built-ins, functions another module supplies)
     contribute nothing here; the program context hash covers module
@@ -336,6 +337,7 @@ def callee_component(
             parts.append(
                 f"{name}\x1f{callee.params!r}\x1f{callee.return_type!r}"
                 f"\x1f{callee.contracts!r}\x1f{callee.forall_vars!r}"
+                f"\x1f{callee.effect!r}"
             )
     return _sha("\x1e".join(parts))
 
