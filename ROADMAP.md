@@ -14,7 +14,7 @@ Ordering derives from the design principles ([DESIGN.md](DESIGN.md)): verificati
 
 [TESTING.md](TESTING.md#overview) counts the tests, the conformance programs and the examples.  [KNOWN_ISSUES.md](KNOWN_ISSUES.md) tracks the open bugs, plus the *limitations* the stages below retire.
 
-v0.3.0 is the sound base (Stage 29), reached through v0.2.12 and v0.2.13, the rest of Stage 28, whose first four releases, v0.2.8 to v0.2.11, are in [HISTORY.md](HISTORY.md).  v0.3.1 is the contract-strength release ([#2062](https://github.com/aallan/vera/issues/2062)) and follows it in the same stage.  The feature release comes after that in Stage 30: the `Decision` effect ([#1467](https://github.com/aallan/vera/issues/1467)) and its blockers, [#351](https://github.com/aallan/vera/issues/351) and [#370](https://github.com/aallan/vera/issues/370).
+v0.3.0 is the sound base (Stage 29), reached through v0.2.13, the last release of Stage 28, whose first five releases, v0.2.8 to v0.2.12, are in [HISTORY.md](HISTORY.md).  v0.3.1 is the contract-strength release ([#2062](https://github.com/aallan/vera/issues/2062)) and follows it in the same stage.  The feature release comes after that in Stage 30: the `Decision` effect ([#1467](https://github.com/aallan/vera/issues/1467)) and its blockers, [#351](https://github.com/aallan/vera/issues/351) and [#370](https://github.com/aallan/vera/issues/370).
 
 ## The bug queue
 
@@ -22,20 +22,19 @@ A bug class outranks stage work, so the open [`bug`-labelled issues](https://git
 
 Bugs in a mechanism cluster close in the stage that removes their mechanism and carry that release's [milestone](https://github.com/aallan/vera/milestones); a bug outside a cluster carries the milestone of the release that fixes it.
 
-## Stage 28: Decomposition and the spec (v0.2.12 and v0.2.13)
+## Stage 28: Decomposition and the spec (v0.2.13)
 
 *Readable parts, and a spec that states the language.*
 
-The stage's two remaining releases fix the bugs outside a mechanism cluster, each under the milestone of the release that fixes it.  The two changes the stage is named for move out of it: the decomposition follows v0.3.0 ([#1343](https://github.com/aallan/vera/issues/1343)), since it is tidying and no bug waits on it, and the spec hands its implementation status to the documents that track it in Stage 29 ([#1991](https://github.com/aallan/vera/issues/1991)).
+The stage's last release fixes the bugs outside a mechanism cluster, under its milestone.  The two changes the stage is named for move out of it: the decomposition follows v0.3.0 ([#1343](https://github.com/aallan/vera/issues/1343)), since it is tidying and no bug waits on it, and the spec hands its implementation status to the documents that track it in Stage 29 ([#1991](https://github.com/aallan/vera/issues/1991)).
 
-Exit criterion: no open bug carries the v0.2.12 or the v0.2.13 milestone.
+Exit criterion: no open bug carries the v0.2.13 milestone.
 
-The stage's two remaining releases:
+The stage's last release:
 
 | Release | What |
 |---|---|
-| [v0.2.12](https://github.com/aallan/vera/milestone/12) | The host and runtime bugs, and the numeric rules ([#1978](https://github.com/aallan/vera/issues/1978)), which change what some programs compute and so carry an upgrade note: integer `/` and `%` are Euclidean, `round` takes a tie away from zero, `compare` on a `Float64` is a total order with NaN last, `float_to_string` prints the shortest decimal that reads back as the same value, `clamp` requires `lo <= hi`, and `hash` agrees with `==`. |
-| [v0.2.13](https://github.com/aallan/vera/milestone/15) | One rule for the checker's joins and expected types, where each site has its own ([#1952](https://github.com/aallan/vera/issues/1952)), and the gate that holds each diagnostic's `Fix` to its reproduction ([#1992](https://github.com/aallan/vera/issues/1992)); Stage 29 follows at v0.3.0. |
+| [v0.2.13](https://github.com/aallan/vera/milestone/15) | One rule for the checker's joins and expected types, where each site has its own ([#1952](https://github.com/aallan/vera/issues/1952)), and the gate that holds each diagnostic's `Fix` to its reproduction ([#1992](https://github.com/aallan/vera/issues/1992)); and these fixes: a check is asked with the facts that hold at its point ([#2083](https://github.com/aallan/vera/issues/2083)); two calls of a pure function on equal arguments are equal ([#2107](https://github.com/aallan/vera/issues/2107)); a refinement whose predicate calls a function is stated once, where it now recurses ([#2101](https://github.com/aallan/vera/issues/2101)); a store's guard binds the name that a predicate over an alias reads ([#1892](https://github.com/aallan/vera/issues/1892)); `old(State<T>)` is found under every kind of expression ([#2113](https://github.com/aallan/vera/issues/2113)); a compound `State<T>` cell has a rule for its value with no handler ([#2112](https://github.com/aallan/vera/issues/2112)); an operation reached from a handler's clause addresses the outer cell of its family ([#1233](https://github.com/aallan/vera/issues/1233)); `md_parse` reads back what `md_render` writes ([#2103](https://github.com/aallan/vera/issues/2103)), and a Markdown value no text denotes has a rule ([#2102](https://github.com/aallan/vera/issues/2102)); `vera run --fn` reads an argument by its parameter's type ([#2106](https://github.com/aallan/vera/issues/2106)) and a number by the language's grammar ([#2028](https://github.com/aallan/vera/issues/2028)); an import list names what the module declares ([#2050](https://github.com/aallan/vera/issues/2050)); a function that returns `Never` compiles ([#1909](https://github.com/aallan/vera/issues/1909)); a deeply nested expression gets a verdict ([#1912](https://github.com/aallan/vera/issues/1912)); and a large function body compiles in bounded memory ([#2046](https://github.com/aallan/vera/issues/2046)).  Stage 29 follows at v0.3.0. |
 
 | Change | What |
 |---|---|
@@ -58,6 +57,8 @@ The release that derives each fact once, plus the changes to what the language a
 | [#1993](https://github.com/aallan/vera/issues/1993) | No accepted program holds an obligation that is neither proved nor checked: each of the five disclosures (E504, E506, E539, E540, E543) gains its run-time check or becomes an error. |
 | [#1991](https://github.com/aallan/vera/issues/1991) | The spec states the language: implementation status moves out of the spec to KNOWN_ISSUES.md and the limitation data file, in one documentation pull request. |
 | [#1941](https://github.com/aallan/vera/issues/1941) | The mutation lanes run a hand-kept list of test files, and most of the tests that import the verifier or the solver are outside it; decide how a module's tests are selected, the sweep's declared oracle among the ways, with the cost of each way measured. |
+| [#2118](https://github.com/aallan/vera/issues/2118) | Design question: what the verifier says of code it can show never runs, where it proves every obligation inside and reports nothing: the diagnostic, the premises that count, and how the obligations are counted. |
+| [#2119](https://github.com/aallan/vera/issues/2119) | Design question: the budget of a query is wall-clock time, so one obligation is a proof on one machine and a run-time check on another; decide whether a count of the solver's own work replaces it, and its default. |
 
 The release pull request re-measures the scorecard below and carries one section stating the supported fragment, the trusted components, the runtime enforcement and the refusals, beside the scorecard, and v0.3.0 ships free of known bugs: when no `bug` issue is open, those found on the way included, and every gating target below is met.  VeraBench re-runs on v0.3.0 with fresh generation, verify@1 beside pass@1 and adversarial inputs, and the landing page quotes that run.
 
@@ -121,7 +122,7 @@ Exit criterion: the Http and Inference limitation rows are retired; an agent can
 | [#351](https://github.com/aallan/vera/issues/351) | Http: custom request headers (`Authorization` is the blocking case); status-code access, to tell a 404 from a 500; per-request timeout control; PUT / PATCH / DELETE. |
 | [#370](https://github.com/aallan/vera/issues/370) | Inference: configurable `max_tokens` / `temperature`, for cost gates and deterministic replays; user-defined `handle[Inference]` handlers for mocking, caching and routing, and, on the same handler lowering, user-declared effects, which an effect row can name once a handler for one is lowered; host-import `Array<Float64>` returns (`alloc_result_ok_float_array`), the infrastructure `Inference.embed` needs; `Inference.embed`, vector embeddings; and an example of handler mocking for Inference. |
 | [#1467](https://github.com/aallan/vera/issues/1467) | `Decision` effect: typed probabilistic decisions from System One models: `noul` / `choice` / `score` return a value already in the type system with a `Confidence` refinement, a fast tier beside `Inference` so a function's effect row states what it may spend.  Userland first (a declared effect with a handler over `Http.post`), then a calibration measurement as a hard gate, then promotion to a built-in host effect mirroring `Http` and `DB` with the `async` whitelist entry; a batch `Decision.ask` and handler support follow, the latter decided with #370. |
-| [#1289](https://github.com/aallan/vera/issues/1289) | Provider registry: a model name reaches the toolchain as data rather than a compiler-source edit to `_PROVIDERS`; and Google Gemini and Flower Labs' Endeavor ([#1999](https://github.com/aallan/vera/issues/1999)) as providers. |
+| [#1289](https://github.com/aallan/vera/issues/1289) | Provider registry: a model name reaches the toolchain as data rather than a compiler-source edit to `_PROVIDERS`; and Google Gemini and Flower Labs' Endeavor as providers. |
 
 ## Stage 31: The verified tool server
 

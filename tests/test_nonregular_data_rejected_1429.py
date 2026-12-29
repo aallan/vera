@@ -267,10 +267,13 @@ def test_the_eq_derivation_terminates_without_the_data_pass() -> None:
     """The derivation must terminate on its own, not only because E129 was
     recorded first.
 
-    Eq is the only ability the CHECKER derives structurally over an ADT —
-    Ord refuses a user-defined ADT outright, and the Eq walks in codegen and
-    the WASM layer run only on a check-clean program, which E129 prevents — so
-    `eq_ability.py` is where the whole family is covered.
+    `satisfies` in `vera/abilities.py` states which types every ability holds
+    for, and walks a data type's fields for `Eq`, `Hash`, and `Show` (`Ord`
+    holds for no data type).  Code generation and the WASM layer run only on a
+    check-clean program, which E129 prevents, so that walk is where the whole
+    family is covered.  `tests/test_type_arguments_1732.py` holds its verdict
+    for each ability, and `tests/test_adt_eq_reject_928.py` holds the one for
+    `Eq` to what code generation compares.
 
     Two mechanisms, and this cell isolates the second.  A registry assembled
     directly — by a library caller, or by any entry point that registers data

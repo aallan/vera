@@ -3107,10 +3107,7 @@ let @Result<String, String> = Inference.complete(
   string_concat("Write a report about: ", @String.0)
 );
 match @Result<String, String>.0 {
-  Ok(@String) -> match md_parse(@String.0) {
-    Ok(@MdBlock) -> @MdBlock.0,
-    Err(@String) -> MdDocument([MdParagraph([MdText(@String.0)])])
-  },
+  Ok(@String) -> md_parse(@String.0),
   Err(@String) -> MdDocument([MdParagraph([MdText(@String.0)])])
 }
 ```

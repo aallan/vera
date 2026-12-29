@@ -3,7 +3,7 @@
 GitHub sometimes drops a job before any runner takes it: cancelled, no step
 run, and the check-run annotation "The job was not acquired by Runner of
 type hosted even after multiple attempts".  The nightly run of 7 December
-2026 lost `test (macos-15, 3.12)` so on both its attempts, and the night of
+2026 lost `test (macos-15, 3.12, part 1/1)` so on both its attempts, and the night of
 8 December on its first; matrix-gate failed each time, with every test that
 ran green.  `matrix-rerun.yml` runs `scripts/matrix_rerun.py` when a run of
 CI or of Nightly matrix on main completes, and `decide` says whether the
@@ -35,6 +35,8 @@ from typing import Any
 
 import pytest
 
+from tests.test_matrix_gate import as_today
+
 pytestmark = pytest.mark.matrix(decides=["scripts/matrix_rerun.py"])
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -53,8 +55,17 @@ def _load(name: str, path: Path) -> Any:
 
 mr = _load("matrix_rerun", SCRIPT)
 
-FIXTURES: dict[str, Any] = json.loads(ATTEMPTS.read_text(encoding="utf-8"))
-DROPPED_CELL = "CI / test (macos-15, 3.12)"
+def _recorded() -> dict[str, Any]:
+    """The attempts as fetched, their cells named as ci.yml names them now."""
+    attempts: dict[str, Any] = json.loads(ATTEMPTS.read_text(encoding="utf-8"))
+    for attempt in attempts.values():
+        for job in attempt["jobs"]:
+            job["name"] = as_today(job["name"])
+    return attempts
+
+
+FIXTURES = _recorded()
+DROPPED_CELL = "CI / test (macos-15, 3.12, part 1/1)"
 
 
 def _run(record: dict[str, Any], **change: Any) -> Any:
@@ -142,9 +153,9 @@ ANNOTATIONS = {
 #: dropped; each other role varies a job beside it, which stays dropped.
 ROLES = {
     "dropped cell": DROPPED_CELL,
-    "another cell": "CI / test (ubuntu-24.04, 3.11)",
+    "another cell": "CI / test (ubuntu-24.04, 3.11, part 1/1)",
     "matrix-gate": "CI / matrix-gate",
-    "watched cell": "CI / watch (macos-latest, 3.12)",
+    "watched cell": "CI / watch (macos-latest, 3.12, part 1/1)",
     "lint": "CI / lint",
 }
 ATTEMPT_NUMBERS = (1, 2, 3, 4)
@@ -244,7 +255,30 @@ def test_a_push_run_lists_its_jobs_without_the_caller_s_name() -> None:
     jobs = [job._replace(name=mr.bare(job.name)) for job in _jobs(BASE)]
     decision = mr.decide(_run(FIXTURES[BASE]["run"], workflow="CI", event="push"), jobs)
     assert decision.rerun, decision.why
-    assert decision.dropped == ("test (macos-15, 3.12)",)
+    assert decision.dropped == ("test (macos-15, 3.12, part 1/1)",)
+
+
+def test_a_part_that_ran_out_of_time_is_no_dropped_cell() -> None:
+    """One part GitHub dropped is re-run; beside it, a part cancelled after
+    its steps ran (GitHub stops a job at six hours) leaves the run alone."""
+    part = "CI / test (windows-2025-vs2026, 3.11, part {}/4)"
+    jobs = [job for job in _jobs(BASE) if job.name != DROPPED_CELL]
+    green = [mr.Job(n, part.format(n), "success", 10) for n in (1, 2, 4)]
+    dropped = mr.Job(3, part.format(3), "cancelled", 0, (mr.DROPPED,))
+    decision = mr.decide(_run(FIXTURES[BASE]["run"]), [*jobs, *green, dropped])
+    assert decision.rerun and decision.dropped == (part.format(3),), decision.why
+    stopped = green[0]._replace(conclusion="cancelled")
+    decision = mr.decide(_run(FIXTURES[BASE]["run"]), [*jobs, stopped, *green[1:], dropped])
+    assert not decision.rerun and part.format(1) in decision.why, decision.why
+
+
+def test_the_full_matrix_ran_where_only_a_part_of_it_is_listed() -> None:
+    """The pattern reads a part's name: a listing whose one cell is a part is
+    a run of the full matrix, and a pull request's shard is not."""
+    dropped = mr.Job(1, "lint", "cancelled", 0, (mr.DROPPED,))
+    run = _run(FIXTURES[BASE]["run"], workflow="CI", event="push")
+    for name, ran in (("test (ubuntu-24.04, 3.12, part 2/4)", True), ("test (ubuntu-24.04, 3.12, shard 2/6)", False)):
+        assert mr.decide(run, [dropped, mr.Job(2, name, "success", 10)]).rerun is ran, name
 
 
 def test_the_cell_names_are_the_gate_s() -> None:
@@ -252,6 +286,7 @@ def test_the_cell_names_are_the_gate_s() -> None:
     of scripts/matrix_gate.py's patterns; they stay equal."""
     mg = _load("matrix_gate_for_rerun", ROOT / "scripts" / "matrix_gate.py")
     assert mr.CELL.pattern == mg.CELL.pattern
+    assert mr.CELL.flags == mg.CELL.flags
     assert mr._CALLER.pattern == mg._CALLER.pattern
 
 
