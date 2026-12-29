@@ -333,8 +333,9 @@ class ListedName:
     #: What the module declares of the name, as a message says it; empty
     #: for a name it declares nothing of.
     kind: str = ""
-    #: The declaration itself, for a name that is bound or private.
-    decl: ast.FnDecl | ast.DataDecl | None = None
+    #: The declaration itself, for a function's, a data type's or a type
+    #: alias's name.
+    decl: ast.FnDecl | ast.DataDecl | ast.TypeAliasDecl | None = None
     #: What it is declared in: a helper's parents, a constructor's data
     #: type, an operation's effect or ability.
     owners: tuple[str, ...] = ()
@@ -412,11 +413,11 @@ class _Exports:
         or a data type comes before the declarations no import names, which
         may share its name (`data Box { Box(Int) }`)."""
         def entry(outcome: Listed, kind: str, *, decl: ast.FnDecl
-                  | ast.DataDecl | None = None, owners: tuple[str, ...] = (),
+                  | ast.DataDecl | ast.TypeAliasDecl | None = None,
+                  owners: tuple[str, ...] = (),
                   brings: tuple[str, ...] = ()) -> ListedName:
             return ListedName(name, outcome, site, kind, decl, owners, brings)
 
-        alias = False
         for tld in self.program.declarations:
             decl = tld.decl
             if (not isinstance(decl, (ast.FnDecl, ast.DataDecl,
@@ -424,16 +425,13 @@ class _Exports:
                     or decl.name != name):
                 continue
             if isinstance(decl, ast.TypeAliasDecl):
-                alias = True
-                break
+                return entry(Listed.NOT_IMPORTABLE, "type alias", decl=decl)
             outcome = (Listed.BOUND if tld.visibility == "public"
                        else Listed.PRIVATE)
             if isinstance(decl, ast.FnDecl):
                 return entry(outcome, "function", decl=decl)
             return entry(outcome, "data type", decl=decl, brings=tuple(
                 ctor.name for ctor in decl.constructors))
-        if alias:
-            return entry(Listed.NOT_IMPORTABLE, "type alias")
         parents = where_helper_parents(
             tld.decl for tld in self.program.declarations
             if isinstance(tld.decl, ast.FnDecl)).get(name)

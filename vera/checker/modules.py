@@ -14,13 +14,15 @@ from typing import TYPE_CHECKING
 from vera import ast
 from vera.binding import DeclId, ImportedModule, ImportTable, Listed, ListedName
 from vera.environment import AdtInfo, ConstructorInfo, FunctionInfo, TypeEnv
-from vera.errors import Diagnostic
+from vera.errors import Diagnostic, close_names
+from vera.formatter import format_decl_canonical
 from vera.module_view import imported_paths, modules_visible_to
 from vera.prelude import BUILTIN_TYPE_NAMES
 from vera.resolver import (
     ResolvedModule,
     own_module_path,
 )
+from vera.types import PRIMITIVES
 
 if TYPE_CHECKING:
     from vera.checker.core import TypeChecker
@@ -29,6 +31,9 @@ if TYPE_CHECKING:
 #: The registration diagnostics every importer surfaces from a module (see
 #: ``ModulesMixin._register_modules``).
 _SURFACED_REGISTRATION_CODES = frozenset({"E151", "E152", "E153", "E154"})
+
+#: How many of a module's public names E192's fix lists.
+_SHOWN_EXPORTS = 8
 
 
 @dataclass(frozen=True)
@@ -391,6 +396,106 @@ class ModulesMixin:
                 spec_ref='Chapter 5, Section 5.8 "Function Visibility"',
                 error_code="E150",
             )
+        else:
+            self._refuse_unimportable_name(module, listed)
+
+    def _refuse_unimportable_name(
+        self, module: ImportedModule, listed: ListedName,
+    ) -> None:
+        """E192 (#2050): a listed name the module declares nothing of, or
+        declares as something no import names."""
+        name, label = listed.name, ".".join(module.path)
+        owner = listed.owners[0] if listed.owners else ""
+        if listed.outcome is Listed.ABSENT:
+            why = "the module declares nothing of that name"
+            rationale = (
+                "An import list names public functions and data types of the "
+                "module, and the module's text holds no declaration this "
+                "name could mean.")
+            fix = self._absent_name_fix(module, name)
+        elif listed.kind == "constructor":
+            why = (f"it is a constructor of '{owner}', and an import names "
+                   f"the data type")
+            rationale = (
+                "Importing a data type makes its constructors available, so "
+                "an import list names the type and never a constructor "
+                "(Chapter 8, Section 8.5.4).")
+            fix = (f"Name the data type in its place, which brings '{name}' "
+                   f"with it: {self._import_line(module.path, owner)}.")
+            if owner not in self._module_data_types[module.path]:
+                fix = (f"'{owner}' is private: declare it 'public data "
+                       f"{owner}' in module '{label}'.  " + fix)
+        else:
+            what = ("a type alias" if listed.kind == "type alias"
+                    else f"an {listed.kind}" + (f" '{owner}'" if owner else ""))
+            ability = "ability" in listed.kind
+            why = f"it is {what}, which no import can name"
+            rationale = (
+                "An ability is not importable: a file reaches the abilities "
+                "it declares and the built-in ones (Chapter 8, Section 8.5.5)."
+                if ability else
+                "Type aliases and effects are local to the module that "
+                "declares them, an effect's operations with it (Chapter 8, "
+                "Section 8.4.1).")
+            if listed.decl is not None:
+                copy = format_decl_canonical(
+                    ast.TopLevelDecl(visibility=None, decl=listed.decl))
+            else:
+                copy = f"{'ability' if ability else 'effect'} {owner or name}"
+                copy += "<T> { ... }" if ability else " { ... }"
+            fix = (f"Declare your own copy in this file, '{copy}', and "
+                   f"{self._without_name(module)}.")
+        self._error(
+            listed.site,
+            f"Cannot import '{name}' from module '{label}': {why}.",
+            rationale=rationale,
+            fix=fix,
+            spec_ref='Chapter 8, Section 8.3.2 "Selective Import"',
+            error_code="E192",
+        )
+
+    def _absent_name_fix(self, module: ImportedModule, name: str) -> str:
+        """E192's fix for a name *module* declares nothing of."""
+        without = self._without_name(module)
+        if self._is_builtin_name(name):
+            return (f"'{name}' is built in and needs no import: "
+                    f"{without}.")
+        public = sorted({*self._module_functions[module.path],
+                         *self._module_data_types[module.path]})
+        close = close_names(name, set(public) - set(module.bound_names))
+        if close:
+            return ("Correct the name: "
+                    + " or ".join(self._import_line(module.path, c)
+                                  for c in close)
+                    + f".  If the file does not need it, {without}.")
+        shown = ", ".join(f"'{p}'" for p in public[:_SHOWN_EXPORTS])
+        if len(public) > _SHOWN_EXPORTS:
+            shown += f" and {len(public) - _SHOWN_EXPORTS} more"
+        has = (f"makes public {shown}" if public
+               else "makes nothing public")
+        return (f"Correct the name to one the module makes public, or "
+                f"{without}.  Module '{'.'.join(module.path)}' {has}.")
+
+    def _without_name(self, module: ImportedModule) -> str:
+        """What to write for *module*'s import without the names it cannot
+        bind, as an instruction."""
+        label = ".".join(module.path)
+        if module.wildcard:
+            return f"write the import as 'import {label};' alone"
+        if not module.bound_names:
+            return f"remove this import of '{label}'"
+        return (f"write the import as 'import {label}"
+                f"({', '.join(module.bound_names)});'")
+
+    @staticmethod
+    def _is_builtin_name(name: str) -> bool:
+        """Whether every file has *name* without importing it: a built-in's
+        or the prelude's function, type, constructor, effect or ability."""
+        env = TypeEnv()
+        return (name in env.functions or name in env.data_types
+                or name in env.constructors or name in env.effects
+                or name in env.abilities or name in BUILTIN_TYPE_NAMES
+                or name in PRIMITIVES)
 
     def _import_table(self) -> ImportTable:
         """This namespace's import lists, each listed name resolved by the

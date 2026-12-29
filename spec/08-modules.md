@@ -64,6 +64,14 @@ A selective import makes only the named declarations available. Each name in the
 Error: Cannot import 'helper' from module 'vera.math': it is private.
 ```
 
+So is a name that refers to no importable declaration of the module (**E192**), whether the module declares nothing of that name or declares it as something no import can name:
+
+```
+Error: Cannot import 'magnitud' from module 'vera.math': the module declares nothing of that name.
+```
+
+A constructor is one such name: importing its data type is what makes it available (§8.5.4). The others are a type alias, an effect and an effect's operations, which are module-local (§8.4.1), and an ability and its operations, which are not importable (§8.5.5). The rule holds for every name in every list, beside a whole-module import of the same module as well.
+
 **Design note.** Vera does not support wildcard exclusion syntax (e.g., `import m hiding(x)`). When a module exports names that conflict with local definitions or other imports, the canonical mechanism is selective import: list exactly the names needed. That is advice for the local-definition case (§8.5.2), and a requirement for the two-import case (§8.5.2.2). Wildcard exclusion would be a semantic equivalent of selective import (the same import set expressible two ways), violating the one-canonical-form principle (§0.2.3). When wildcard import causes a name clash, the local definition shadows the import (§8.5.2), and the imported version remains accessible via module-qualified call syntax (§8.5.3). Both mechanisms address a clashing data type or constructor name as well: each module's declaration is a type of its own (§8.5.4), and where a value of one must reach code expecting the other, the remedy is to declare the type once, in one module, and import it in the other (§8.5.2.2).
 
 ### 8.3.3 Grammar
@@ -615,7 +623,7 @@ For each resolved module:
 2. Give it the public data types the module ITSELF imports, as its own import lists admit them (§8.3), taken from those modules' registrations, so that the module's signatures resolve in the module's own namespace (§2.10). Then run the registration pass (Pass 1) over the module's declarations. Modules are registered in dependency order, and each one once for the whole check, whichever file imports it.
 3. Harvest the module's own registered declarations, excluding the built-ins its environment starts with. A declaration named like a built-in type is the module's own, and is harvested (§8.5.4). The data types it imports are in scope in its registration, and are not exported by it.
 4. Filter to `public` declarations only.
-5. Check that selective imports do not reference `private` names.
+5. Check that each name a selective import lists refers to a `public` function or data type (§8.3.2).
 6. Inject the filtered declarations into the main program's type environment using `setdefault`, which never replaces a built-in. The main program's own declarations are registered after this (Pass 1), so local definitions shadow imports.
 
 This is Pass 0 of type checking. Pass 1 registers the main program's declarations, and Pass 2 checks their bodies.

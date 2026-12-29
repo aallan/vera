@@ -1886,7 +1886,7 @@ public fn go(@Unit -> @Int)
             program, ctor_dir / "main.vera")
         diags = typecheck(program, source, resolved_modules=resolved)
         assert [(d.severity, d.error_code) for d in diags] == [
-            ("warning", "E210"), ("warning", "E320"), ("warning", "E320")], (
+            ("error", "E192"), ("warning", "E210"), ("warning", "E320"), ("warning", "E320")], (
             "naming the constructor admitted it", diags)
         # The import to write lists the type and drops the name that binds
         # nothing (#2050).
