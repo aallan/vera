@@ -63,9 +63,9 @@ function parseArgs() {
       i += 2;
     } else if (argv[i] === '--fn-args-file' && i + 1 < argv.length) {
       // The function's arguments as values, a JSON array: a number is an f64
-      // or an i32, `{"i64": "-5"}` an i64 in the digits BigInt writes (a JSON
-      // number holds no i64), and a string a `String`.  Whoever writes the
-      // file has read the text (`vera.codegen.api.host_arguments`).
+      // or an i32, and `{"i64": "-5"}` an i64 in the digits BigInt writes (a
+      // JSON number holds no i64).  Whoever writes the file has read the text
+      // (`vera.codegen.api.host_arguments`).
       result.fnArgs = JSON.parse(readFileSync(argv[i + 1], 'utf8')).map(argumentValue);
       i += 2;
     } else if (argv[i] === '--') {
@@ -79,7 +79,14 @@ function parseArgs() {
 }
 
 function argumentValue(given) {
-  if (typeof given === 'number' || typeof given === 'string') return given;
+  if (typeof given === 'number') return given;
+  if (typeof given === 'string') {
+    // `call()` cannot tell a `String` parameter from any other (#2136).
+    throw new Error(
+      `--fn-args-file: ${JSON.stringify(given)} is a string, and the harness cannot pass one: `
+      + 'the module does not say which parameter is a String. '
+      + 'Call the function from a main that holds the text, and run main.');
+  }
   const value = BigInt(given.i64);
   if (String(value) !== given.i64) {
     throw new Error(`--fn-args-file: ${JSON.stringify(given)} is no i64 as BigInt writes one`);

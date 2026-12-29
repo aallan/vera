@@ -102,7 +102,8 @@ def fn_call(wasm: str | PathLike[str], result: CompileResult, fn: str,
     :func:`vera.codegen.api.host_arguments` reads and checks them, as it does
     for ``vera run``, so a call that command refuses raises
     ``ArgumentRefusal`` here and starts no Node.  The harness is given the
-    values, in a file beside the module."""
+    values, in a file beside the module.  It refuses the text of a
+    ``String``, with status 2: the browser runtime cannot pass one (#2136)."""
     values = host_arguments(result, fn, args, raw_args)
     encoded: list[object] = []
     for (_, declared), value in zip(

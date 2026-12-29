@@ -685,10 +685,8 @@ import init, { call, getStdout, getStderr, getState, resetState } from './vera-r
 // Initialize with a WASM module (URL or ArrayBuffer)
 await init('module.wasm');
 
-// Call exported functions: a bigint for an Int or a Nat, a number for a
-// Float64, a Byte or a Bool (1 or 0), a string for a String
+// Call exported functions
 call('main');
-call('greet', 'Ada');
 
 // Retrieve captured output
 const stdout = getStdout();

@@ -20,7 +20,9 @@ There are two front ends, `FRONTS`: `vera run`, and the browser harness, which
 runs a module under Node.  The harness had a reader of its own (`parseFloat`
 and `BigInt`).  It now reads no text: `tests/node_helpers.py`'s `fn_call` asks
 `host_arguments`, as `execute` does, and hands it the values.  So each cell is
-the same in both, and a spelling `vera run` refuses starts no Node.
+the same in both, and a spelling `vera run` refuses starts no Node.  A
+`String` is the exception: the harness refuses every one, as the module does
+not say which parameter takes it (#2136).
 
 The types are the compiler's own: every primitive of `PRIMITIVES`, every data
 type of `reserved_type_names()`, a function type and a declared `data`, each as written, behind an alias and
@@ -31,13 +33,16 @@ from __future__ import annotations
 import functools
 import json
 import math
+import subprocess
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from tests import pipeline
-from tests.node_helpers import fn_call, needs_node, run_harness
+from tests.node_helpers import (
+    EXNREF_FLAG, HARNESS, fn_call, needs_node, node_command, run_harness,
+)
 from vera import types
 from vera.codegen import CompileResult
 from vera.codegen.api import ArgumentRefusal, execute
@@ -254,14 +259,27 @@ def test_every_type_the_compiler_has_is_placed() -> None:
 
 
 @pytest.mark.parametrize("form", FORMS)
-@pytest.mark.parametrize("front", FRONTS)
-def test_a_string_argument_is_the_text_itself(
-        front: str, form: str, tmp_path: Path) -> None:
+def test_a_string_argument_is_the_text_itself(form: str) -> None:
     declares, slot = _forms("String")[form]
     module = pipeline.compile(declares + _fn(
         "f", f"@{slot}", "@Unit", f"IO.print(@{slot}.0)", "<IO>")).result
     for text in SPELLINGS:
-        assert _printed(front, module, text, tmp_path) == text
+        assert pipeline.run(
+            module, "f", raw_args=[text]).execution.stdout == text
+
+
+@needs_node
+@pytest.mark.parametrize("form", FORMS)
+def test_the_harness_refuses_a_string_argument(
+        form: str, tmp_path: Path) -> None:
+    declares, slot = _forms("String")[form]
+    module = pipeline.compile(declares + _fn(
+        "f", f"@{slot}", "@Unit", f"IO.print(@{slot}.0)", "<IO>")).result
+    wasm = tmp_path / "f.wasm"
+    wasm.write_bytes(module.wasm_bytes)
+    ran = run_harness(wasm, *fn_call(wasm, module, "f", raw_args=["5"]))
+    assert (ran.returncode, ran.stdout) == (2, "")
+    assert '"5" is a string' in ran.stderr
 
 
 def test_a_unit_parameter_takes_no_argument() -> None:
@@ -286,6 +304,7 @@ _ISSUES = (
     + _fn("count", "@Array<String>", "@Nat", "array_length(@Array<String>.0)")
     + _fn("opt", "@Option<Int>", "@Int",
           "match @Option<Int>.0 { Some(@Int) -> @Int.0, None -> 0 - 1 }")
+    + _fn("fut", "@Future<Int>", "@Int", "await(@Future<Int>.0)", "<Async>")
     + _fn("same", "@Bool", "@Bool", "@Bool.0 == true").replace(
         "ensures(true)", "ensures(@Bool.result == (@Bool.0 == true))")
     + _fn("pick", "@Bool", "@Int", "if @Bool.0 then { 1 } else { 0 }")
@@ -302,6 +321,7 @@ def _issues() -> CompileResult:
     ("h", "1_000"), ("h", "\u0661\u0662"), ("byte", "1_0"),
     ("same", "yes"), ("same", "0"), ("same", "TRUE"),
     ("first", "abc"), ("first", "5"), ("count", "abc"), ("opt", "5"),
+    ("fut", "5"),
     ("pick", "7"), ("same", "7"),
 ], ids=ascii)
 def test_repro_a_value_the_text_does_not_write_is_refused(
@@ -392,38 +412,94 @@ def test_the_harness_takes_an_i64_in_canonical_digits_alone(
 
 
 @needs_node
+@pytest.mark.parametrize("fn, value", [
+    ("text", "abc"), ("text", ""), ("g", "1.5"), ("byte", "7"),
+    ("first", "abc")])
+def test_repro_the_harness_refuses_a_string(
+        fn: str, value: str, tmp_path: Path) -> None:
+    """The module does not say which parameter is a `String`, so a string
+    given for any other was passed as an address (#2136)."""
+    wasm = tmp_path / "strings.wasm"
+    wasm.write_bytes(_strings().wasm_bytes)
+    args = tmp_path / "args.json"
+    args.write_text(json.dumps([value]), encoding="utf-8")
+    ran = run_harness(wasm, "--fn", fn, "--fn-args-file", str(args))
+    assert (ran.returncode, ran.stdout) == (2, "")
+    assert f"{json.dumps(value)} is a string" in ran.stderr
+    assert "main" in ran.stderr
+
+
+@functools.cache
+def _strings() -> CompileResult:
+    return pipeline.compile(_ISSUES + _fn(
+        "text", "@String", "@Unit", "IO.print(@String.0)", "<IO>")).result
+
+
+#: Calls each function with a string, and with the number the string spells,
+#: each in a module of its own, and prints both outcomes.
+_CALLS = """
+import { readFileSync } from 'node:fs';
+const [,, runtime, wasm, cells] = process.argv;
+const { initFromBytes, call } = await import(runtime);
+const outcome = async (fn, arg) => {
+  await initFromBytes(readFileSync(wasm));
+  try { return String(call(fn, arg)); }
+  catch { return null; }
+};
+const out = [];
+for (const [fn, text] of JSON.parse(cells)) {
+  out.push([await outcome(fn, text), await outcome(fn, Number(text))]);
+}
+process.stdout.write(JSON.stringify(out));
+"""
+
+
+@needs_node
+def test_repro_a_string_given_to_call_is_never_an_address(
+        tmp_path: Path) -> None:
+    """The browser runtime's `call()` has no record of the declared types.  A
+    string for a parameter that is no `String` stops the call, or is what the
+    number it spells is: it is never the address of text built for it.
+
+    Which of the two is not said here (#2136)."""
+    wasm = tmp_path / "strings.wasm"
+    wasm.write_bytes(_strings().wasm_bytes)
+    script = tmp_path / "calls.mjs"
+    script.write_text(_CALLS, encoding="utf-8")
+    cells = [("g", "1.5"), ("g", "-2"), ("byte", "7"), ("byte", "255"),
+             ("same", "1"), ("pick", "0"), ("first", "5"), ("first", "abc"),
+             ("first", "abcdefgh"), ("count", "abc")]
+    ran = subprocess.run(
+        node_command(script, HARNESS.with_name("runtime.mjs").as_uri(),
+                     str(wasm), json.dumps(cells), flags=(EXNREF_FLAG,)),
+        capture_output=True, text=True, encoding="utf-8", timeout=60,
+        check=False)
+    assert ran.returncode == 0, ran.stderr
+    outcomes = json.loads(ran.stdout)
+    # The calls ran: a number is a `Float64` argument.
+    assert outcomes[0][1] == "1.5", outcomes
+    wrong = {cell: (got, want) for cell, (got, want)
+             in zip(cells, outcomes, strict=True) if got not in (None, want)}
+    assert wrong == {}
+
+
+@needs_node
 def test_repro_the_harness_is_handed_values(tmp_path: Path) -> None:
     """Each value arrives as it is: an i64 no JavaScript number holds, a
-    zero's sign, text that looks like a number, and an empty string."""
+    zero's sign, and a `Bool`."""
     module = pipeline.compile(
         _fn("i", "@Int, @Nat", "@Unit", "IO.print(string_concat("
             "int_to_string(@Int.0), nat_to_string(@Nat.0)))", "<IO>")
         + _fn("f", "@Float64", "@Unit", "IO.print(float_to_string(1.0 / "
               "@Float64.0))", "<IO>")
-        + _fn("s", "@String, @Bool, @String", "@Unit",
-              "IO.print(string_concat(string_concat(@String.1, "
-              'bool_to_string(@Bool.0)), @String.0))', "<IO>")).result
+        + _fn("b", "@Bool, @Bool", "@Unit", "IO.print(string_concat("
+              "bool_to_string(@Bool.1), bool_to_string(@Bool.0)))",
+              "<IO>")).result
     least, most = -(2 ** 63), 2 ** 63 - 1
     for fn, args in (("i", [least, most]), ("f", [-0.0]),
-                     ("s", ["1.5", True, "é\u0000"]), ("s", ["", False, ""])):
+                     ("b", [True, False])):
         assert (_in_node(module, tmp_path, fn, args=args)["stdout"]
                 == execute(module, fn_name=fn, args=args).stdout), (fn, args)
-
-
-@needs_node
-@pytest.mark.parametrize("eager", [False, True], ids=["ordinary", "eager"])
-def test_the_harness_roots_each_string_it_builds(
-        eager: bool, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """The function allocates before it reads the first of two strings, and
-    building the second allocates with only the host holding the first."""
-    monkeypatch.setenv("VERA_EAGER_GC", "1" if eager else "")
-    module = pipeline.compile(_fn(
-        "f", "@String, @String", "@Unit",
-        "let @String = string_repeat(\"z\", 64);\n"
-        "  IO.print(string_concat(@String.2, @String.1))", "<IO>")).result
-    given = ["a" * 40, "b" * 40]
-    assert _in_node(module, tmp_path, "f", raw_args=given)["stdout"] == (
-        "".join(given))
 
 
 # =====================================================================

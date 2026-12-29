@@ -431,21 +431,6 @@ function gcGuard(fn) {
   }
 }
 
-/**
- * Call the export *fn*, building each string of *args* in the module's heap
- * and rooting it until the call returns, as `call_export` does in
- * `vera/runtime/heap.py`: an export does not root its parameters (#2100).
- */
-function callWithArguments(fn, args) {
-  if (!args.some(arg => typeof arg === 'string')) return fn(...args);
-  return gcGuard(() => fn(...args.flatMap(arg => {
-    if (typeof arg !== 'string') return [arg];
-    const [ptr, length] = allocString(arg);
-    if (ptr !== 0) gcShadowPush(ptr);
-    return [ptr, length];
-  })));
-}
-
 /** Allocate Result.Ok(String) → heap pointer. Tag=0, str at +4/+8. */
 function allocResultOkString(str) {
   const [strPtr, strLen] = allocString(str);
@@ -1068,7 +1053,7 @@ export async function initFromBytes(bytes, options = {}) {
 /**
  * Call an exported WASM function by name.
  * @param {string} fnName
- * @param {...(number|bigint|string)} args A string is a `String` argument.
+ * @param {...(number|bigint)} args
  * @returns {number|bigint|undefined}
  */
 export function call(fnName, ...args) {
@@ -1081,7 +1066,7 @@ export function call(fnName, ...args) {
   lastViolation = '';
   lastTrap = null;
   try {
-    return callWithArguments(fn, args);
+    return fn(...args);
   } catch (e) {
     // The trap that follows a recorded exit code is that exit.
     if (exitCode !== null) return undefined;
