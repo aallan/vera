@@ -262,7 +262,203 @@ WITHHELD_COUNTEREXAMPLE = (
     "could not be reproduced.")
 
 
-class FreshSolver(z3.Solver):  # type: ignore[misc]
+#: A pure call's result, and its symbol applied to the call's arguments.
+_Call: TypeAlias = "tuple[z3.ExprRef, z3.ExprRef]"
+
+
+class CallSolver(z3.Solver):  # type: ignore[misc]
+    """A solver that is told of each pure call's result beside its
+    assertions (`note_call`, #2107), and puts what it was told to a question
+    only where the question needs it: THE one place that decides that.
+
+    ``result == symbol(arguments)`` puts the arguments' terms in a question
+    that reads the result, and the solver has to decide whether they are
+    equal.  Three `Float64` divisions took a question from under a
+    millisecond to its whole budget, and the question was of the results
+    alone.  So the equations are not assertions.  `check` answers what a
+    solver holding them all as assertions would, and asks for less first.
+
+    An equation can matter only where the question reads two results of one
+    symbol (`_read`): a single one says what a constant is that nothing else
+    limits.  Of those that can:
+
+    1. The question is asked without them.  `unsat` is the answer, since
+       they are premises, and fewer premises proved it.
+    2. A model of that question is a model of the whole one where the
+       results agree with some values of the arguments.  The question is
+       asked with the equations at a point, or two: each number the
+       arguments read is held to a value (`_point`, `_point_apart`), so
+       their arithmetic is over constants.  `sat` is the answer, since a
+       point only adds premises.
+    3. Otherwise the whole question is asked, and its answer is the answer.
+
+    A point is never left among the assertions, so no `unsat` rests on one.
+    Each of these runs under the solver's own budget, so a question that
+    needs the arguments' arithmetic may take it more than once.
+    """
+
+    def __init__(self, ctx: z3.Context | None = None) -> None:
+        super().__init__(ctx=ctx)
+        #: Each symbol's calls, by the id of the symbol and of the result:
+        #: the result, with the symbol applied to the call's arguments.
+        self._calls: dict[int, dict[int, _Call]] = {}
+        #: The constants a term reads (`_constants`), by its id, with it.
+        self._constants_of: dict[
+            int, tuple[z3.ExprRef, dict[int, z3.ExprRef]]] = {}
+        #: The model of the last `sat`, where a scope `check` left held it.
+        self._found: z3.ModelRef | None = None
+
+    def note_call(self, result: z3.ExprRef, applied: z3.ExprRef) -> None:
+        """Record that *result*, a constant, is *applied*, a symbol applied
+        to the terms of a call's arguments.  It holds at every point, and
+        `reset` forgets it."""
+        self._calls.setdefault(applied.decl().get_id(), {}).setdefault(
+            result.get_id(), (result, applied))
+
+    def reset(self) -> None:
+        super().reset()
+        self._calls.clear()
+        self._constants_of.clear()
+        self._found = None
+
+    def noted_calls(self) -> list[_Call]:
+        """Every call of a symbol that has two."""
+        return [call for calls in self._calls.values() if len(calls) > 1
+                for call in calls.values()]
+
+    def own_assertions(self) -> z3.AstVector:
+        """What was asserted, without the calls noted beside it."""
+        return super().assertions()
+
+    def assertions(self) -> z3.AstVector:
+        """The premises: what was asserted, and the equation of every call
+        that has a second beside it."""
+        held = super().assertions()
+        for result, applied in self.noted_calls():
+            held.push(result == applied)
+        return held
+
+    def model(self) -> z3.ModelRef:
+        return super().model() if self._found is None else self._found
+
+    def check(self, *assumptions: z3.ExprRef) -> z3.CheckSatResult:
+        self._found = None
+        answer = super().check(*assumptions)
+        if answer == z3.unsat:
+            return answer
+        calls = self._read(assumptions)
+        if not calls:
+            return answer
+        inputs = self._inputs_of(calls)
+        if answer == z3.sat and inputs:
+            point = self._point(inputs)
+            if self._ask(calls, point, assumptions) == z3.sat:
+                return z3.sat
+            point = self._point_apart(inputs, assumptions)
+            if point and self._ask(calls, point, assumptions) == z3.sat:
+                return z3.sat
+        return self._ask(calls, [], assumptions)
+
+    def _ask(
+        self, calls: list[_Call], point: list[z3.ExprRef],
+        assumptions: Sequence[z3.ExprRef],
+    ) -> z3.CheckSatResult:
+        """The answer with the equations of *calls*, at *point*, and the
+        model of a `sat`.  Neither is an assertion afterwards."""
+        self.push()
+        try:
+            self.add(*(result == applied for result, applied in calls),
+                     *point)
+            answer = super().check(*assumptions)
+            if answer == z3.sat:
+                self._found = super().model()
+            return answer
+        finally:
+            self.pop()
+
+    def _read(self, assumptions: Sequence[z3.ExprRef]) -> list[_Call]:
+        """The calls whose equations can matter to the question: those of a
+        symbol two of whose results it reads.  An equation put to it brings
+        the arguments' terms, which may read more results."""
+        several = [c for c in self._calls.values() if len(c) > 1]
+        if not several:
+            return []
+        read: set[int] = set()
+        for term in (*super().assertions(), *assumptions):
+            read.update(self._constants(term))
+        while True:
+            calls = [call for noted in several
+                     if len(inside := noted.keys() & read) > 1
+                     for at, call in noted.items() if at in inside]
+            more = {at for _, applied in calls
+                    for at in self._constants(applied)} - read
+            if not more:
+                return calls
+            read |= more
+
+    def _constants(self, term: z3.ExprRef) -> dict[int, z3.ExprRef]:
+        """The uninterpreted constants *term* reads, by id, in the order
+        they are met."""
+        kept = self._constants_of.get(term.get_id())
+        if kept is None:
+            found: dict[int, z3.ExprRef] = {}
+            seen: set[int] = set()
+            stack = [term]
+            while stack:
+                cur = stack.pop()
+                if cur.get_id() in seen:
+                    continue
+                seen.add(cur.get_id())
+                if z3.is_quantifier(cur):
+                    stack.append(cast(z3.QuantifierRef, cur).body())
+                elif z3.is_const(cur):
+                    if cur.decl().kind() == z3.Z3_OP_UNINTERPRETED:
+                        found[cur.get_id()] = cur
+                else:
+                    stack.extend(reversed(cur.children()))
+            # Held with its term, so the id is no other's while it stands.
+            kept = self._constants_of[term.get_id()] = (term, found)
+        return kept[1]
+
+    def _inputs_of(self, calls: list[_Call]) -> list[z3.ExprRef]:
+        """The numbers the arguments of *calls* read, another call's result
+        among them: arithmetic over it is as slow as over a parameter."""
+        found = {at: const for _, applied in calls
+                 for at, const in self._constants(applied).items()
+                 if const.sort_kind() in (
+                     z3.Z3_FLOATING_POINT_SORT, z3.Z3_INT_SORT)}
+        return list(found.values())
+
+    def _point(self, inputs: list[z3.ExprRef]) -> list[z3.ExprRef]:
+        """*inputs* at the model just found.  One it leaves free is held to
+        a number of its own, a square from 4 up: the sums, differences and
+        quotients of these in pairs differ, and results may differ where
+        their arguments do."""
+        model = super().model()
+        return [const == (const.sort().cast(n * n)
+                         if model[const.decl()] is None
+                         else model[const.decl()])
+                for n, const in enumerate(inputs, 2)]
+
+    def _point_apart(
+        self, inputs: list[z3.ExprRef], assumptions: Sequence[z3.ExprRef],
+    ) -> list[z3.ExprRef]:
+        """*inputs* at a model that gives no two of one sort one value, for a
+        question whose own premises limit them; empty where none is found."""
+        self.push()
+        try:
+            for kind in (z3.Z3_FLOATING_POINT_SORT, z3.Z3_INT_SORT):
+                alike = [c for c in inputs if c.sort_kind() == kind]
+                if len(alike) > 1:
+                    self.add(z3.Distinct(*alike))
+            if super().check(*assumptions) != z3.sat:
+                return []
+            return self._point(inputs)
+        finally:
+            self.pop()
+
+
+class FreshSolver(CallSolver):
     """A solver in a context of its own, and the crossing its assertions came
     by, which reads a model it finds in the context they came from."""
 
@@ -292,7 +488,8 @@ def solver_in_fresh_context(
     solver: z3.Solver, timeout_ms: int,
 ) -> FreshSolver:
     """A solver in a new `z3.Context` holding *solver*'s assertions, each
-    built again there, with the budget *timeout_ms* (#1785).
+    built again there, with the budget *timeout_ms* (#1785), and told of the
+    calls *solver* was told of, where it is a `CallSolver`.
 
     Z3 numbers each term from its context's id generator, which hands
     freed ids back first, so in the shared context the ids a query's terms
@@ -314,7 +511,12 @@ def solver_in_fresh_context(
     fresh = FreshSolver(ctx=ctx)
     fresh.set("timeout", timeout_ms)
     fresh.crossing = Crossing(solver.ctx, ctx)
-    fresh.add(*fresh.crossing.there(solver.assertions()))
+    if not isinstance(solver, CallSolver):
+        fresh.add(*fresh.crossing.there(solver.assertions()))
+        return fresh
+    fresh.add(*fresh.crossing.there(solver.own_assertions()))
+    for call in solver.noted_calls():
+        fresh.note_call(*fresh.crossing.there(call))
     return fresh
 
 
@@ -1040,16 +1242,13 @@ class CallKey(NamedTuple):
 
 @dataclass
 class PureCalls:
-    """What is known of one pure function's calls
-    (:meth:`SmtContext._one_result`, #2107)."""
+    """One pure function's symbol (:meth:`SmtContext._one_result`, #2107).
+    What it was applied to is told to the solver (`CallSolver.note_call`)."""
 
     #: The function, held so that its id, the key, is no other's.
     callee: Any
     #: The solver's symbol for it, of its arguments' sorts and its result's.
     symbol: z3.FuncDeclRef
-    #: Each call's result, by its id, with the symbol's application to the
-    #: call's arguments.
-    results: dict[int, tuple[z3.ExprRef, z3.ExprRef]]
 
 
 @dataclass(frozen=True)
@@ -1475,7 +1674,7 @@ class SmtContext:
         fn_lookup: Callable[[str], Any] | None = None,
         alias_env: AliasEnv = EMPTY_ALIAS_ENV,
     ) -> None:
-        self.solver = z3.Solver()
+        self.solver = CallSolver()
         # #1208: the naming environment this context renders slot names and
         # State/Exn families against.  Defaulted empty for the WARM session,
         # which builds one context before any program is known and rebinds
@@ -5589,8 +5788,8 @@ class SmtContext:
         `ContractVerifier._per_element` finds in a fact that cannot be
         stated of every element (#1929).  The equation says what the
         constant is and nothing of its arguments, so it holds at every
-        point.  One call's says nothing either, and is not stated until
-        there is a second.
+        point.  The solver is told of it, and puts it to the questions that
+        need it (`CallSolver`).
         """
         if not isinstance(callee_info.effect, PureEffectRow):
             return
@@ -5602,15 +5801,9 @@ class SmtContext:
             # it, so no name, whatever it holds, spells another's label.
             name = f"_result_{len(self._pure_calls)}_of_{callee_info.name}"
             calls = self._pure_calls[key] = PureCalls(
-                callee_info, z3.Function(name, *sorts), {})
-        if result.get_id() in calls.results:
-            return
-        calls.results[result.get_id()] = (result, calls.symbol(*z3_args))
-        if len(calls.results) == 1:
-            return
-        stated = list(calls.results.values())
-        for term, applied in stated if len(stated) == 2 else stated[-1:]:
-            self.assume_everywhere(term == applied)
+                callee_info, z3.Function(name, *sorts))
+        self.solver.note_call(
+            result, self.over_projections(calls.symbol(*z3_args)))
 
     def _unmodelled_result(
         self, callee_info: Any, z3_args: list[z3.ExprRef],

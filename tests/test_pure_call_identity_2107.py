@@ -18,19 +18,24 @@ between the calls, a stand-in hides the difference, `==` holds of two values
 the callee tells apart, two functions share a name), and `READERS` the row
 that claims they agree.  The oracle is the run: it stops at the row, so the
 row may not be reported as proved.
+
+What the rule costs is `CallSolver`'s: the last section holds the questions Z3
+is asked, and compares the answers with a solver that holds every equation.
 """
 from __future__ import annotations
 
+import random
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import z3
 
 from tests import pipeline
 from vera.obligations.session import VerificationSession
-from vera.smt import SmtContext
+from vera.smt import CallSolver, SmtContext
 from vera.types import PureEffectRow
 
 pytestmark = pytest.mark.matrix(decides=["vera/smt.py", "vera/obligations/cache.py"])
@@ -766,3 +771,169 @@ def test_repro_2097_two_readings_under_a_binder_are_two_results() -> None:
         "  @Bool.0 == @Bool.1", ensures="@Bool.result", visibility="public ")
     assert pipeline.run(program, "same", []).trap is not None
     assert all(s != "verified" for s, _ in _rows(program, "ensures"))
+
+
+# =====================================================================
+# What a question pays for the rule
+# =====================================================================
+
+
+def _constants(term: z3.ExprRef) -> set[str]:
+    if z3.is_quantifier(term):
+        return _constants(term.body())
+    if z3.is_const(term):
+        return ({term.decl().name()}
+                if term.decl().kind() == z3.Z3_OP_UNINTERPRETED else set())
+    return {name for child in term.children() for name in _constants(child)}
+
+
+def _divided(term: z3.ExprRef) -> set[str]:
+    """The constants the `Float64` divisions in *term* read."""
+    if z3.is_app_of(term, z3.Z3_OP_FPA_DIV):
+        return _constants(term)
+    return {name for child in term.children() for name in _divided(child)}
+
+
+def _questions(
+    monkeypatch: pytest.MonkeyPatch, program: str,
+) -> list[list[z3.ExprRef]]:
+    """What Z3 is asked while *program* is verified, each question whole."""
+    asked: list[list[z3.ExprRef]] = []
+    check = z3.Solver.check
+
+    def recorded(solver: z3.Solver, *extra: z3.ExprRef) -> z3.CheckSatResult:
+        asked.append([*z3.Solver.assertions(solver), *extra])
+        # No answer here needs more, and a question that does is the fault.
+        solver.set("timeout", 1000)
+        return check(solver, *extra)
+
+    monkeypatch.setattr(z3.Solver, "check", recorded)
+    pipeline.verify(program)
+    monkeypatch.undo()
+    return asked
+
+
+SEEN = fn("seen(@Float64 -> @Float64)", "  @Float64.0")
+QUOTIENTS = [f"seen(@Float64.{i + 1} / @Float64.{i})" for i in (4, 2, 0)]
+SIX = ", ".join(["@Float64"] * 6)
+
+
+def _divides_unknown(question: list[z3.ExprRef]) -> set[str]:
+    """The operands of *question*'s quotients that it holds to no value."""
+    divided = {name for term in question for name in _divided(term)}
+    held = {side.decl().name() for term in question if z3.is_eq(term)
+            for side, value in (term.children(), term.children()[::-1])
+            if z3.is_const(side) and not _constants(value)}
+    return divided - held
+
+
+def test_repro_2107_no_question_divides_unknown_floats(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The clause of `float_clamp` reads two results and nothing of the
+    quotients they were given.  Z3 decides whether two symbolic quotients are
+    equal bit by bit, which took the clause from 0.05 s to its budget, so a
+    question that holds a quotient holds its operands to values."""
+    asked = _questions(monkeypatch, SEEN + fn(
+        f"p({SIX} -> @Float64)", f"  float_clamp({', '.join(QUOTIENTS)})"))
+    assert asked and not any(map(_divides_unknown, asked))
+
+
+def test_repro_2107_nor_where_a_requires_limits_them(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The model of the results alone may give every input one value, and no
+    number of the solver's own choosing meets the `requires`."""
+    limits = " && ".join(f"@Float64.{i} > 0.0 && @Float64.{i} < 1.0"
+                         for i in range(4))
+    over = [f"over(@Float64.{i + 1} / @Float64.{i})" for i in (2, 0)]
+    asked = _questions(monkeypatch, fn(
+        "over(@Float64 -> @Bool)", "  @Float64.0 > 0.0") + fn(
+        "same(@Float64, @Float64, @Float64, @Float64 -> @Bool)",
+        f"  {over[0]} == {over[1]}",
+        requires=limits, ensures="@Bool.result"))
+    assert any(_divided(term) for question in asked for term in question)
+    assert not any(map(_divides_unknown, asked))
+
+
+def test_repro_2107_a_question_of_one_result_holds_no_equation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One result is a constant nothing else limits, so a question that reads
+    one is asked as it would be were the function called once."""
+    asked = _questions(monkeypatch, SEEN + fn(
+        f"p({SIX} -> @Float64)",
+        f"  float_clamp({QUOTIENTS[0]}, {QUOTIENTS[1]}, @Float64.1)"))
+    assert asked and not any(
+        _divided(term) for question in asked for term in question)
+
+
+def test_repro_2107_a_refutation_over_quotients_shows_its_input() -> None:
+    """The input shown is one the two results can differ at."""
+    result = pipeline.verify(SEEN + fn(
+        f"p({SIX} -> @Float64)", f"  float_clamp({', '.join(QUOTIENTS)})"))
+    [row] = [o for o in result.obligations if o.kind == "call_pre"]
+    assert (row.status, row.error_code) == ("violated", "E501")
+    shown = row.counterexample
+    assert shown, "the values were withheld"
+    quotients = [float(shown[f"@Float64.{i + 1}"]) / float(
+        shown[f"@Float64.{i}"]) for i in (2, 0)]
+    assert quotients[0] != quotients[1]
+
+
+def test_repro_2107_a_point_proves_nothing() -> None:
+    """The arguments agree at every input under 1000, the ones the solver is
+    asked at first among them, and the claim is false past it."""
+    def low(slot: str) -> str:
+        return f"over(if {slot} > 1000 then {{ {slot} }} else {{ 0 }})"
+
+    program = fn("over(@Int -> @Bool)", "  @Int.0 > 2500") + fn(
+        "same(@Int, @Int -> @Bool)", f"  {low('@Int.0')} == {low('@Int.1')}",
+        ensures="@Bool.result", visibility="public ")
+    assert pipeline.run(program, "same", [2000, 3000]).trap is not None
+    assert _rows(program, "ensures") == [("violated", "")]
+
+
+def _asked_both_ways(seed: int) -> tuple[z3.CheckSatResult, bool]:
+    """One made question, asked of a `CallSolver` told of some calls and of a
+    solver that holds their equations: the answer, and whether it read two
+    results of one function."""
+    rng = random.Random(seed)
+    symbols = [z3.Function(f"f{i}", z3.IntSort(), z3.IntSort())
+               for i in range(2)]
+    inputs = [z3.Int(f"x{i}") for i in range(3)]
+    terms: list[z3.ExprRef] = [*inputs, z3.IntVal(4)]
+    solver, whole = CallSolver(), z3.Solver()
+    for i in range(rng.randint(2, 5)):
+        a, b = rng.choice(terms), rng.choice(terms)
+        argument = rng.choice(
+            [a, a + b, a - b, z3.If(a > 50, a, z3.IntVal(0))])
+        applied = rng.choice(symbols)(argument)
+        result = z3.Int(f"r{i}")
+        solver.note_call(result, applied)
+        whole.add(result == applied)
+        terms.append(result)
+    results = terms[4:]
+    for _ in range(rng.randint(2, 5)):
+        a, b = (rng.choice(rng.choice([terms, results])) for _ in range(2))
+        fact = rng.choice([a == b, a != b, a <= b, a < b,
+                           z3.Implies(a > 0, b > a)])
+        solver.add(fact)
+        whole.add(fact)
+    answer = solver.check()
+    assert answer == whole.check(), solver.assertions()
+    if answer == z3.sat:
+        model = solver.model()
+        for fact in z3.Solver.assertions(solver):
+            assert z3.is_true(model.eval(fact, model_completion=True)), fact
+    return answer, bool(solver._read(()))
+
+
+def test_repro_2107_a_call_solver_answers_as_one_that_holds_the_equations(
+) -> None:
+    """`CallSolver.check` is about cost alone.  Each made question has the
+    answer that a solver with every equation asserted gives, and the calls
+    are read in enough of them, of either answer, for that to say something."""
+    found = [_asked_both_ways(seed) for seed in range(300)]
+    for answer in (z3.sat, z3.unsat):
+        assert sum(f == (answer, True) for f in found) > 30, found
