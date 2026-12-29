@@ -23,8 +23,8 @@ of the attempt that completed:
   request's run is re-run by whoever owns the pull request, and a dispatched
   nightly run by whoever started it;
 - the run's conclusion must be ``failure``, and the full matrix must have
-  run in it: some cell ``test (<os>, <python>)`` in the listing is not
-  skipped;
+  run in it: some cell ``test (<os>, <python>, part K/N)`` in the listing is
+  not skipped;
 - the attempt must be the run's latest, so a re-run someone else started
   is not asked for twice, and below :data:`LAST_ATTEMPT`, so one run is
   re-run at most twice.  On the attempt it leaves, ``matrix-gate`` hands
@@ -82,7 +82,7 @@ GATE = "matrix-gate"
 
 #: A cell of the full matrix as ci.yml names it; scripts/matrix_gate.py's
 #: ``CELL``, which tests/test_matrix_rerun.py holds this equal to.
-CELL = re.compile(r"test \([^,()]+, [^,()]+\)")
+CELL = re.compile(r"test \([^,()]+, [^,()]+, part [1-9][0-9]*/[1-9][0-9]*\)")
 
 #: The calling job's name before a job's own, as a call's run lists the
 #: called workflow's jobs (``CI / ``); matrix_gate.py's ``_CALLER``.

@@ -166,7 +166,7 @@ _STATUS_FUNCTIONS = {
 
 _TOKEN = re.compile(
     r"\s*(?:(?P<op>==|!=|&&|\|\||!|\(|\))|'(?P<str>(?:[^']|'')*)'"
-    r"|(?P<name>[A-Za-z_][\w.\-]*))"
+    r"|(?P<name>[A-Za-z_][\w.\-]*)|(?P<int>[0-9]+)(?![\w.]))"
 )
 
 
@@ -235,6 +235,8 @@ def evaluate(
         pos += 1
         if kind == "str":
             return text
+        if kind == "int":
+            return int(text)
         if kind == "name":
             if peek() == ("op", "("):
                 if text in _STATUS_FUNCTIONS and tokens[pos + 1: pos + 2] == [("op", ")")]:
@@ -504,8 +506,8 @@ def _invokes(steps: list[dict[str, Any]], *command: str) -> list[dict[str, Any]]
 # file this pull request changes belong to the VS Code extension, which no
 # filtered job reads?", `true` or `false` on a pull request and empty on
 # every other event, where its step does not run.
-# `needs.test.result` is the full matrix's result as a run in which every
-# gate holds sees it: `success` where the matrix runs, `skipped` where it
+# `needs.test.result` and `needs.test-macos.result` are the results of the
+# full matrix's two jobs as a run in which every gate holds sees them: `success` where the matrix runs, `skipped` where it
 # stands down.  `needs.matrix-gate.outputs.failed` is the cells matrix-gate
 # read as failed from the run's job listing, `watched` the watched cells
 # it read as failed, and `dropped` the cells it read as never started, on
@@ -526,6 +528,7 @@ _NIGHTLY = {
     "needs.plan.outputs.changed": "",
     "needs.plan.outputs.inert": "",
     "needs.test.result": "success",
+    "needs.test-macos.result": "success",
 }
 _PULL_REQUEST = {
     **_WORKFLOW,
@@ -541,11 +544,13 @@ EVENTS = {
         **_PULL_REQUEST,
         "needs.plan.outputs.release": "false",
         "needs.test.result": "skipped",
+        "needs.test-macos.result": "skipped",
     },
     "pull request that raises the version": {
         **_PULL_REQUEST,
         "needs.plan.outputs.release": "true",
         "needs.test.result": "success",
+        "needs.test-macos.result": "success",
     },
     INERT_EVENT: {
         **_PULL_REQUEST,
@@ -553,6 +558,7 @@ EVENTS = {
         "needs.plan.outputs.changed": "",
         "needs.plan.outputs.inert": "true",
         "needs.test.result": "skipped",
+        "needs.test-macos.result": "skipped",
     },
     "push of a merge into main": {
         **_WORKFLOW,
@@ -564,6 +570,7 @@ EVENTS = {
         "needs.plan.outputs.changed": "",
         "needs.plan.outputs.inert": "",
         "needs.test.result": "skipped",
+        "needs.test-macos.result": "skipped",
     },
     "push of a release merge into main": {
         **_WORKFLOW,
@@ -575,6 +582,7 @@ EVENTS = {
         "needs.plan.outputs.changed": "",
         "needs.plan.outputs.inert": "",
         "needs.test.result": "success",
+        "needs.test-macos.result": "success",
     },
     "nightly schedule": {**_NIGHTLY, "github.event_name": "schedule"},
     "nightly dispatch": {**_NIGHTLY, "github.event_name": "workflow_dispatch"},
@@ -648,6 +656,9 @@ class TestTheEvaluator:
             ("a == 'x' && '--release' || ''", {"a": "x"}, "--release"),
             ("a == 'x' && '--release' || ''", {"a": "q"}, ""),
             ("(a == 'x' || b == 'y') && 'on' || 'off'", {"a": "q", "b": "y"}, "on"),
+            ("a && 3 || 5", {"a": True}, 3),
+            ("a && 3 || 5", {"a": ""}, 5),
+            ("a && 0 || 5", {"a": True}, 5),
             ("always()", {}, True),
             ("success() && a == 'x'", {"a": "x"}, True),
             ("failure() || cancelled()", {}, False),
@@ -663,7 +674,7 @@ class TestTheEvaluator:
 
     @pytest.mark.parametrize(
         "expr",
-        ["contains(a, 'x')", "always(a)", "a ==", "a b", "a > 'x'", "missing"],
+        ["contains(a, 'x')", "always(a)", "a ==", "a b", "a > 'x'", "missing", "3x", "3.5"],
     )
     def test_what_it_cannot_read_is_an_error(self, expr: str) -> None:
         with pytest.raises(SyntaxError):
@@ -814,16 +825,19 @@ class TestThePreCommitHookIsFast:
 
 def _matrix_cells(job: dict[str, Any]) -> list[dict[str, object]]:
     """The cells a job's `strategy.matrix` runs, by GitHub's rules: the
-    product of the axes, with each `include` entry added to every cell whose
-    axis values it matches, or run as a cell of its own when it matches
-    none (an `include`-only matrix is its entries)."""
+    product of the axes less each cell an `exclude` entry matches, with each
+    `include` entry added to every cell whose axis values it matches, or run
+    as a cell of its own when it matches none (an `include`-only matrix is
+    its entries)."""
     matrix = job["strategy"]["matrix"]
-    assert "exclude" not in matrix, "the cell arithmetic here ignores exclude"
     axes = {k: v for k, v in matrix.items() if k not in ("include", "exclude")}
     base = [
         dict(zip(axes, values, strict=True))
         for values in itertools.product(*axes.values())
     ] if axes else []
+    for left_out in matrix.get("exclude", []):
+        assert set(left_out) <= set(axes), left_out
+        base = [cell for cell in base if any(cell[k] != v for k, v in left_out.items())]
     cells = [dict(cell) for cell in base]
     for extra in matrix.get("include", []):
         fits = [
