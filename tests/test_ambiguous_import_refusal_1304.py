@@ -41,6 +41,7 @@ from pathlib import Path
 import pytest
 
 import vera
+from vera.binding import ENTRY, import_tables
 from tests.module_fixture_helpers import (
     build_multi_module,
     module_value,
@@ -689,30 +690,6 @@ public fn main(@Unit -> @Int)
         payload = _check(_write(tmp_path, self._two_libs(self._PRELUDE_NAMED_ADT)))
         assert _error_codes(payload) == ["E158", "E158"]
 
-    def test_the_prelude_argument_changes_the_ambiguity_half(self) -> None:
-        """Pins the `namespace_fn_names` docstring (#1304 review).
-
-        The prelude names join the "declared here" set, so a prelude
-        function's name is never ambiguous: two dependencies exporting
-        `option_map` clash under ``prelude=()`` and not under the populated
-        set the checker passes.  Each such declaration is refused at check
-        (E151, #1469, the cell above), and the populated set is what keeps
-        the two imports from also being reported as E155: asserted on the
-        derivation, as the cell above asserts it on the verdict.
-        """
-        from vera.monomorphize import namespace_fn_names
-        from vera.parser import parse_to_ast
-
-        files = self._two_libs(self._PRELUDE_NAMED_LIB)
-        entry = parse_to_ast(files["main.vera"])
-        mods = [((name[: -len(".vera")],), parse_to_ast(src))
-                for name, src in files.items() if name != "main.vera"]
-        assert namespace_fn_names(entry, mods).ambiguous_in(None) == {
-            "option_map": (("liba",), ("libb",))}
-        assert namespace_fn_names(
-            entry, mods, prelude={"option_map"},
-        ).ambiguous_in(None) == {}
-
 
 class TestTheTwoViewsOfOneWalk:
     """The clash table is kept per namespace, in import order (#1304).
@@ -724,15 +701,16 @@ class TestTheTwoViewsOfOneWalk:
     fixtures above.
     """
 
-    def _tables(self, files: dict[str, str]) -> object:
-        from vera.monomorphize import namespace_fn_names
-
-        entry = pipeline.parse(files["main.vera"]).program
-        modules = [
-            ((name[: -len(".vera")],), pipeline.parse(src).program)
-            for name, src in files.items() if name != "main.vera"
-        ]
-        return namespace_fn_names(entry, modules)
+    def _suppliers(
+        self, files: dict[str, str], owner: tuple[str, ...],
+    ) -> dict[str, list[tuple[str, ...]]]:
+        tables = import_tables(pipeline.parse(files["main.vera"]).program, {
+            (name[: -len(".vera")],): pipeline.parse(src).program
+            for name, src in files.items() if name != "main.vera"})
+        return {
+            name: [ident.owner for ident in idents]
+            for name, idents in tables[owner].functions.items()
+            if len(idents) > 1}
 
     def test_the_clash_is_recorded_against_the_namespace_holding_it(
         self,
@@ -744,20 +722,18 @@ class TestTheTwoViewsOfOneWalk:
         entry would point the diagnostic at a file that does not contain the
         two imports.
         """
-        tables = self._tables(_FLAP_FILES["ab"])
-        assert tables.ambiguous_in(None) == {}  # type: ignore[attr-defined]
-        assert tables.ambiguous_in(("midc",)) == {  # type: ignore[attr-defined]
-            "gen": (("libint",), ("libbool",)),
-        }
+        files = _FLAP_FILES["ab"]
+        assert self._suppliers(files, ENTRY) == {}
+        assert self._suppliers(files, ("midc",)) == {
+            "gen": [("libint",), ("libbool",)]}
 
     def test_the_suppliers_are_listed_in_import_order(self) -> None:
         """Swapping the two imports swaps the recorded order, and nothing else.
 
         The property the diagnostic's wording and its location both rest on.
         """
-        assert self._tables(_FLAP_FILES["ba"]).ambiguous_in(  # type: ignore[attr-defined]
-            ("midc",),
-        ) == {"gen": (("libbool",), ("libint",))}
+        assert self._suppliers(_FLAP_FILES["ba"], ("midc",)) == {
+            "gen": [("libbool",), ("libint",)]}
 
 
 class TestTheDiagnosticIsRegisteredAtItsOwnPhase:

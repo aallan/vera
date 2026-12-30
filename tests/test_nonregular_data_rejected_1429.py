@@ -536,7 +536,7 @@ def test_the_group_index_agrees_with_the_reference_walk() -> None:
     for label, body in programs.items():
         source = body if body.endswith("}\n") else body + _MAIN
         checker = TypeChecker(source=source, file=label)
-        checker._register_all(parse_to_ast(source))
+        checker.check_program(parse_to_ast(source))
         registry = checker.env.data_types
         index = RegularityIndex(registry)
         for name in registry:

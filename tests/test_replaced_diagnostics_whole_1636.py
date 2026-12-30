@@ -1076,7 +1076,7 @@ _E136_A_FUNCTION_TYPE_ALIAS_IN_A_MODULE = {'lib/types.vera': 'module lib.types;\
               '  0\n'
               '}\n'}
 
-_E136_AN_IMPORT_LIST_NAMING_NO_TYPE = {'lib/types.vera': 'module lib.types;\n\npublic data Other {\n  O\n}\n\n',
+_E192_AN_IMPORT_LIST_NAMING_NO_TYPE = {'lib/types.vera': 'module lib.types;\n\npublic data Other {\n  O\n}\n\n',
  'main.vera': 'import lib.types(Foo);\n'
               '\n'
               'public fn f(@Foo -> @Int)\n'
@@ -3451,28 +3451,26 @@ def test_e136_a_function_type_alias_in_a_module(tmp_path: Path) -> None:
           'error_code': 'E136'}])
 
 
-def test_e136_an_import_list_naming_no_type(tmp_path: Path) -> None:
-    """_unknown_type_advice: the import lists a name its module lacks."""
-    assert _found(
-        pipeline.check(pipeline.write_tree(tmp_path, _E136_AN_IMPORT_LIST_NAMING_NO_TYPE)),
-        "E136", tmp_path) == (
+def test_e192_an_import_list_naming_no_type(tmp_path: Path) -> None:
+    """The import lists a name its module lacks, and the use adds no E136
+    (#2050)."""
+    checked = pipeline.check(
+        pipeline.write_tree(tmp_path, _E192_AN_IMPORT_LIST_NAMING_NO_TYPE))
+    assert _found(checked, "E136", tmp_path) == []
+    assert _found(checked, "E192", tmp_path) == (
         [{'severity': 'error',
-          'description': "Unknown type 'Foo': nothing in scope declares it.",
-          'location': {'line': 3, 'column': 14, 'file': '<tmp>/main.vera'},
-          'source_line': 'public fn f(@Foo -> @Int)',
-          'rationale': 'A type name must resolve where it is written: to a '
-                       'type parameter in scope, a primitive, a built-in or '
-                       'prelude type, a `data` or `type` declaration of this '
-                       'module, or a public data type this module imports.  A '
-                       'name that resolves to none of them names no type, and '
-                       "code generation has no representation for it.  'import "
-                       "lib.types(...)' lists it, but module 'lib.types' "
-                       'declares no data type of that name.',
-          'fix': "Correct 'Foo' in the import of 'lib.types' and here to a "
-                 "data type that module declares public, or declare 'Foo' in "
-                 'this file.',
-          'spec_ref': 'Chapter 2, Section 2.10 "Type Names"',
-          'error_code': 'E136'}])
+          'description': "Cannot import 'Foo' from module 'lib.types': the "
+                         'module declares nothing of that name.',
+          'location': {'line': 1, 'column': 1, 'file': '<tmp>/main.vera'},
+          'source_line': 'import lib.types(Foo);',
+          'rationale': 'An import list names public functions and data types '
+                       "of the module, and the module's text holds no "
+                       'declaration this name could mean.',
+          'fix': 'Correct the name to one the module makes public, or remove '
+                 "this import of 'lib.types'.  Module 'lib.types' makes "
+                 "public 'Other'.",
+          'spec_ref': 'Chapter 8, Section 8.3.2 "Selective Import"',
+          'error_code': 'E192'}])
 
 
 def test_e202_data_fields_diff_nowhere(tmp_path: Path) -> None:

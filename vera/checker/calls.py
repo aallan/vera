@@ -56,6 +56,7 @@ from vera.types import (
     contains_literal_hole,
     contains_typevar,
     erases_to_unit,
+    held_effects,
     is_effect_subtype,
     is_subtype,
     read_open_as_unknown,
@@ -274,8 +275,7 @@ def _map_holes(ty: Type, to: typing.Callable[[str], Type],
         effect = ty.effect
         if isinstance(effect, ConcreteEffectRow):
             effect = ConcreteEffectRow(
-                frozenset(EffectInstance(
-                    inst.name,
+                frozenset(inst.with_args(
                     tuple(_map_holes(arg, to, is_open)
                           for arg in inst.type_args))
                     for inst in effect.effects),
@@ -982,6 +982,12 @@ class CallsMixin:
         if ab_op:
             return self._check_ability_op_call(ab_op, args, node)
 
+        if name in self._refused_import_names:
+            # #2050: the import that lists the name was refused for it.
+            for arg in args:
+                self._synth_expr(arg)
+            return UnknownType()
+
         # #1307: the name resolves to nothing HERE, but the program does
         # declare it — as a `where` helper of another declaration, which
         # spec §5.8 makes local to its parent.  Reported as its own error
@@ -1482,18 +1488,16 @@ class CallsMixin:
         # #1708: in a contract predicate, a callee whose row names an effect
         # no handler written inside the predicate handles is refused, and
         # the call is neither counted nor held to the row in force.
-        impure = (self._impure_in_predicate(call_effect.effects)
-                  if isinstance(call_effect, ConcreteEffectRow) else None)
+        performed = held_effects(call_effect)
+        impure = self._impure_in_predicate(performed)
         if impure is not None:
             self._refuse_impure_predicate(
                 node, f"Call to '{fn_info.name}'",
                 f"the call to '{fn_info.name}'", impure)
 
         # Track effects
-        if not isinstance(call_effect, PureEffectRow) and impure is None:
-            if isinstance(call_effect, ConcreteEffectRow):
-                for ei in call_effect.effects:
-                    self._effect_ops_used.add(ei.name)
+        if impure is None:
+            self._effect_ops_used.update(ei.name for ei in performed)
 
         # #841: concurrency-eligibility warning for async().  The runtime
         # only makes async(e) concurrent when e's effect row stays within
@@ -1755,8 +1759,8 @@ class CallsMixin:
         # here, unless it is a closure literal already refused where it is
         # written (`_check_anon_fn`); either way the application is neither
         # counted nor held to the row in force.
-        impure = (self._impure_in_predicate(fn_ty.effect.effects)
-                  if isinstance(fn_ty.effect, ConcreteEffectRow) else None)
+        performed = held_effects(fn_ty.effect)
+        impure = self._impure_in_predicate(performed)
         if impure is not None:
             if id(fn_arg) not in self._impure_literals:
                 self._refuse_impure_predicate(
@@ -1767,9 +1771,7 @@ class CallsMixin:
         # The applied row joins the caller's used effects and must be
         # permitted by the caller's declared row — exactly as a named
         # call with this row (E122 via _effect_ops_used; E125 here).
-        if isinstance(fn_ty.effect, ConcreteEffectRow):
-            for ei in fn_ty.effect.effects:
-                self._effect_ops_used.add(ei.name)
+        self._effect_ops_used.update(ei.name for ei in performed)
         if self.env.current_effect_row is not None:
             if not is_effect_subtype(fn_ty.effect,
                                      self.env.current_effect_row):
@@ -1871,7 +1873,7 @@ class CallsMixin:
             elif fn_info is None:
                 acc.add(f"<{node.name}>")
             elif isinstance(fn_info.effect, ConcreteEffectRow):
-                for ei in fn_info.effect.effects:
+                for ei in held_effects(fn_info.effect):
                     acc.add(ei.name)
             elif not isinstance(fn_info.effect, PureEffectRow):
                 acc.add(f"<{node.name}>")
@@ -2784,8 +2786,9 @@ class CallsMixin:
         # An import names a type by the name its module declares it under,
         # whatever identity the type carries here (#1694).
         name = bare_name(name)
-        existing = self._import_names.get(mod_path)
-        names = sorted(existing | {name}) if existing else [name]
+        existing = self._import_table().modules.get(mod_path)
+        names = ([name] if existing is None or existing.wildcard
+                 else sorted({*existing.bound_names, name}))
         return f"'import {label}({', '.join(names)});'"
 
     def _stranger_constructor(
@@ -2920,7 +2923,8 @@ class CallsMixin:
         mod_label = ".".join(mod_path)
         type_name = bare_name(ci.parent_type)
         line = self._import_line(mod_path, type_name)
-        if self._import_names.get(mod_path):
+        existing = self._import_table().modules.get(mod_path)
+        if existing is not None and not existing.wildcard:
             fix = (f"Add '{type_name}' to this file's import of "
                    f"'{mod_label}': {line}.")
         else:
@@ -3605,14 +3609,13 @@ class CallsMixin:
     ) -> str:
         """*op*'s signature as a function type's inside, for E340's fix:
         ``T -> Int``.  Read from the program's own declaration of the
-        *kind* (``"effect"`` or ``"ability"``) *owner*, which
-        `_forward_effect_decls` and `_ns_first_decls` hold on whichever side
-        of the use it is declared, so the types read as the program writes
+        *kind* (``"effect"`` or ``"ability"``) *owner*, on whichever side of
+        the use it is declared, so the types read as the program writes
         them and the fix pastes as written (a refinement keeps its
         predicate); from the registered signature
         (:func:`_op_signature_text`) for one the program does not declare.
         """
-        decl = (self._forward_effect_decls.get(owner) if kind == "effect"
+        decl = (self._own_effect(owner) if kind == "effect"
                 else self._ns_first_decls.get(("ability", owner)))
         written = next(
             (o for o in getattr(decl, "operations", ()) if o.name == op.name),
@@ -3847,6 +3850,13 @@ class CallsMixin:
                 self._synth_expr(arg)
             return UnknownType()
 
+        if self._refused_import_names & {expr.qualifier, expr.name}:
+            # #2050: the import that lists the effect or the operation was
+            # refused for it.
+            for arg in expr.args:
+                self._synth_expr(arg)
+            return UnknownType()
+
         # Unresolved — an error (#1513): code generation has no operation
         # to call, and used to fail in the WAT assembler instead.
         self._error(
@@ -3924,13 +3934,19 @@ class CallsMixin:
             return UnknownType()
 
         # 2. Selective import filter
-        import_filter = self._import_names.get(mod_path)
-        if import_filter is not None and fn_name not in import_filter:
+        imported = self._import_table().modules.get(mod_path)
+        if imported is not None and fn_name in imported.names:
+            # #2050: a listed name that binds nothing was refused at the
+            # import, or its declaration was, where it is made.
+            for arg in expr.args:
+                self._synth_expr(arg)
+            return UnknownType()
+        if imported is not None and not imported.admits(fn_name):
             self._error(
                 expr,
                 f"'{fn_name}' is not imported from module "
                 f"'{mod_label}'. "
-                f"Imported names: {sorted(import_filter)}.",
+                f"Imported names: {list(imported.bound_names)}.",
                 rationale=(
                     "The import declaration uses selective imports. "
                     "Add the name to the import list to use it."
@@ -3938,7 +3954,7 @@ class CallsMixin:
                 fix=(
                     f"Change the import to include '{fn_name}': "
                     f"import {mod_label}"
-                    f"({', '.join(sorted(import_filter | {fn_name}))});"
+                    f"({', '.join(sorted({*imported.bound_names, fn_name}))});"
                 ),
                 spec_ref='Chapter 8, Section 8.3.2 "Selective Import"',
                 error_code="E231",
@@ -4013,9 +4029,11 @@ class CallsMixin:
         fn_name = expr.name
         # The bound call was checked before this (`_check_module_call`); a
         # call here binds none.
-        if fn_name in self._own_fn_names:
-            # A declaration registration refused (E151, E153): its own error
-            # is the one the program owes, and this use restates it.
+        if self._names is not None and self._names.declares(
+                self._namespace_owner(), fn_name, "function"):
+            # `_names` holds refused declarations too, so this is one that
+            # registration refused (E151, E153): its own error is the one
+            # the program owes, and this use restates it.
             for arg in expr.args:
                 self._synth_expr(arg)
             return UnknownType()
