@@ -1,0 +1,25 @@
+-- Conformance: a State handler gives its cell a first value (Chapter 7,
+-- Section 7.5.1).  Tests: E343, a `handle[State<Int>]` with no
+-- `(@Int = ...)` is rejected, though its `get` clause resumes with a value
+-- of its own: no cell has a default value, and a callee that declares
+-- `effects(<State<Int>>)` would read this one (#2112).
+private fn peek(@Unit -> @Int)
+  requires(true)
+  ensures(true)
+  effects(<State<Int>>)
+{
+  get(())
+}
+
+public fn main(@Unit -> @Int)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  handle[State<Int>] {
+    get(@Unit) -> { resume(3) },
+    put(@Int) -> { resume(()) }
+  } in {
+    peek(())
+  }
+}

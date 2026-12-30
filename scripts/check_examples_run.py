@@ -183,7 +183,7 @@ RUN_SPECS: dict[str, RunSpec] = {
     "generics": RunSpec(fn="test_generics"),
     "hello_world": RunSpec(),
     "html": RunSpec(),
-    "increment": RunSpec(fn="increment"),
+    "increment": RunSpec(),
     "json": RunSpec(),
     "list_ops": RunSpec(fn="test_list"),
     "markdown": RunSpec(),

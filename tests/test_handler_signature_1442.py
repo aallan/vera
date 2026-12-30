@@ -60,6 +60,7 @@ from vera.runtime.heap import (
 )
 from vera.runtime.server import make_server, validate_handler
 from vera.typed import Handler
+from vera.types import value_width
 
 
 # A String return forces a `memory` export and pulls in no host imports,
@@ -156,7 +157,7 @@ public fn handle(@Req -> @Resp)
 """
 
 # The entry file declares its own `data Request`, which SHADOWS the
-# prelude's injection (`vera/prelude.py`, `_source_mentions_http_server`
+# prelude's injection (`vera/prelude.py`, `prelude_declarations`
 # → "a user-defined data Request / data Response shadows the prelude").
 # The name is spelled `Request` and the layout map has a `Request` key,
 # so a NAME comparison accepts it — but it is a different type, with a
@@ -244,7 +245,8 @@ class TestTheGuardReadsVeraTypes:
             result = _compile_ok(src)
             assert "Request" in result.adt_layouts
             assert "Response" in result.adt_layouts
-            assert result.fn_param_types.get("handle") == ["i32"]
+            [param] = result.fn_params["handle"]
+            assert value_width(param) == "i32"
 
 
 class TestOwnershipAware:

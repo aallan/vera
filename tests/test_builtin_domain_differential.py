@@ -49,12 +49,13 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from itertools import product
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from tests import pipeline
 from tests.kept import kept
-from tests.node_helpers import harness_command, needs_node
+from tests.node_helpers import fn_call, harness_command, needs_node
 from tests.test_builtin_preconditions_1978 import (
     _float_lit,
     _int_lit,
@@ -570,13 +571,6 @@ def _native(compiled: pipeline.Compiled, fn: str, args: list[object]) -> Outcome
     return Outcome(None, "", ran.value)
 
 
-def _node_arg(v: object) -> str:
-    if isinstance(v, float):
-        text = repr(v)
-        return text if "." in text else text.replace("e", ".0e")
-    return str(v)
-
-
 def _wasm_file(compiled: pipeline.Compiled, tmp: Path, stem: str) -> Path:
     """The module's bytes, written once per session and worker."""
     wasm = tmp / f"{stem}.wasm"
@@ -585,9 +579,10 @@ def _wasm_file(compiled: pipeline.Compiled, tmp: Path, stem: str) -> Path:
     return wasm
 
 
-def _browser(wasm: Path, fn: str, args: list[object]) -> Outcome:
+def _browser(compiled: pipeline.Compiled, wasm: Path, fn: str,
+             args: list[Any]) -> Outcome:
     proc = subprocess.run(
-        harness_command(wasm, "--fn", fn, "--", *(_node_arg(a) for a in args)),
+        harness_command(wasm, *fn_call(wasm, compiled.result, fn, args)),
         capture_output=True, text=True, encoding="utf-8", timeout=60,
         check=False)
     assert proc.returncode == 0, proc.stderr
@@ -674,7 +669,7 @@ def test_a_literal_cell(name: str, index: int, runtime: str,
     else:
         wasm = _wasm_file(compiled, tmp_path_factory.getbasetemp(),
                           f"domain_{name}_lit{index // _CHUNK}")
-        got = _browser(wasm, fn, [])
+        got = _browser(compiled, wasm, fn, [])
     _agrees(name, want, got)
 
 
@@ -717,13 +712,34 @@ def test_a_parameter_cell(name: str, index: int, runtime: str,
     else:
         wasm = _wasm_file(compiled, tmp_path_factory.getbasetemp(),
                           f"domain_{name}_param")
-        got = _browser(wasm, "p", args)
+        got = _browser(compiled, wasm, "p", args)
     _agrees(name, want, got)
 
 
 # ---------------------------------------------------------------------------
 # The repros, unparametrised
 # ---------------------------------------------------------------------------
+
+
+def test_repro_2107_a_float_clamp_of_three_quotients() -> None:
+    """The cells that ran out of time: `float_clamp` of three calls of one
+    pure function, each on a quotient of two parameters.  The clause is
+    refuted from the results alone, with the input it is refuted at shown;
+    the values were withheld where the solver spent its budget on whether
+    the quotients are equal."""
+    statuses, compiled = _param_route("float_clamp")
+    assert statuses == ["violated/E501"]
+    for a in ((-1.0, -1.0, 1.0), (-1.0, math.inf, math.inf)):
+        got = _native(compiled, "p", _param_args("float_clamp", a))
+        _agrees("float_clamp", oracle("float_clamp", a), got)
+    fn_types, args = _param_signature("float_clamp")
+    verified = pipeline.verify(
+        _pick_fn() + "\n"
+        f"public fn p({', '.join('@' + t for t in fn_types)} -> @Float64)\n"
+        "  requires(true)\n  ensures(true)\n  effects(pure)\n"
+        f"{{\n  float_clamp({', '.join(args)})\n}}\n")
+    [row] = [o for o in verified.obligations if o.kind == "call_pre"]
+    assert row.counterexample
 
 #: The comparisons WAT writes, by instruction name.
 _COMPARE = re.compile(r"^i(?:32|64)\.(?:eq|ne|lt_[su]|gt_[su]|le_[su]|ge_[su])$")

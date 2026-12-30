@@ -22,6 +22,9 @@ repository, conclusion, latest attempt, whether the matrix ran) are a
 second matrix.  `main` is driven with a stand-in for `gh api`: the paths it
 asks for, the one POST it makes, and what it prints when a job's name holds
 a line break.
+
+How the run is read, and what each failure of each call does, is
+tests/test_run_jobs.py's (#2148).
 """
 
 from __future__ import annotations
@@ -29,13 +32,15 @@ from __future__ import annotations
 import importlib.util
 import itertools
 import json
+import re
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from tests.test_matrix_gate import as_today
+from tests.test_matrix_gate import SlowGitHub, as_today
 
 pytestmark = pytest.mark.matrix(decides=["scripts/matrix_rerun.py"])
 
@@ -54,6 +59,7 @@ def _load(name: str, path: Path) -> Any:
 
 
 mr = _load("matrix_rerun", SCRIPT)
+run_jobs = sys.modules.get("run_jobs")  # the reader the script imports
 
 def _recorded() -> dict[str, Any]:
     """The attempts as fetched, their cells named as ci.yml names them now."""
@@ -75,13 +81,19 @@ def _run(record: dict[str, Any], **change: Any) -> Any:
     return run._replace(**change)
 
 
+def _listed(key: str) -> list[Any]:
+    """The fixture attempt's jobs, as the reader gives them."""
+    jobs = FIXTURES[key]["jobs"]
+    return list(run_jobs.parse_page(json.dumps({"total_count": len(jobs), "jobs": jobs})).jobs)
+
+
 def _jobs(key: str) -> list[Any]:
     """The fixture attempt's jobs, each cancelled no-step job with its
     check run's annotations, as `main` reads them."""
     fixture = FIXTURES[key]
     notes = {int(job_id): tuple(item["message"] for item in items)
              for job_id, items in fixture["annotations"].items()}
-    return mr.read_jobs(fixture["jobs"], lambda job_id: notes[job_id])
+    return mr.read_jobs(_listed(key), lambda job_id: notes[job_id])
 
 
 # ---------------------------------------------------------------------------
@@ -130,7 +142,7 @@ def test_only_a_possibly_dropped_job_s_annotations_are_fetched() -> None:
     asked for: one call an attempt, not one a job."""
     for key in FIXTURES:
         asked: list[int] = []
-        mr.read_jobs(FIXTURES[key]["jobs"], lambda job_id: asked.append(job_id) or ())
+        mr.read_jobs(_listed(key), lambda job_id: asked.append(job_id) or ())
         assert len(asked) == 1
 
 
@@ -310,24 +322,33 @@ class _Api:
         base = f"repos/aallan/vera/actions/runs/{run['id']}"
         if args == (base, "--jq", ".run_attempt"):
             return f"{self.latest}\n"
-        if args == ("--paginate", f"{base}/attempts/{run['run_attempt']}/jobs?per_page=100", "--jq", ".jobs[]"):
-            return "".join(json.dumps(job) + "\n" for job in self.fixture["jobs"])
+        listing = re.fullmatch(re.escape(f"{base}/attempts/{run['run_attempt']}/jobs?per_page=")
+                               + "([0-9]+)&page=([0-9]+)", args[0])
+        if listing and args[1:] == ("--jq", "{total_count, jobs}"):
+            size, page = int(listing[1]), int(listing[2])
+            jobs = self.fixture["jobs"]
+            return json.dumps({"total_count": len(jobs), "jobs": jobs[(page - 1) * size:page * size]}) + "\n"
         if args[:1] == ("--paginate",) and args[1].startswith("repos/aallan/vera/check-runs/"):
             job_id = args[1].split("/")[4]
             return "".join(json.dumps(item) + "\n" for item in self.fixture["annotations"].get(job_id, []))
         if args == ("--method", "POST", f"{base}/rerun-failed-jobs"):
             if self.fail_post:
-                raise mr.ApiError("HTTP 403")
+                raise mr.ApiError("HTTP 403", 403)
             return ""
         raise AssertionError(f"an unexpected call: {args}")
 
 
-def _main(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, api: _Api, record: dict[str, Any]) -> int:
+def _main(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, api: Any, record: dict[str, Any], clock: Any = None,
+) -> int:
     event = tmp_path / "event.json"
     event.write_text(json.dumps({"workflow_run": record}), encoding="utf-8")
     monkeypatch.setenv("GITHUB_EVENT_PATH", str(event))
     monkeypatch.setenv("GITHUB_REPOSITORY", "aallan/vera")
-    return int(mr.main(api))
+    if clock is None:
+        monkeypatch.setattr("time.sleep", lambda _seconds: None)
+        return int(mr.main(api))
+    return int(mr.main(api, clock.sleep, clock))
 
 
 def _posts(api: _Api) -> list[tuple[str, ...]]:
@@ -396,3 +417,51 @@ def test_a_line_break_in_a_name_starts_no_workflow_command(
     assert _posts(api) == []
     lines = capsys.readouterr().out.splitlines()
     assert len(lines) == 1 and lines[0].startswith("Left alone: "), lines
+
+
+def test_repro_2148_a_listing_too_slow_at_100_a_page_is_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A run whose listing GitHub ends at 100 jobs a page, every time."""
+    github = SlowGitHub(FIXTURES[BASE]["jobs"], largest=60)
+    monkeypatch.setattr("time.sleep", lambda _seconds: None)
+    monkeypatch.setattr(subprocess, "run", github)
+    assert _main(tmp_path, monkeypatch, mr.gh, FIXTURES[BASE]["run"]) == 0, capsys.readouterr().out
+    assert github.posts == 1
+
+
+@pytest.mark.parametrize("fault", ["short", "twice"])
+def test_repro_2148_a_listing_that_hides_a_failed_job_is_read_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], fault: str,
+) -> None:
+    """A first answer that leaves the one failed job out, or gives another
+    job in its place, would re-run a run that failed for a reason of its own."""
+    failed = {**FIXTURES[BASE]["jobs"][0], "conclusion": "failure"}
+    jobs = [failed, *FIXTURES[BASE]["jobs"][1:]]
+
+    def tamper(rows: list[dict[str, Any]], page: int, time: int) -> list[dict[str, Any]]:
+        if page != 1 or time > 1:
+            return rows
+        return rows[1:] if fault == "short" else [rows[1], *rows[1:]]
+
+    github = SlowGitHub(jobs, largest=100, tamper=tamper)
+    monkeypatch.setattr("time.sleep", lambda _seconds: None)
+    monkeypatch.setattr(subprocess, "run", github)
+    assert _main(tmp_path, monkeypatch, mr.gh, FIXTURES[BASE]["run"]) == 0
+    assert github.posts == 0, capsys.readouterr().out
+
+
+@pytest.mark.parametrize("times", [1, 99])
+def test_a_listing_with_a_total_and_no_jobs_is_not_a_run_without_dropped_jobs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], times: int,
+) -> None:
+    """Every page is empty beside a total of all the jobs, once or every
+    time: read again, or an error, and never "Left alone"."""
+    jobs = FIXTURES[BASE]["jobs"]
+    github = SlowGitHub(jobs, tamper=lambda rows, _page, time: [] if time <= times else rows)
+    monkeypatch.setattr("time.sleep", lambda _seconds: None)
+    monkeypatch.setattr(subprocess, "run", github)
+    assert _main(tmp_path, monkeypatch, mr.gh, FIXTURES[BASE]["run"]) == (0 if times == 1 else 1)
+    out = capsys.readouterr().out
+    assert f"holds 0 jobs, and says it has {len(jobs)}" in out and "Left alone" not in out
+    assert github.posts == (1 if times == 1 else 0)

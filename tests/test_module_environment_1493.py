@@ -694,33 +694,19 @@ class TestRegistrationIsMemoised:
         """A namespace's #1304 clashes are between ITS imports, so the scan
         reads the modules it imports — not every module it can see, which
         made it one more per (checker, module) pass over the chain."""
-        from vera.checker import modules as checker_modules
+        from vera.checker.modules import ModulesMixin
 
         scanned: list[int] = []
-        real_fns = checker_modules.namespace_fn_names
-        real_adts = checker_modules.namespace_adt_names
+        real = ModulesMixin._reject_ambiguous_imports
 
-        def fns(entry, modules, **kwargs):  # type: ignore[no-untyped-def]
-            modules = list(modules)
-            scanned.append(len(modules))
-            return real_fns(entry, modules, **kwargs)
+        def scan(self, *args):  # type: ignore[no-untyped-def]
+            scanned.append(len(self._import_table().modules))
+            return real(self, *args)
 
-        def adts(entry, modules, **kwargs):  # type: ignore[no-untyped-def]
-            modules = list(modules)
-            scanned.append(len(modules))
-            return real_adts(entry, modules, **kwargs)
-
-        monkeypatch.setattr(checker_modules, "namespace_fn_names", fns)
-        monkeypatch.setattr(checker_modules, "namespace_adt_names", adts)
-        entry = _chain(tmp_path, 8)
-        source = entry.read_text(encoding="utf-8")
-        program = parse_to_ast(source)
-        mods = ModuleResolver(_root=entry.parent).resolve_imports(
-            program, entry)
-        diags = typecheck(program, source, file=str(entry),
-                          resolved_modules=mods)
+        monkeypatch.setattr(ModulesMixin, "_reject_ambiguous_imports", scan)
+        checked = vera_pipeline.check(_chain(tmp_path, 8))
         monkeypatch.undo()
-        assert not [d for d in diags if d.severity == "error"], diags
+        assert checked.ok, checked.errors
         # Every namespace in the chain imports one module (`m0` none).
         assert scanned and max(scanned) == 1, scanned
 
@@ -731,26 +717,6 @@ class TestRegistrationIsMemoised:
 
 class TestOneDerivation:
     """`vera.module_view`: what one namespace can see through its imports."""
-
-    def test_imported_data_types_lists_every_supplier(self) -> None:
-        from vera.module_view import imported_data_types
-
-        shape = "public data Shape {\n  S\n}\nprivate data Hidden {\n  H\n}\n"
-        modules = {
-            ("ma",): parse_to_ast("module ma;\n\n" + shape),
-            ("mb",): parse_to_ast("module mb;\n\n" + shape),
-            ("mc",): parse_to_ast(
-                "module mc;\n\npublic data Unlisted {\n  U\n}\n"),
-        }
-        program = parse_to_ast(
-            "import ma(Shape, Hidden);\nimport mb;\nimport mc(f);\n"
-            "import gone(X);\n\n"
-            "public fn f(@Int -> @Int)\n" + _CONTRACT + "{\n  1\n}\n")
-        got = imported_data_types(program, modules)
-        # Public only; filtered by the import list (`mc`'s names a function,
-        # not `Unlisted`); both suppliers of `Shape` kept; an unresolved
-        # import supplying nothing.
-        assert got == {"Shape": (("ma",), ("mb",))}
 
     def test_visible_modules_are_re_scoped_and_ordered(self) -> None:
         from vera.module_view import modules_visible_to

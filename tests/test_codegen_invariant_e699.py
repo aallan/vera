@@ -245,7 +245,7 @@ def test_old_of_a_non_state_effect_surfaces_as_e699(monkeypatch) -> None:
     raw Python traceback from `vera compile` on a program `vera check`
     accepted, `ensures(old(IO))`.  The checker now refuses `old(IO)` (E189,
     #1862), so, like its siblings above, the raise is injected: at
-    `state_type_arg` as `_collect_old_types` calls it, over a program whose
+    `state_type_arg` as `_find_old_state_families` calls it, over a program whose
     `old(State<Int>)` checks.  The assertion is that SOMETHING structured
     comes back; the `pytest.raises`-free call is the actual regression
     guard, since the pre-fix failure was the compile call itself blowing

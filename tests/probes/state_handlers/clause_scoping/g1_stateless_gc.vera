@@ -1,5 +1,5 @@
--- Angle 2c GC: STATELESS composite handler; put clause body allocates.
--- Capture + its shadow push now skipped; the ARG must stay rooted across the
+-- Angle 2c GC: composite handler; put clause body allocates.  Written
+-- stateless; every State handler gives a first value (#2112).  The ARG must stay rooted across the
 -- clause body's allocation, and the stored cell value must survive to a later
 -- intrinsic read (peek helper: lexical scoping -> bare host-cell get).
 private fn peek(@Unit -> @Option<Int>)
@@ -15,7 +15,7 @@ public fn probe(@Unit -> @Int)
   ensures(true)
   effects(pure)
 {
-  handle[State<Option<Int>>] {
+  handle[State<Option<Int>>](@Option<Int> = None) {
     get(@Unit) -> { resume(Some(99)) },
     put(@Option<Int>) -> {
       let @Option<Int> = Some(1);

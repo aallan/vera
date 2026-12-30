@@ -25,7 +25,7 @@ import pytest
 
 from vera.codegen.api import WasmTrapError
 from tests import pipeline
-from tests.node_helpers import needs_node, node_command, run_harness
+from tests.node_helpers import fn_call, needs_node, node_command, run_harness
 
 # ---------------------------------------------------------------------------
 # Paths
@@ -65,20 +65,6 @@ def _compile_vera(source: str, tmp_path: Path) -> tuple[Path, list[str]]:
     return wasm_path, result.exports
 
 
-def _compile_state_default(source: str, tmp_path: Path) -> tuple[Path, Any]:
-    """Compile inline Vera source, returning (wasm_path, codegen result).
-
-    Unlike :func:`_compile_vera` (which returns the export list), this keeps the
-    full codegen ``result`` so :func:`_run_python` can execute it — used by the
-    #920 State-default parity tests.
-    """
-    result = pipeline.compile(source, file="fixture.vera").result
-    assert result.ok, f"Compile errors: {result.diagnostics}"
-    wasm_path = tmp_path / "state_default.wasm"
-    wasm_path.write_bytes(result.wasm_bytes)
-    return wasm_path, result
-
-
 def _compile_file(path: Path, tmp_path: Path) -> tuple[Path, Any]:
     """Compile a .vera file, returning (wasm_path, codegen result)."""
     checked = pipeline.check(path)
@@ -107,7 +93,7 @@ def _run_node(
     wasm_path: Path,
     *,
     fn: str | None = None,
-    fn_args: list[str] | None = None,
+    call: list[str] | None = None,
     stdin: str | bytes | None = None,
     prompts: list[str | None] | None = None,
     args: str | None = None,
@@ -116,16 +102,18 @@ def _run_node(
     """Execute a .wasm module via the Node.js harness, returning parsed JSON.
     *stdin* reaches the program in a file, as its bytes (a ``str`` as its
     UTF-8 encoding), through :func:`run_harness`, and *prompts* are the
-    answers its stand-in for ``prompt()`` gives, a ``None`` a cancel."""
+    answers its stand-in for ``prompt()`` gives, a ``None`` a cancel.
+    *call* is what :func:`fn_call` gives for a function called with
+    arguments."""
     options: list[str] = []
+    if call is not None:
+        options += call
     if fn:
         options += ["--fn", fn]
     if args is not None:
         options += ["--args", args]
     if env is not None:
         options += ["--env", env]
-    if fn_args:
-        options += ["--", *fn_args]
 
     proc = run_harness(
         wasm_path, *options, stdin=stdin, prompts=prompts,
@@ -289,7 +277,7 @@ FUNCTION_CALL_EXAMPLES = [
     ("safe_divide", "safe_divide", ["10", "3"], [10, 3]),
     ("safe_divide", "safe_divide", ["10", "0"], [10, 0]),
     ("safe_divide", "test_divide", [], []),
-    ("increment", "increment", [], []),
+    ("increment", "main", [], []),
     ("closures", "test_closure", [], []),
     ("closures", "test_option_map", [], []),
     ("generics", "test_generics", [], []),
@@ -320,7 +308,8 @@ def test_return_value_parity(
     wasm_path, result = _compile_file(path, tmp_path)
 
     py_result = _run_python(result, fn_name=fn_name, args=int_args or None)
-    node_result = _run_node(wasm_path, fn=fn_name, fn_args=str_args or None)
+    node_result = _run_node(
+        wasm_path, call=fn_call(wasm_path, result, fn_name, raw_args=str_args))
 
     # Python returns int for i64, Node.js may return BigInt serialized as Number
     py_value = py_result.value
@@ -1685,16 +1674,14 @@ class TestBrowserState:
         path = EXAMPLES_DIR / "increment.vera"
         wasm_path, result = _compile_file(path, tmp_path)
 
-        # increment takes @Unit -> @Unit, modifies State<Int>
-        py_result = _run_python(result, fn_name="increment")
-        node_result = _run_node(wasm_path, fn="increment")
+        # main's handler starts the cell at 41, and increment adds one
+        py_result = _run_python(result, fn_name="main")
+        node_result = _run_node(wasm_path, fn="main")
 
-        assert node_result["value"] == py_result.value
-        # Both should show state changed from 0 to 1
-        assert node_result["state"] == {"Int": 1}
+        assert node_result["value"] == py_result.value == 42
 
     def test_state_initial_value(self, tmp_path: Path) -> None:
-        """State starts at the correct default value."""
+        """State starts at the handler's first value."""
         path = EXAMPLES_DIR / "effect_handler.vera"
         wasm_path, result = _compile_file(path, tmp_path)
 
@@ -1744,154 +1731,6 @@ public fn main(@Unit -> @Int)
         assert py_result.value == 9
         assert node_result["value"] == py_result.value
 
-    def test_state_composite_default_read_parity(self, tmp_path: Path) -> None:
-        """#920: a composite `State<Tuple<Float64, Int>>` READ before any
-        `put` must seed the same default cell in both runtimes.
-
-        The cell is an i32 heap pointer, so its native default (`state.py`)
-        is the null pointer 0 (a plain integer).  The pre-#920 browser default
-        keyed on ``key.includes('Float')`` — the mangled composite suffix
-        ``Tuple_LFloat64_CInt_R`` matches ``Float`` *inside* the composite name
-        — accidentally seeding it with the JS float ``0.0``.  That happened to
-        coerce onto the i32 import here, so #920 fixes this in lockstep with the
-        genuinely-throwing ``Option<Int>`` sibling below by keying the default
-        on the import's actual WASM value type, not a substring.  Either way,
-        the browser value must equal the native (wasmtime) value.
-        """
-        source = """\
-public fn read_default(@Unit -> @Int)
-  requires(true)
-  ensures(true)
-  effects(<State<Tuple<Float64, Int>>>)
-{
-  let @Tuple<Float64, Int> = Tuple(9.0, 7);
-  match get(()) {
-    Tuple(@Float64, @Int) -> @Int.0
-  }
-}
-"""
-        wasm_path, result = _compile_state_default(source, tmp_path)
-
-        py_result = _run_python(result, fn_name="read_default")
-        node_result = _run_node(wasm_path, fn="read_default")
-
-        assert node_result["error"] is None, (
-            f"Node errored reading the composite State default: "
-            f"{node_result['error']!r}"
-        )
-        assert node_result["value"] == py_result.value, (
-            "Composite State<Tuple<Float64, Int>> default diverges:\n"
-            f"  Python: {py_result.value!r}\n"
-            f"  Node:   {node_result['value']!r}"
-        )
-
-    def test_state_option_default_read_parity(self, tmp_path: Path) -> None:
-        """#920: a composite `State<Option<Int>>` READ before any `put` — the
-        mangled suffix ``Option_LInt_R`` contains no ``Float`` substring, so the
-        pre-#920 browser default seeded it with ``BigInt(0)``.  A JS BigInt
-        cannot cross the i32 pointer import ("Cannot convert a BigInt value to a
-        number"), so the base runtime *threw* the moment the default was read,
-        while native (wasmtime) returned the null-pointer value.  After #920 the
-        default is the plain-number null pointer 0 and both runtimes agree.
-        """
-        source = """\
-public fn read_default(@Unit -> @Int)
-  requires(true)
-  ensures(true)
-  effects(<State<Option<Int>>>)
-{
-  let @Option<Int> = Some(7);
-  option_unwrap_or(get(()), 99)
-}
-"""
-        wasm_path, result = _compile_state_default(source, tmp_path)
-
-        py_result = _run_python(result, fn_name="read_default")
-        node_result = _run_node(wasm_path, fn="read_default")
-
-        assert node_result["error"] is None, (
-            f"Node errored reading the composite State default: "
-            f"{node_result['error']!r}"
-        )
-        assert node_result["value"] == py_result.value, (
-            "Composite State<Option<Int>> default diverges:\n"
-            f"  Python: {py_result.value!r}\n"
-            f"  Node:   {node_result['value']!r}"
-        )
-
-    def test_state_adt_default_read_parity(self, tmp_path: Path) -> None:
-        """#920: a user-ADT `State<Box>` READ before any `put`.  A bare ADT
-        name mangles to itself (`Box`, no ``Float`` substring), so the
-        pre-#920 browser default seeded it with ``BigInt(0)`` — which threw on
-        the i32 heap-pointer import exactly like ``State<Option<Int>>``.  Guards
-        the whole pointer-typed-`State` class (not just generic composites)
-        against the substring heuristic; after #920 both runtimes return the
-        null-pointer value.
-        """
-        source = """\
-private data Box {
-  Full(Int),
-  Empty
-}
-
-public fn read_default(@Unit -> @Int)
-  requires(true)
-  ensures(true)
-  effects(<State<Box>>)
-{
-  let @Box = Full(3);
-  match get(()) {
-    Full(@Int) -> @Int.0,
-    Empty -> 0
-  }
-}
-"""
-        wasm_path, result = _compile_state_default(source, tmp_path)
-
-        py_result = _run_python(result, fn_name="read_default")
-        node_result = _run_node(wasm_path, fn="read_default")
-
-        assert node_result["error"] is None, (
-            f"Node errored reading the ADT State default: "
-            f"{node_result['error']!r}"
-        )
-        assert node_result["value"] == py_result.value, (
-            "State<Box> ADT default diverges:\n"
-            f"  Python: {py_result.value!r}\n"
-            f"  Node:   {node_result['value']!r}"
-        )
-
-    def test_state_bare_float64_default_read_parity(self, tmp_path: Path) -> None:
-        """#920 regression: a BARE `State<Float64>` READ before any `put` must
-        STILL seed the JS float default ``0.0`` (its imports are ``f64``, which
-        requires a plain-number 0.0 — a BigInt would throw).  This guards
-        against over-correcting the composite fix into breaking primitive
-        Float64 state.
-        """
-        source = """\
-public fn read_default(@Unit -> @Float64)
-  requires(true)
-  ensures(true)
-  effects(<State<Float64>>)
-{
-  get(())
-}
-"""
-        wasm_path, result = _compile_state_default(source, tmp_path)
-
-        py_result = _run_python(result, fn_name="read_default")
-        node_result = _run_node(wasm_path, fn="read_default")
-
-        assert node_result["error"] is None, (
-            f"Node errored reading the bare Float64 State default: "
-            f"{node_result['error']!r}"
-        )
-        assert node_result["value"] == py_result.value, (
-            "Bare State<Float64> default diverges:\n"
-            f"  Python: {py_result.value!r}\n"
-            f"  Node:   {node_result['value']!r}"
-        )
-
 
 # =====================================================================
 # TestBrowserContracts — contract_fail parity
@@ -1917,7 +1756,8 @@ class TestBrowserContracts:
             py_error = str(exc)
             py_kind = exc.kind
 
-        node_result = _run_node(wasm_path, fn="safe_divide", fn_args=["0", "5"])
+        node_result = _run_node(
+            wasm_path, call=fn_call(wasm_path, result, "safe_divide", [0, 5]))
 
         # Both should have errors (contract violation).  The kind is pinned
         # so an unrelated Python-side trap cannot pass for parity.
@@ -1954,7 +1794,8 @@ class TestBrowserContracts:
             py_kind = exc.kind
 
         node_result = _run_node(
-            wasm_path, fn="add", fn_args=["9223372036854775807", "1"],
+            wasm_path,
+            call=fn_call(wasm_path, result, "add", [9223372036854775807, 1]),
         )
 
         assert py_error is not None, "Python should trap on overflow"
@@ -1969,7 +1810,8 @@ class TestBrowserContracts:
 
         # Companion no-trap: a safe sum returns cleanly in Node — proving the
         # trap above is the guard firing, not the bundle failing to instantiate.
-        safe = _run_node(wasm_path, fn="add", fn_args=["10", "5"])
+        safe = _run_node(
+            wasm_path, call=fn_call(wasm_path, result, "add", [10, 5]))
         assert safe["error"] is None, safe
         assert safe["value"] == 15, safe
 
@@ -2002,7 +1844,8 @@ class TestBrowserContracts:
             py_error = str(exc)
             py_kind = exc.kind
 
-        node_result = _run_node(wasm_path, fn="narrow", fn_args=["-5"])
+        node_result = _run_node(
+            wasm_path, call=fn_call(wasm_path, result, "narrow", [-5]))
 
         assert py_error is not None, "Python should trap on the narrowing"
         assert py_kind == "nat_guard", py_kind
@@ -2016,7 +1859,8 @@ class TestBrowserContracts:
         # the trap above is the guard firing rather than the bundle failing
         # to instantiate — the LinkError this cell exists to catch would take
         # BOTH runs down and would otherwise read as a guard that works.
-        safe = _run_node(wasm_path, fn="narrow", fn_args=["7"])
+        safe = _run_node(
+            wasm_path, call=fn_call(wasm_path, result, "narrow", [7]))
         assert safe["error"] is None, safe
         assert safe["value"] == 7, safe
 
@@ -2202,8 +2046,12 @@ public fn main(@Unit -> @Int)
   alloc(41)
 }
 """
-        wasm_path, exports = _compile_vera(source, tmp_path)
-        node_result = _run_node(wasm_path, fn="alloc", fn_args=["5"])
+        vera_file = tmp_path / "alloc.vera"
+        vera_file.write_text(source, encoding="utf-8")
+        wasm_path, result = _compile_file(vera_file, tmp_path)
+        exports = result.exports
+        node_result = _run_node(
+            wasm_path, call=fn_call(wasm_path, result, "alloc", [5]))
 
         assert sorted(node_result["exports"]) == sorted(exports)
         assert sorted(exports) == ["alloc", "main"]

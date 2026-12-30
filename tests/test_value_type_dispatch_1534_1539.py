@@ -268,15 +268,15 @@ class TestATypeReachedThroughASignature:
     def test_a_field_of_an_imported_type(
         self, tmp_path: Path, op: str,
     ) -> None:
-        """The entry imports ``Pair`` and ``MkPair`` but not the ``Colour``
+        """The entry imports ``Pair`` but not the ``Colour``
         in its field, which the render reaches only through the layout."""
         body = f"{op}(MkPair(favourite(()), 1))"
         variant = _run(tmp_path / "variant", {
             "mb.vera": _MB,
-            "main.vera": _entry("Pair, MkPair, favourite", _OPS[op], body)})
+            "main.vera": _entry("Pair, favourite", _OPS[op], body)})
         control = _run(tmp_path / "control", {
             "mb.vera": _MB,
-            "main.vera": _entry("Pair, MkPair, favourite, Colour",
+            "main.vera": _entry("Pair, favourite, Colour",
                                 _OPS[op], body)})
         assert control[0] == "ok", control
         assert variant == control
@@ -375,6 +375,8 @@ class TestABuiltInValueBesideADeclarationOfItsName:
 #: container (each one reserved, #1469).
 _ADT_VALUES = {
     "Decimal": "show(decimal_from_int(5))",
+    "MdBlock": "show(MdThematicBreak)",
+    "MdInline": 'show(MdText("a"))',
     "Option": "show(Some(1))",
     "Ordering": "show(compare(1, 2))",
     "Result": 'show(url_parse("http://a.b/c"))',
@@ -385,8 +387,6 @@ _ADT_VALUES = {
 _NO_SHOWN_VALUE = {
     "Json": "show refuses a Json value in any program (E602)",
     "HtmlNode": "show refuses an HtmlNode value in any program (E602)",
-    "MdBlock": "show refuses an MdBlock value in any program (E602)",
-    "MdInline": "show refuses an MdInline value in any program (E602)",
     "Request": "no built-in makes a Request outside `vera serve`",
     "Response": "no built-in makes a Response outside `vera serve`",
 }

@@ -7,21 +7,30 @@ single-module checking.
 
 from __future__ import annotations
 
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from vera import ast
+from vera.binding import (
+    BUILTIN,
+    PRELUDE,
+    DeclId,
+    ImportedModule,
+    ImportTable,
+    Listed,
+    ListedName,
+)
 from vera.environment import AdtInfo, ConstructorInfo, FunctionInfo, TypeEnv
-from vera.errors import Diagnostic
-from vera.module_view import modules_visible_to
-from vera.monomorphize import namespace_adt_names, namespace_fn_names
-from vera.prelude import BUILTIN_TYPE_NAMES
-from vera.registration import where_helper_parents
+from vera.errors import Diagnostic, close_names
+from vera.formatter import format_decl_canonical
+from vera.module_view import imported_paths, modules_visible_to
+from vera.prelude import BUILTIN_TYPE_NAMES, in_library_namespace
 from vera.resolver import (
     ResolvedModule,
-    merged_import_filters,
     own_module_path,
 )
+from vera.types import PRIMITIVES
 
 if TYPE_CHECKING:
     from vera.checker.core import TypeChecker
@@ -30,6 +39,9 @@ if TYPE_CHECKING:
 #: The registration diagnostics every importer surfaces from a module (see
 #: ``ModulesMixin._register_modules``).
 _SURFACED_REGISTRATION_CODES = frozenset({"E151", "E152", "E153", "E154"})
+
+#: How many of a module's public names E192's fix lists.
+_SHOWN_EXPORTS = 8
 
 
 @dataclass(frozen=True)
@@ -65,18 +77,16 @@ class ModuleRegistration:
 def _module_exports(
     temp: TypeChecker, program: ast.Program,
     builtin_fns: set[str], builtin_ctors: set[str],
+    types: Mapping[str, DeclId],
 ) -> ModuleRegistration:
     """Read a module's registration *temp* into its :class:`ModuleRegistration`.
 
-    The data side is read off the module's own declarations: the
-    registration also holds the data types the module IMPORTS (#1489), which
-    it names but does not export.  No function is injected into a
-    registration, so its function table is the module's own.
+    The data side is what the resolver pass says the module declares, among
+    the type names it writes (*types*): the registration also holds the data
+    types the module IMPORTS (#1489), which it names but does not export.  No
+    function is injected into a registration, so its function table is the
+    module's own.
     """
-    own_data = [
-        tld.decl.name for tld in program.declarations
-        if isinstance(tld.decl, ast.DataDecl)
-    ]
     all_fns = {
         k: v for k, v in temp.env.functions.items()
         if k not in builtin_fns or v.span is not None
@@ -92,9 +102,11 @@ def _module_exports(
     # name the module declares each under, which is what an import names;
     # each `AdtInfo` carries the type's identity (#1694).
     all_data: dict[str, AdtInfo] = {}
-    for name in own_data:
+    for name, ident in types.items():
+        if ident.kind != "data" or ident.owner != temp._resolved_as:
+            continue
         info = temp.env.lookup_type(name)
-        if (info is not None and name not in all_data
+        if (info is not None
                 and temp._builtin_data_types.get(name) is not info):
             all_data[name] = info
     public_fns = {
@@ -133,6 +145,36 @@ def _module_exports(
     )
 
 
+def _clashes(
+    suppliers: Mapping[str, tuple[DeclId, ...]],
+    owned: Callable[[str], bool],
+) -> dict[str, tuple[tuple[str, ...], ...]]:
+    """The names of *suppliers* more than one module supplies, each to those
+    modules' paths in import order (#1304), without the names *owned* says
+    something other than an import holds."""
+    out: dict[str, tuple[tuple[str, ...], ...]] = {}
+    for name, idents in suppliers.items():
+        paths = tuple(dict.fromkeys(ident.owner for ident in idents))
+        if len(paths) > 1 and not owned(name):
+            out[name] = paths
+    return out
+
+
+def _declaration_error(
+    registration: TypeChecker, decl: ast.Decl | None,
+) -> str:
+    """The code of the first error a module's *registration* has in *decl*,
+    a declaration of the module, or an empty string."""
+    if decl is None or decl.span is None:
+        return ""
+    span = decl.span
+    first, last = (span.line, span.column), (span.end_line, span.end_column)
+    return next((
+        err.error_code or "" for err in registration.errors
+        if err.severity == "error"
+        and first <= (err.location.line, err.location.column) < last), "")
+
+
 def _dependency_order(
     by_path: dict[tuple[str, ...], ResolvedModule],
 ) -> list[tuple[str, ...]]:
@@ -146,7 +188,7 @@ def _dependency_order(
     """
     def deps(path: tuple[str, ...]) -> list[tuple[str, ...]]:
         return [
-            p for p in merged_import_filters(by_path[path].program.imports)
+            p for p in imported_paths(by_path[path].program)
             if p in by_path
         ]
 
@@ -175,8 +217,9 @@ class ModulesMixin:
     def _register_modules(self, program: ast.Program) -> None:
         """Register declarations from resolved modules (C7b/C7c).
 
-        1. Build an import-name filter from the program's ``import``
-           declarations (selective vs wildcard).
+        1. Refuse a listed name in the library's reserved namespace.  What
+           each import list names is the binder's import table
+           (:meth:`_import_table`), read by every step below.
         1a. #1304: refuse a bare function, data-type or constructor name
            two of this namespace's imports both supply, and keep it out of
            the environment.
@@ -191,24 +234,16 @@ class ModulesMixin:
            bare calls (``abs(42)`` after ``import vera.math(abs)``)
            resolve through the normal ``_check_call_with_args`` path.
         """
-        # 1. Build import filter, unioned across repeated imports of one
-        # path (#1433) — the one derivation the verifier and codegen read too.
-        self._import_names.update(merged_import_filters(program.imports))
-        # #1731: a name in the library's reserved namespace in an import's
+        # 1. #1731: a name in the library's reserved namespace in an import's
         # name list, a function's or a type's, which no module can export.
-        for imp in program.imports:
-            for name in imp.names or ():
-                self._refuse_library_name(
-                    imp, name, "function" if name[:1].islower() else "type",
-                    declared=False)
-        resolved_paths = {m.path for m in self._resolved_modules}
-        # #1489: an import whose module did not resolve (E011/E012/E013)
-        # supplies nothing; E136 names it when a type it lists is used.
-        self._unresolved_imports = {
-            path: (frozenset(names) if names is not None else None)
-            for path, names in self._import_names.items()
-            if path not in resolved_paths
-        }
+        imports = self._import_table().modules
+        for imported in imports.values():
+            for listed in imported.names.values():
+                if listed.outcome is Listed.RESERVED:
+                    self._refuse_library_name(
+                        listed.site, listed.name,
+                        "function" if listed.name[:1].islower() else "type",
+                        declared=False)
 
         # Snapshot builtin names (TypeEnv registers builtins in __post_init__).
         # Hoisted above the #1304 refusal, which needs them: every injection
@@ -293,100 +328,30 @@ class ModulesMixin:
             # #1469: a refused public type's constructors, for an import
             # that admits the type: like a refused declaration's own
             # (#1497), a use of one draws no error after the module's.
-            if mod.path in self._import_names:
-                admitted = self._import_names[mod.path]
+            supplied = imports.get(mod.path)
+            if supplied is not None:
                 for type_name, ctor_names in reg.refused_ctors.items():
-                    if admitted is None or type_name in admitted:
+                    if type_name in supplied.data_types:
                         self._refused_ctor_names.update(ctor_names)
                         # #1563: and the name, where it is a built-in
                         # type's, as for a refused declaration of this
                         # namespace's own (`_refused_type_names`).
-                        if type_name in BUILTIN_TYPE_NAMES:
+                        if (self._names is not None
+                                and DeclId(mod.path, type_name, kind="data")
+                                in self._names.refused_types):
                             self._refused_type_names.add(type_name)
 
-            # 4. C7c: check selective imports for private names
-            name_filter = self._import_names.get(mod.path)
-            mod_label = ".".join(mod.path)
-            if name_filter is not None:
-                imp_node = self._find_import_decl(program, mod.path)
-                mod_helpers = where_helper_parents(
-                    tld.decl for tld in mod.program.declarations
-                    if isinstance(tld.decl, ast.FnDecl)
-                )
-                for name in sorted(name_filter):
-                    priv_fn = all_fns.get(name)
-                    priv_dt = all_data.get(name)
-                    if (priv_fn is not None
-                            and not self._is_public(priv_fn.visibility)):
-                        self._error(
-                            imp_node,
-                            f"Cannot import '{name}' from module "
-                            f"'{mod_label}': it is private.",
-                            rationale=(
-                                "Only public declarations can be imported."
-                            ),
-                            fix=(
-                                f"Mark '{name}' as public in the module, "
-                                f"or remove it from the import list."
-                            ),
-                            spec_ref=(
-                                'Chapter 8, Section 8.4 '
-                                '"Visibility"'
-                            ),
-                            error_code="E150",
-                        )
-                    elif (priv_dt is not None
-                            and not self._is_public(priv_dt.visibility)):
-                        self._error(
-                            imp_node,
-                            f"Cannot import '{name}' from module "
-                            f"'{mod_label}': it is private.",
-                            rationale=(
-                                "Only public declarations can be imported."
-                            ),
-                            fix=(
-                                f"Mark '{name}' as public in the module, "
-                                f"or remove it from the import list."
-                            ),
-                            spec_ref=(
-                                'Chapter 8, Section 8.4 '
-                                '"Visibility"'
-                            ),
-                            error_code="E150",
-                        )
-                    elif name in mod_helpers:
-                        # #1307: a helper is not a module-level declaration
-                        # at all, so it is absent from the tables above —
-                        # the name is refused here on the module's own AST.
-                        owners = ", ".join(
-                            f"'{o}'" for o in sorted(mod_helpers[name])
-                        )
-                        self._error(
-                            imp_node,
-                            f"Cannot import '{name}' from module "
-                            f"'{mod_label}': it is a where-helper of "
-                            f"{owners}, not a declaration of the module.",
-                            rationale=(
-                                "Only a module's public top-level "
-                                "declarations can be imported.  A function "
-                                "declared in a `where` block is local to the "
-                                "function that declares it — it takes no "
-                                "visibility modifier and is not part of the "
-                                "module's namespace."
-                            ),
-                            fix=(
-                                f"Remove '{name}' from the import list and "
-                                f"call {owners} instead, or — if the helper "
-                                f"is meant to be shared — lift it out of the "
-                                f"`where` block to a top-level 'public fn "
-                                f"{name}(...)' in that module."
-                            ),
-                            spec_ref=(
-                                'Chapter 5, Section 5.8 '
-                                '"Function Visibility"'
-                            ),
-                            error_code="E150",
-                        )
+            # 4. C7c: refuse each listed name the import cannot bind.  A
+            #    private one the module's own check refused is reported there.
+            if supplied is not None:
+                for _name, listed in sorted(supplied.names.items()):
+                    if listed.refused and not (
+                            listed.outcome is Listed.PRIVATE
+                            and id(listed.decl)
+                            in reg.checker._refused_decl_ids):
+                        self._refuse_listed_name(
+                            supplied, listed,
+                            _declaration_error(reg.checker, listed.decl))
 
             # 5. Inject public names into main env for bare calls.
             #
@@ -398,7 +363,7 @@ class ModulesMixin:
             # call into it, but its names must not enter the importer's bare
             # namespace, and its qualified-call registries above stay unset for
             # it — ``main`` can neither bare-call nor ``base::``-call it.
-            if not mod.direct:
+            if not mod.direct or supplied is None:
                 continue
             for fn_name, fn_info in mod_fns.items():
                 # #1304: an ambiguous name is not injected AT ALL.  Injecting
@@ -412,14 +377,219 @@ class ModulesMixin:
                 # ``_module_functions[path]``, never this environment.
                 if fn_name in self._ambiguous_import_fn_names:
                     continue
-                if name_filter is None or fn_name in name_filter:
+                if fn_name in supplied.functions:
                     self.env.functions.setdefault(fn_name, fn_info)
+        # #2050: a use of a refused name is the import's error restated.
+        self._refused_import_names = frozenset(
+            name for module in imports.values()
+            for listed in module.names.values() if listed.refused
+            for name in (listed.name, *listed.brings))
+        self._refused_ctor_names.update(self._refused_import_names)
         # 5b. #1694: the data type and constructor names an import supplies
         #     are what the resolver pass binds them to (the type names were
         #     taken before registration, `_take_type_names`): one supplier
         #     binds, two leave the name denoting nothing (#1304), and an
         #     import names a constructor by its TYPE (spec §8.5.4).
         self._take_imported_constructors()
+
+    def _refuse_listed_name(
+        self, module: ImportedModule, listed: ListedName, broken: str,
+    ) -> None:
+        """The error an import owes for a listed name it cannot bind, at the
+        import that lists it.  *broken* is the code of the error the module's
+        own check has in the name's declaration, or empty."""
+        name, label = listed.name, ".".join(module.path)
+        if listed.outcome is Listed.PRIVATE:
+            self._error(
+                listed.site,
+                f"Cannot import '{name}' from module '{label}': it is "
+                f"private.",
+                rationale="Only public declarations can be imported.",
+                fix=(f"Mark '{name}' as public in the module, or "
+                     f"{self._without_name(module)}."),
+                spec_ref='Chapter 8, Section 8.4 "Visibility"',
+                error_code="E150",
+            )
+        elif listed.outcome is Listed.HELPER:
+            # #1307: a helper is not a module-level declaration at all.
+            owners = ", ".join(f"'{o}'" for o in listed.owners)
+            lift = (f"ift '{name}' out of the `where` block to a top-level "
+                    f"'public fn {name}(...)' in module '{label}'")
+            reached = [fn for fn in listed.instead
+                       if fn in self._module_functions[module.path]]
+            if broken:
+                fix = self._broken_declaration_fix(label, name, broken)
+            elif reached:
+                fix = ("Import the function it is part of in its place: "
+                       + " or ".join(self._import_line(module.path, fn)
+                                     for fn in reached)
+                       + f".  Or, if the helper is meant to be shared, l{lift}.")
+            else:
+                fix = f"L{lift}, or {self._without_name(module)}."
+            self._error(
+                listed.site,
+                f"Cannot import '{name}' from module '{label}': it is a "
+                f"where-helper of {owners}, not a declaration of the module.",
+                rationale=(
+                    "Only a module's public top-level declarations can be "
+                    "imported.  A function declared in a `where` block is "
+                    "local to the function that declares it — it takes no "
+                    "visibility modifier and is not part of the module's "
+                    "namespace."
+                ),
+                fix=fix,
+                spec_ref='Chapter 5, Section 5.8 "Function Visibility"',
+                error_code="E150",
+            )
+        else:
+            self._refuse_unimportable_name(module, listed, broken)
+
+    @staticmethod
+    def _broken_declaration_fix(label: str, name: str, code: str) -> str:
+        """The fix for a listed name whose declaration the module's own check
+        refuses with *code*: that error comes first, and what the import
+        should say depends on how it is corrected."""
+        return (f"Module '{label}' has an error in its declaration of "
+                f"'{name}' ({code}).  Correct that first.")
+
+    def _refuse_unimportable_name(
+        self, module: ImportedModule, listed: ListedName, broken: str,
+    ) -> None:
+        """E192 (#2050): a listed name the module declares nothing of, or
+        declares as something no import names."""
+        name, label = listed.name, ".".join(module.path)
+        owner = listed.owners[0] if listed.owners else ""
+        if listed.outcome is Listed.ABSENT:
+            why = "the module declares nothing of that name"
+            rationale = (
+                "An import list names public functions and data types of the "
+                "module, and the module's text holds no declaration this "
+                "name could mean.")
+            fix = self._absent_name_fix(module, name)
+        elif listed.kind == "constructor":
+            why = (f"it is a constructor of '{owner}', and an import names "
+                   f"the data type")
+            rationale = (
+                "Importing a data type makes its constructors available, so "
+                "an import list names the type and never a constructor "
+                "(Chapter 8, Section 8.5.4).")
+            fix = (f"Name the data type in its place, which brings '{name}' "
+                   f"with it: {self._import_line(module.path, owner)}.")
+            if not listed.instead:
+                fix = (f"'{owner}' is private: declare it 'public data "
+                       f"{owner}' in module '{label}'.  " + fix)
+        else:
+            what = ("a type alias" if listed.kind == "type alias"
+                    else f"an {listed.kind}" + (f" '{owner}'" if owner else ""))
+            ability = "ability" in listed.kind
+            why = f"it is {what}, which no import can name"
+            rationale = (
+                "An ability is not importable: a file reaches the abilities "
+                "it declares and the built-in ones (Chapter 8, Section 8.5.5)."
+                if ability else
+                "Type aliases and effects are local to the module that "
+                "declares them, an effect's operations with it (Chapter 8, "
+                "Section 8.4.1).")
+            fix = self._own_copy_fix(module, listed)
+        if broken:
+            fix = self._broken_declaration_fix(label, owner or name, broken)
+        self._error(
+            listed.site,
+            f"Cannot import '{name}' from module '{label}': {why}.",
+            rationale=rationale,
+            fix=fix,
+            spec_ref='Chapter 8, Section 8.3.2 "Selective Import"',
+            error_code="E192",
+        )
+
+    def _own_copy_fix(
+        self, module: ImportedModule, listed: ListedName,
+    ) -> str:
+        """E192's fix for a module-local declaration: a copy of it, with what
+        its text names that this file does not have."""
+        decl = listed.decl
+        assert decl is not None  # noqa: S101 — the binder found it by one
+        assert self._names is not None  # noqa: S101 — bound by `check_program`
+        name = listed.owners[0] if listed.owners else listed.name
+        without = self._without_name(module)
+        here = self._namespace_owner()
+        if self._names.declares(
+                here, name,
+                "type" if isinstance(decl, ast.TypeAliasDecl)
+                else "effect" if isinstance(decl, ast.EffectDecl)
+                else "ability"):
+            return f"This file declares its own '{name}': {without}."
+        tld = ast.TopLevelDecl(visibility=None, decl=decl)
+        copy = format_decl_canonical(tld)
+        if not isinstance(decl, ast.TypeAliasDecl):
+            copy = copy.partition("\n")[0] + " ... }"
+        table = self._import_table()
+        namespaces = {"fn": table.functions, "data": table.data_types,
+                      "ctor": table.constructors}
+        missing = sorted({
+            ident.name for _node, ident in self._names.uses(
+                ast.Program(module=None, imports=(), declarations=(tld,)),
+                module.path)
+            if ident is not None and ident.owner not in (BUILTIN, PRELUDE)
+            and namespaces.get(ident.kind, {}).get(ident.name) != (ident,)})
+        fix = f"Declare your own copy in this file, '{copy}', and {without}."
+        if missing:
+            fix += (f"  It names {', '.join(repr(m) for m in missing)}, which "
+                    f"this file has to import or declare too.")
+        return fix
+
+    def _absent_name_fix(self, module: ImportedModule, name: str) -> str:
+        """E192's fix for a name *module* declares nothing of."""
+        without = self._without_name(module)
+        if self._is_builtin_name(name):
+            return (f"'{name}' is built in and needs no import: "
+                    f"{without}.")
+        public = sorted(
+            export for export in (*self._module_functions[module.path],
+                                  *self._module_data_types[module.path])
+            if not in_library_namespace(export))
+        close = close_names(name, set(public) - set(module.bound_names))
+        if close:
+            return ("Correct the name: "
+                    + " or ".join(self._import_line(module.path, c)
+                                  for c in close)
+                    + f".  If the file does not need it, {without}.")
+        shown = ", ".join(f"'{p}'" for p in public[:_SHOWN_EXPORTS])
+        if len(public) > _SHOWN_EXPORTS:
+            shown += f" and {len(public) - _SHOWN_EXPORTS} more"
+        has = (f"makes public {shown}" if public
+               else "makes nothing public")
+        return (f"Correct the name to one the module makes public, or "
+                f"{without}.  Module '{'.'.join(module.path)}' {has}.")
+
+    def _without_name(self, module: ImportedModule) -> str:
+        """What to write for *module*'s import without the names it cannot
+        bind, as an instruction."""
+        label = ".".join(module.path)
+        if module.wildcard:
+            return f"write the import as 'import {label};' alone"
+        if not module.bound_names:
+            return f"remove this import of '{label}'"
+        return (f"write the import as 'import {label}"
+                f"({', '.join(module.bound_names)});'")
+
+    @staticmethod
+    def _is_builtin_name(name: str) -> bool:
+        """Whether every file has *name* without importing it: a built-in's
+        or the prelude's function, type, constructor, effect or ability."""
+        env = TypeEnv()
+        return (name in env.functions or name in env.data_types
+                or name in env.constructors or name in env.effects
+                or name in env.abilities or name in BUILTIN_TYPE_NAMES
+                or name in PRIMITIVES)
+
+    def _import_table(self) -> ImportTable:
+        """This namespace's import lists, each listed name resolved by the
+        binder (#2050)."""
+        if self._names is None:  # pragma: no cover — `check_program` binds
+            return ImportTable()
+        return self._names.imports.get(
+            self._namespace_owner(), ImportTable())
 
     def _take_imported_constructors(self) -> None:
         """Each constructor name an import supplies this namespace, to the
@@ -460,11 +630,11 @@ class ModulesMixin:
 
         DEFINITION-GATED, not use-gated: the clash is refused because the
         import pair exists, whether or not any body names it, so the verdict
-        is a function of the import lists alone.  It reads
-        :func:`~vera.monomorphize.namespace_fn_names` for its OWN namespace's
-        clashes, to report at its own import and to keep the name unbound;
-        the resolver pass leaves a bare call two imports supply unbound by
-        the same rule (:mod:`vera.binding`).
+        is a function of the import lists alone.  It reads the suppliers of
+        each name off its OWN namespace's import table
+        (:class:`vera.binding.ImportTable`), to report at its own import and
+        to keep the name unbound; the resolver pass leaves a bare call two
+        imports supply unbound by reading the same table.
 
         Reported once per clashing name, at the LAST import that supplies it
         — the one whose presence completes the clash — and in sorted name
@@ -507,25 +677,23 @@ class ModulesMixin:
         two dependencies exporting their own ``option_map`` were reported as
         a clash when a bare ``option_map`` in fact resolves to the prelude's.
         """
-        # A clash is between THIS namespace's imports, and the tables read
-        # nothing else for it — so only the modules it imports are passed,
-        # not every module it can see (#1275: a module checker sees its whole
-        # transitive closure, and reading it here was one more pass per
-        # (checker, module) pair).
-        imported = {tuple(imp.path) for imp in program.imports}
-        modules = [
-            (mod.path, mod.program) for mod in self._resolved_modules
-            if mod.path in imported
-        ]
-        fn_clashes = namespace_fn_names(
-            program, modules, prelude=builtin_fns,
-        ).ambiguous_in(None)
-        adt = namespace_adt_names(
-            program, modules,
-            owned_types=builtin_types, owned_ctors=builtin_ctors,
-        )
-        type_clashes = adt.types_in(None)
-        ctor_clashes = adt.ctors_in(None)
+        # A name this namespace declares itself is never ambiguous: the
+        # local declaration owns it (§8.5.2), and the binder says which
+        # names those are.
+        table = self._import_table()
+
+        def owned(
+            builtins: set[str],
+            namespace: Literal["function", "type", "constructor"],
+        ) -> Callable[[str], bool]:
+            names, here = self._names, self._namespace_owner()
+            return lambda name: name in builtins or (
+                names is not None and names.declares(here, name, namespace))
+
+        fn_clashes = _clashes(table.functions, owned(builtin_fns, "function"))
+        type_clashes = _clashes(table.data_types, owned(builtin_types, "type"))
+        ctor_clashes = _clashes(
+            table.constructors, owned(builtin_ctors, "constructor"))
         self._ambiguous_import_fn_names = frozenset(fn_clashes)
         self._ambiguous_import_type_names = frozenset(type_clashes)
         self._ambiguous_import_ctor_names = frozenset(ctor_clashes)
@@ -544,7 +712,7 @@ class ModulesMixin:
             # deterministic (measured stable across hash seeds), but not
             # what the contract says.  Sorting by NAME leaves each name's
             # supplier list alone, which is the ordering
-            # `ambiguous_in` deliberately keeps in import order so the
+            # the import table deliberately keeps in import order so the
             # report can name the import that completed the clash
             # (#1330 review).
             for name, deps in sorted(clashes.items()):
@@ -713,9 +881,9 @@ class ModulesMixin:
         a built-in's name read it as the BUILT-IN, whose branch dropped
         the type arguments, and the importer then refused a valid call (E202) that checked clean with the module
         as the entry.  So each registration is given the data types its
-        module imports first, from the one derivation of what a namespace
-        imports (:func:`vera.module_view.imported_data_types`), taken from
-        the imported module's own registration.  Only data types: a
+        module imports first, as the resolver pass binds their names
+        (:attr:`vera.binding.Binding.types`), taken from the imported
+        module's own registration.  Only data types: a
         signature names types, never a function or a constructor, and
         injecting nothing else keeps the harvest's view of what the module
         EXPORTS its own declarations.
@@ -757,6 +925,7 @@ class ModulesMixin:
             # supplies it (two supply none, #1304: the module's own check
             # reports E156 at the import).
             temp._resolved_as = path
+            temp._names = names
             types = names.types.get(path, {})
             temp._take_type_names(types)
             for ident in types.values():
@@ -768,7 +937,7 @@ class ModulesMixin:
                     temp.env.data_types.setdefault(info.name, info)
             temp._register_all(mod.program)
             cache[path] = _module_exports(
-                temp, mod.program, builtin_fns, builtin_ctors,
+                temp, mod.program, builtin_fns, builtin_ctors, types,
             )
         return cache
 

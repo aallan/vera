@@ -3,10 +3,10 @@
 The prelude makes ``Option<T>``, ``Result<T, E>``, ``Ordering``, and
 ``UrlParts`` available in every program without explicit ``data``
 declarations, with the Option and Result combinators, and ``Json``,
-``HtmlNode``, ``Decimal``, ``Request`` and ``Response`` with their
-functions in a program that uses them.  Every declaration is Vera source in the
-package's ``library/`` directory (:data:`LIBRARY_DIR`), which this module
-reads.
+``HtmlNode``, ``MdInline``, ``MdBlock``, ``Decimal``, ``Request`` and
+``Response`` with their functions in a program that uses them.  Every
+declaration is Vera source in the package's ``library/`` directory
+(:data:`LIBRARY_DIR`), which this module reads.
 
 All prelude declarations are prepended to the program's AST.  The prelude
 is a module whose names are reserved (#1469): a declaration that takes one
@@ -218,10 +218,6 @@ def library_function_names() -> frozenset[str]:
 # (E151 for a function, E158 for a type) and the rendered lists in
 # KNOWN_ISSUES.md and SKILL.md all read it.
 
-#: The built-in data types the type checker registers itself rather than
-#: from prelude source (spec §9.7.3).
-BUILTIN_ADT_NAMES: tuple[str, ...] = ("MdBlock", "MdInline")
-
 #: The built-in type names code generation recognises by name (spec §9.4):
 #: how a value of one is rendered, compared and laid out.
 BUILTIN_TYPE_NAMES: tuple[str, ...] = (
@@ -308,33 +304,28 @@ def reserved_function_names() -> frozenset[str]:
 
 @functools.lru_cache(maxsize=1)
 def reserved_type_names() -> frozenset[str]:
-    """The type names no declaration may take: the prelude's data types,
-    the built-in data types and the built-in type names (#1469).  A
-    ``data`` declaration, a ``type`` alias or a type parameter of one of
-    these names is refused at check (E158).  A library data type in the
+    """The type names no declaration may take: the prelude's data types
+    and the built-in type names (#1469).  A ``data`` declaration, a
+    ``type`` alias or a type parameter of one of these names is refused at
+    check (E158).  A library data type in the
     reserved namespace is not here, as a function there is not in
     :func:`reserved_function_names`: E154 refuses any name there."""
     return (frozenset(n for n in prelude_adt_names() if not in_library_namespace(n))
-            | frozenset(BUILTIN_ADT_NAMES) | frozenset(BUILTIN_TYPE_NAMES))
+            | frozenset(BUILTIN_TYPE_NAMES))
 
 
 @functools.lru_cache(maxsize=1)
 def builtin_constructor_names() -> frozenset[str]:
     """Every constructor in scope in a program that declares none: those of
-    the prelude's data types, of the built-in data types, and of the
-    built-in types that are their own constructors, bar one in the
-    library's reserved namespace, which no program names.  The type of each is
-    one of :func:`reserved_type_names`.  A name here is not reserved by
+    the prelude's data types, and of the built-in types that are their own
+    constructors, bar one in the library's reserved namespace, which no
+    program names.  The type of each is one of :func:`reserved_type_names`.  A name here is not reserved by
     being here: a program's own data type may have a constructor called
     ``Some``."""
-    from vera.environment import TypeEnv
-
-    registered = TypeEnv().data_types
     return frozenset(itertools.chain(
         (ctor.name for decl in prelude_data_decls().values()
          for ctor in decl.constructors
          if not in_library_namespace(ctor.name)),
-        *(registered[name].constructors for name in BUILTIN_ADT_NAMES),
         BUILTIN_TYPE_CONSTRUCTORS,
     ))
 
@@ -343,57 +334,34 @@ def builtin_constructor_names() -> frozenset[str]:
 # Detection helpers
 # =====================================================================
 
-#: The names through which a program uses each demand-injected block: its
-#: type, its constructors, and the built-ins whose signatures carry it.
-_JSON_NAMES = frozenset({
-    "Json", "JNull", "JBool", "JNumber", "JString", "JArray", "JObject",
-    "json_parse", "json_stringify",
-    "json_get", "json_has_field", "json_type",
-    "json_keys", "json_array_get", "json_array_length",
-    # #366 — typed accessors and compound field accessors
-    "json_as_string", "json_as_number", "json_as_bool", "json_as_int",
-    "json_as_array", "json_as_object",
-    "json_get_string", "json_get_number", "json_get_bool",
-    "json_get_int", "json_get_array",
-})
-_HTML_NAMES = frozenset({
-    "HtmlNode", "HtmlElement", "HtmlText", "HtmlComment", "HtmlDocument",
-    "html_parse", "html_to_string", "html_query", "html_text",
-    "html_attr",
-})
-#: The Markdown file's functions.  Its data types are the checker's own
-#: (:data:`BUILTIN_ADT_NAMES`), so a program that only builds an ``MdBlock``
-#: demands nothing.
-_MD_NAMES = frozenset({
-    "md_parse", "md_render", "md_has_heading", "md_has_code_block",
-    "md_extract_code_blocks",
-})
-
-
 @functools.lru_cache(maxsize=None)
 def _file_names(name: str) -> frozenset[str]:
-    """The functions and data types the library file *name* declares, its
-    `vera_` helpers among them, read off the file, so a declaration joins by
-    being written there.  No other library file names one of the maths
-    file's, the `Decimal` file's, the regular expressions' or the Unicode
-    file's, so a program is compiled with one only when it, or a module it
-    imports, does (#1731, #509): the maths file is about 1,500 lines, and
-    checking it into every program made a trivial program's compile nine
-    times slower."""
-    return frozenset(
-        head.name for head in _library_file(name).heads
-        if isinstance(head, (FnHead, ast.DataDecl)))
+    """The functions, the data types and their constructors the library file
+    *name* declares, its `vera_` helpers among them, read off the file, so a
+    declaration joins by being written there.  No other library file names
+    one of the maths file's, the Markdown file's, the `Decimal` file's, the
+    regular expressions' or the Unicode file's, so a program is compiled
+    with one only when it, or a module it imports, does (#1731, #509): the
+    maths file is about 1,500 lines, and checking it into every program made
+    a trivial program's compile nine times slower."""
+    heads = _library_file(name).heads
+    return frozenset(itertools.chain(
+        (head.name for head in heads
+         if isinstance(head, (FnHead, ast.DataDecl))),
+        (ctor.name for head in heads if isinstance(head, ast.DataDecl)
+         for ctor in head.constructors)))
 
 
-_HTTP_SERVER_NAMES = frozenset({"Request", "Response", "HttpServer"})
-#: Per HttpServer type, the names that use that type: the type (which is
-#: also its constructor's name) and the effect a handler declares.  The
-#: entry's demand reads the block's names together (`_HTTP_SERVER_NAMES`);
-#: a module's is per type (:func:`_modules_demand`).
-_HTTP_SERVER_TYPE_NAMES = {
-    "Request": frozenset({"Request", "HttpServer"}),
-    "Response": frozenset({"Response", "HttpServer"}),
-}
+#: The files a program takes together: what a handler's host asks
+#: (``serve.vera``) names both of the HttpServer types (#305, spec §9.5.6).
+_HTTP_SERVER_FILES = ("request", "response", "serve")
+
+
+def _block_names(name: str) -> frozenset[str]:
+    """The names that take the library file *name*: its own
+    (:func:`_file_names`), and those of the files taken with it."""
+    files = _HTTP_SERVER_FILES if name in _HTTP_SERVER_FILES else (name,)
+    return frozenset(itertools.chain.from_iterable(map(_file_names, files)))
 
 
 def _mentions(program: ast.Program, names: frozenset[str]) -> bool:
@@ -402,71 +370,24 @@ def _mentions(program: ast.Program, names: frozenset[str]) -> bool:
     return any(_node_mentions(tld.decl, names) for tld in program.declarations)
 
 
-def _source_mentions_json(program: ast.Program) -> bool:
-    """Check if user code references Json types or constructors.
+def _takes(name: str, programs: Iterable[ast.Program]) -> bool:
+    """Whether a program made of *programs*, the entry file and every module
+    it reaches, is compiled with the library file *name*.
 
-    Walks all declarations (not just FnDecl) looking for Json-related
-    AST nodes in parameters, return types, and bodies (via recursive
-    field scan).  This catches modules that use Json values imported
-    from other modules or received as parameters.
-    """
-    return _mentions(program, _JSON_NAMES)
-
-
-def _source_mentions_html(program: ast.Program) -> bool:
-    """Check if user code references HtmlNode types or constructors."""
-    return _mentions(program, _HTML_NAMES)
-
-
-def _source_mentions_http_server(program: ast.Program) -> bool:
-    """Check if user code references the HttpServer handler types (#305)."""
-    return _mentions(program, _HTTP_SERVER_NAMES)
-
-
-def _imported_type_names(
-    program: ast.Program,
-    modules: Mapping[tuple[str, ...], ast.Program],
-) -> set[str]:
-    """The data type names *program* imports, and their constructors'.
-
-    Importing a type brings its constructors with it (§8.4.2), so each of
-    these names means the imported declaration in *program*, whatever the
-    prelude calls by the same name.  What *program* imports is the one
-    derivation the checker reads (:func:`vera.module_view.imported_data_types`).
-    """
-    from vera.module_view import imported_data_types
-
-    names: set[str] = set()
-    for type_name, suppliers in imported_data_types(program, modules).items():
-        names.add(type_name)
-        for path in suppliers:
-            for tld in modules[path].declarations:
-                decl = tld.decl
-                if isinstance(decl, ast.DataDecl) and decl.name == type_name:
-                    names.update(c.name for c in decl.constructors or ())
-    return names
-
-
-def _modules_demand(
-    modules: Mapping[tuple[str, ...], ast.Program],
-    names: frozenset[str],
-) -> bool:
-    """Whether an imported module uses a demand-injected prelude block.
-
-    A module demands the block when it writes one of the block's *names*
-    that means the PRELUDE's declaration there.  A type name the module
-    imports, and a constructor of such a type, means the imported one and
-    demands nothing: a module that imports `a`'s type with a `JNull`
-    constructor means `a`'s by `JNull` (PR #1508 review).  The prelude's
-    own type names are reserved (#1469, E158), so no module declares or
-    exports one; every other mention demands the block: `json_parse`, or a
-    constructor only the prelude's type declares, makes a value of the
-    prelude's type.
-    """
-    for module in modules.values():
-        if _mentions(module, names - _imported_type_names(module, modules)):
-            return True
-    return False
+    This is the one rule, and the entry file and a module are asked it
+    alike: one that writes any of the file's names takes the file, whatever
+    the name means there.  What a name means is the resolver pass's to say
+    (:mod:`vera.binding`), and this does not judge it: a namespace's own
+    constructor called ``JString`` takes ``json.vera`` though nothing uses
+    it.  A file taken and not used costs its check and leaves the compiled
+    module as it was.  A file used and not taken drops a function from a
+    program the check accepted, which is what a second opinion on the
+    name's meaning did: a module that imports a type with a constructor
+    ``JString`` still means the prelude's by the name (spec §8.5.2)."""
+    if name in EVERY_PROGRAM:
+        return True
+    names = _block_names(name)
+    return any(_mentions(program, names) for program in programs)
 
 
 def _node_mentions(node: object, names: frozenset[str]) -> bool:
@@ -612,8 +533,8 @@ def library_operation_signatures(effect: str) -> Mapping[str, Signature]:
 
 @functools.lru_cache(maxsize=1)
 def _library_type_names() -> AliasEnv:
-    """What a type name means in the library's own files: its aliases, its
-    data types and the built-in data types."""
+    """What a type name means in the library's own files: its aliases and its
+    data types."""
     from vera.naming import AliasEnv, alias_env_of_decls
 
     decls = list(_library_heads())
@@ -621,9 +542,8 @@ def _library_type_names() -> AliasEnv:
         d for d in decls if isinstance(d, ast.TypeAliasDecl))
     return AliasEnv(
         aliases=aliases.aliases, alias_params=aliases.alias_params,
-        data_types={**{name: -1 for name in BUILTIN_ADT_NAMES},
-                    **{d.name: index for index, d in enumerate(decls)
-                       if isinstance(d, ast.DataDecl)}})
+        data_types={d.name: index for index, d in enumerate(decls)
+                    if isinstance(d, ast.DataDecl)})
 
 
 def library_adt_info(name: str) -> AdtInfo:
@@ -780,8 +700,9 @@ def prelude_adt_names() -> frozenset[str]:
     per-namespace ADT membership (#1253) has to say the same, or the two
     sides disagree about what a NAME MEANS.  Its Pass-0.5 built-in
     snapshot covers only ``_register_builtin_adts``, which is taken
-    before Pass 1.2 injects ``Json``, ``HtmlNode``, ``Decimal``,
-    ``Request`` and ``Response``; this set is the floor that completes it.
+    before Pass 1.2 injects ``Json``, ``HtmlNode``, ``MdInline``,
+    ``MdBlock``, ``Decimal``, ``Request`` and ``Response``; this set is the
+    floor that completes it.
 
     Unconditional, deliberately: whether a given program DEMANDS a block
     is `inject_prelude`'s question, and membership must not condition on
@@ -854,14 +775,11 @@ def prelude_declarations(
       and ``vera_frame``, the library's own.
 
     *modules* maps the path of each module *program* imports, directly or
-    not, to its program as the checker saw it.  The demand-injected blocks
-    (``Json``, ``HtmlNode`` and the HttpServer types) are asked of them
-    too, because their bodies are compiled into the same WASM module as
-    *program*'s: a module that uses ``Json`` in a program whose entry never
-    names it compiled against no ``Json`` at all (PR #1508 review).  A
-    module's mention demands a block only where it means the prelude's
-    declaration there, which an imported type's constructor of the name
-    does not (:func:`_modules_demand`).  Code generation and the verifier's
+    not, to its program as the checker saw it.  Which files are taken is
+    asked of them as it is of *program* (:func:`_takes`), because their
+    bodies are compiled into the same WASM module: a module that uses
+    ``Json`` in a program whose entry never names it compiled against no
+    ``Json`` at all (PR #1508 review).  Code generation and the verifier's
     monomorphization discovery pass the same programs, so the two sides
     inject the same prelude.
     """
@@ -869,40 +787,10 @@ def prelude_declarations(
     # function, E158 for a type), so no declaration a program makes stands
     # in for one, and none is skipped: the prelude is a module whose names
     # are its own.
-    #
-    # A file outside EVERY_PROGRAM is taken when the program or a module it
-    # imports names a function or a data type the file declares.  The blocks
-    # here ask by names of their own: a constructor's, or an effect's (#305).
-    # A module's HttpServer demand is per type (PR #1508 review).
-    entry_http = _source_mentions_http_server(program)
-    demanded = {
-        "json": (_source_mentions_json(program)
-                 or _modules_demand(modules, _JSON_NAMES)),
-        "html": (_source_mentions_html(program)
-                 or _modules_demand(modules, _HTML_NAMES)),
-        "markdown": (_mentions(program, _MD_NAMES)
-                     or _modules_demand(modules, _MD_NAMES)),
-        **{
-            http_type.lower(): entry_http or _modules_demand(
-                modules, _HTTP_SERVER_TYPE_NAMES[http_type])
-            for http_type in _HTTP_SERVER_TYPE_NAMES
-        },
-    }
-    # What a handler's host asks names both types, and no program can name
-    # what the file declares (E154), so its demand is theirs.
-    demanded["serve"] = demanded["request"] and demanded["response"]
-
-    def takes(name: str) -> bool:
-        if name in EVERY_PROGRAM:
-            return True
-        if name in demanded:
-            return demanded[name]
-        return (_mentions(program, _file_names(name))
-                or _modules_demand(modules, _file_names(name)))
-
+    programs = (program, *modules.values())
     return tuple(
         ast.TopLevelDecl(visibility="private", decl=tld.decl, span=None,
                          node_id=tld.node_id)
-        for name in LIBRARY_FILES if takes(name)
+        for name in LIBRARY_FILES if _takes(name, programs)
         for tld in _library_file(name).declarations
     ), _library_text()

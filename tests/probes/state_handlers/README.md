@@ -77,6 +77,11 @@ tracked regression suites
 `tests/test_verifier_fresh_scope.py`, `tests/test_checker_types.py`)
 carry the maintained, asserted versions of the shapes that mattered.
 
+The probes written with a stateless `handle[State<T>] { … }` give a first
+value: the checker refuses a State handler without one
+([#2112](https://github.com/aallan/vera/issues/2112), E343), and the slots of
+their clauses are indexed past the state it binds.
+
 Layout — one directory per probed surface.  Each probe is filed by what
 it exercises; the per-file index's Origin column records the
 review-round directory it came from.
@@ -85,7 +90,7 @@ review-round directory it came from.
 |---|---|
 | `alias_families/` | Scalar/refined/parameterised aliases as the `State<T>`/`Exn<E>` argument: family naming and collapse, WASM value types, family registration, cross-module alias tables, alias depth chains, composite and pair-type families |
 | `clause_scoping/` | Clause slot binding: pattern/annotation names, mixed alias spellings, patternless clauses, De Bruijn order, declaration-scope resolution, clause-body lets/shadowing/closures, refined-class spellings, resume placement, with-update ordering, clause-env capture lifetime (GC rooting) |
-| `dispatch_paths/` | Bare vs clause-inlined vs qualified `put`/`get` parity, user-fn shadowing of op names, re-entrant ops in clause bodies, ops performed from closures, stateless-handler dispatch |
+| `dispatch_paths/` | Bare vs clause-inlined vs qualified `put`/`get` parity, user-fn shadowing of op names, re-entrant ops in clause bodies, ops performed from closures, handlers with one clause |
 | `checker_gates/` | Diagnostic gates: E128 quantifier bounds, E336/E533 state-declaration divergence (incl. the generic-handler lie/honest pairs and their lib fixtures), E337 arity, E331/E335 interactions, builtin-effect redefinition, unresolvable-type diagnostics |
 | `generic_handlers/` | `forall<T>` + `handle[State<T>]` shapes beyond the E533 gate probes: generic wrappers, instantiation-driving arguments, mono clones reaching codegen's per-family arms |
 | `nested_handlers/` | Handler nesting: cell isolation and push/pop, per-family save/restore, clause-body handles, cross-spelled nesting |
@@ -127,13 +132,13 @@ purpose-directory reorganisation.
 |---|---|---|
 | `a10a.vera` | Patternless `put()` + alias decl + fn `@Nat` param: with-expr `@Nat.0` = fn param vs codegen's arg fallback | round2_family |
 | `a10b.vera` | Patternless `put()` with no outer Nat binding — with-expr `@Nat.0` must be E130 | round2_family |
-| `a10c_stateless_patternless.vera` | Patternless `put()` under a stateless handler — fn param vs arg fallback, observed via division trap | round2_family |
+| `a10c_stateless_patternless.vera` | Patternless `put()` — fn param vs arg fallback, observed via division trap | round2_family |
 | `a1a.vera` | All names split: `State<Nat>` cell, `@Count` decl, `put(@Nat)` pattern, cross-name with-update | round2_family |
 | `a1b.vera` | Swapped spellings: `State<Count>` cell, `@Nat` decl, `put(@Count)` pattern | round2_family |
 | `a1c.vera` | Full collision under the alias (`Count` everywhere): `@Count.0` = state, `.1` = put arg | round2_family |
 | `a1d.vera` | Collision at the base name (`Nat` everywhere) — De Bruijn order state-then-arg | round2_family |
-| `a2a.vera` | Stateless get clause: `@Nat.0` = enclosing fn param, not a captured cell value | round2_family |
-| `a2b.vera` | Stateless put clause: `@Nat.0` = the op arg, distinguished by a `10 / @Nat.0` trap | round2_family |
+| `a2a.vera` | Get clause: `@Nat.1` = enclosing fn param, not a captured cell value | round2_family |
+| `a2b.vera` | Put clause: `@Nat.1` = the op arg, distinguished by a `10 / @Nat.1` trap | round2_family |
 | `a3a.vera` | Keep-old-state `with @Nat = @Nat.0` under full name collision | round2_family |
 | `a3b.vera` | Keep-old-state spelled via the alias declaration name (`@Count`) | round2_family |
 | `a6a.vera` | Stateful get clause reading state by the declaration name (decl != cell spelling) | round2_family |
@@ -145,7 +150,7 @@ purpose-directory reorganisation.
 | `e2_exn_patternless.vera` | Patternless `throw()` clause: `@Int.0` = fn param (checker) vs thrown payload (codegen fallback) | round2_family |
 | `e2c_control.vera` | e2 without the fn Int param — a fallback-bound payload would make `@Int.0` dangle | round2_family |
 | `e3_exn_scalar_alias.vera` | Scalar-alias throw pattern `@Code` (`Code = Int`): payload binds under "Code", mixed with a fn param | round2_family |
-| `g1_stateless_gc.vera` | Stateless composite put clause that allocates — the arg must stay GC-rooted across the clause body | round2_family |
+| `g1_stateless_gc.vera` | Composite put clause that allocates — the arg must stay GC-rooted across the clause body | round2_family |
 | `g2_stateful_gc.vera` | Stateful composite keep-old whose clause body allocates — the pre-store capture must survive GC | round2_family |
 | `match_tail.vera` | Get clause resumes inside a match-arm tail (`@Int.0` = fn param) — tail descent through match | round2_clauses |
 | `nested_int.vera` | Nested Nat/Int handlers: inner get clause reaches `@Int.1` (the fn param past the state slot) | round2_clauses |
@@ -160,7 +165,7 @@ purpose-directory reorganisation.
 | `p16_with_update.vera` | `with @Count = @Count.1 + @Count.0` — with-update mixing state and arg slots under an alias | round2_family |
 | `p16b_noncomm.vera` | Non-commutative with-update (`@Count.0 * 2 + @Count.1`) — pins which index is state vs arg | round2_family |
 | `p16c_mixed_names.vera` | `@Nat` decl under `State<Count>` with `put(@Count)` and a mixed-name with-expr | round2_family |
-| `p18b_skew.vera` | Stateless get-only handler: clause `@Int.0` = fn param (42) — stateless clause-env skew | round2_family |
+| `p18b_skew.vera` | Get-only handler: clause `@Int.1` = fn param (42), past the state | round2_family |
 | `p1_decl_scope.vera` | Clause refs past its own bindings resolve at handler-DECLARATION scope, not the call site's lets | round3_clause_env |
 | `p1a_nested_alias_clause_e699.vera` | Pattern `@Option<Id<Id<Int>>>`, body ref `.1` — a codegen misbind makes the ref dangle (E699) | round3_naming |
 | `p1b_two_sites.vera` | The same get clause inlined at two let-depths must behave identically (difference 0) | round3_clause_env |
@@ -188,14 +193,14 @@ purpose-directory reorganisation.
 | File | What it probes | Origin |
 |---|---|---|
 | `p12_delegated_put.vera` | Bare put in a delegating fn, caller handles with clauses — dispatch-path parity | round2_family |
-| `p18_stateless.vera` | Stateless put-clause handler: `put(-7)` then `get` — uninitialised-cell read path | round2_family |
+| `p18_stateless.vera` | Put-clause handler: `put(-7)` then `get` — the bare read | round2_family |
 | `p20_closure_put.vera` | Closure in the handled body performing `put` — inlining in the lifted fn would bind the wrong decl-env | round3_clause_env |
 | `p20b_applyfn_put.vera` | Let-bound effectful closure applied via `apply_fn` inside the handled body — admitted at all? | round3_clause_env |
 | `p3_put_in_clause_body.vera` | `put` inside a get-clause body — clause-op env cleared, bare path despite an existing put clause | round2_family |
 | `p_qualput.vera` | Qualified `State.put(4)` dispatching through a doubling with-clause — qualified/bare parity | session |
-| `p_skew.vera` | Stateless put-clause handler asserting the arg (== 7) then `get` — stateless dispatch + uninit read | session |
-| `p_stateless.vera` | Stateless `State<Int>` put/get: `put(7)` then `get` — minimal stateless baseline | session |
-| `p_stateless_ref.vera` | Stateless put clause whose body re-puts `@Int.0 + 100` — a put from within the put clause itself | session |
+| `p_skew.vera` | Put-clause handler asserting the arg (== 7) then `get` | session |
+| `p_stateless.vera` | `State<Int>` put/get with no get clause: `put(7)` then `get` — minimal baseline | session |
+| `p_stateless_ref.vera` | Put clause whose body re-puts `@Int.1 + 100` — a put from within the put clause itself | session |
 | `w_put.vera` | Where-helper NAMED `put` — does the effect-op fallback misfire on a non-effect call? | round2_family |
 | `w_resume.vera` | Where-helper named `resume` — reserved-name misfire twin. Answered: the name is now reserved (**E153**), so this program fails `check`; the shape is held by `tests/conformance/ch05_reserved_resume_fn_rejected.vera` and `TestReservedResumeFnName` | round2_family |
 
@@ -293,7 +298,7 @@ purpose-directory reorganisation.
 | File | What it probes | Origin |
 |---|---|---|
 | `a5a.vera` | Nested same-family handlers (`Nat` outer, `Count = Nat` inner): save/restore + cell push/pop | round2_family |
-| `a5b.vera` | Stateless inner handler inside a stateful outer of the same type — inner clauses must see no state slot | round2_family |
+| `a5b.vera` | Inner handler inside an outer of the same type — inner clauses must see their own state slot | round2_family |
 | `p18_byte_in_byte_clause.vera` | Byte handler nested in a Byte get clause — clause-family save/restore must keep both at i32 | round3_clause_env |
 | `p19_seq_byte_int.vera` | Int handler nested in the Byte handler's BODY — per-clause family switch and restore | round3_clause_env |
 | `p27_nested_cross.vera` | Nested handlers: `Count` outer, `Nat` inner (same family via the alias) — cross-spelled isolation | round2_family |

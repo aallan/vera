@@ -58,7 +58,7 @@ Every Vera program implicitly has access to a **standard prelude** that provides
 
 In addition, Option/Result combinators (`option_unwrap_or`, `option_map`, `option_and_then`, `result_unwrap_or`, `result_map`) and array operations (`array_slice`, `array_map`, `array_filter`, `array_fold`) are automatically available.
 
-The prelude's declarations are Vera source shipped with the compiler, one file per group in the package's `library/` directory (`core`, `option`, `result`, `array`, `string`, `unicode`, `io`, `random`, `math`, `json`, `html`, `markdown`, `decimal`, `regex`, `request`, `response`, `serve`), each in canonical form (Chapter 1, Section 1.8).  The `Json`, `HtmlNode`, `Decimal`, `Request` and `Response` files are part of a program only when it, or a module it imports, names their types, constructors or functions, the `serve` file only when both `Request` and `Response` are, and the `markdown`, `math`, `regex` and `unicode` files only when one of them names their functions (`MdBlock` and `MdInline` are built-in types); the rest are part of every program.
+The prelude's declarations are Vera source shipped with the compiler, one file per group in the package's `library/` directory (`core`, `option`, `result`, `array`, `string`, `unicode`, `io`, `random`, `math`, `json`, `html`, `markdown`, `decimal`, `regex`, `request`, `response`, `serve`), each in canonical form (Chapter 1, Section 1.8).  The `json`, `html`, `markdown` and `decimal` files are part of a program only when it, or a module it imports, names their types, constructors or functions.  The `request`, `response` and `serve` files are taken together: all three are part of a program when it, or a module it imports, names a type, constructor or function of any one of them, so the `response` and `serve` files are part of a program that names only `Request` (Section 9.5.6).  The `math`, `regex` and `unicode` files are part of a program only when it, or a module it imports, names their functions.  The rest are part of every program.
 
 An operation of the `IO` or the `Random` effect may be defined in the library rather than by a host: the function `io_op` in `io.vera` is the definition of the operation `IO.op`, and the function `random_op` in `random.vera` that of `Random.random_op`.  Its declaration is where the operation's signature and its precondition are written; a qualified call `IO.op(...)` is a call of it, reached as a call of any library function is and owing its `requires` as one does (Chapter 6, Section 6.4.2); and it is not a built-in a program calls by its own name (a call `io_op(...)` is refused as a call of an unknown function, E200, a bare call `random_op(...)` as an operation with no handler, E217, and a declaration of that name as a redefinition, E151).  `IO.read_file`, `IO.write_file`, `IO.read_line` and `IO.read_char` are defined so (Section 9.5.1), and so are `Random.random_int`, `Random.random_float` and `Random.random_bool` (Chapter 12, Section 12.4.5).
 
@@ -482,7 +482,7 @@ private fn increment(-> @Unit)
 }
 ```
 
-State is handled by providing an initial value and a handler that manages the mutable cell:
+A handler gives the cell its initial value and manages it. No cell has a default value, so a `handle[State<T>]` without one is refused (`E343`), and a function that leaves `State<T>` unhandled is not run from outside the program (Chapter 7, Section 7.5.1):
 
 ```vera
 private fn run_increment(@Unit -> @Int)
@@ -741,7 +741,7 @@ Section 13.7 states where a WASI component's host answers otherwise.
 ![The vera serve request lifecycle: the host owns the accept loop, marshals each request into a Request value, calls the contract-checked handler on a fresh module instance, and turns the returned Response into the HTTP response; traps answer 500 with the diagnostic.](../assets/diagrams/httpserver-lifecycle.svg)
 
 - Routing is ordinary pattern matching on the request fields.
-- Per-request effects compose in the row: `effects(<HttpServer, State<Int>>)`.
+- `State<T>` is per request: a `handle` that uses a cell handles it in its own body (`handle[State<Int>](@Int = 0) { ... }`). `vera serve` refuses one whose row names `State<T>`, whose cell nothing has given a value (`E914`).
 - Request handling is sequential.
 - Native-only: the serve driver is part of the reference (wasmtime) runtime; the browser runtime does not serve HTTP (documented divergence, §12).
 

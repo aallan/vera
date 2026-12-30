@@ -174,14 +174,18 @@ If both branches have type `Unit`, the `(result ...)` annotation is omitted.
 
 ### 11.3.6 Let Bindings and Blocks
 
-`LetStmt` allocates a new WASM local, evaluates the initialiser, and stores it:
+`LetStmt` evaluates the initialiser and stores it in a WASM local:
 
 ```wat
 [initialiser]
 local.set $N
 ```
 
-The new local is registered in the `WasmSlotEnv` so subsequent `SlotRef` nodes resolve to the correct local index.
+The local is registered in the `WasmSlotEnv` so subsequent `SlotRef` nodes resolve to the correct local index.
+
+Translation gives each value, a `let`'s or a temporary's, a number of its own. When the text of a declaration, a lifted closure or a derived `show` or `hash` is complete, the compiler renumbers its locals by where each value is live, so two values of one WASM type share a local when neither is live while the other is. The number of locals such a function declares therefore follows the number of values it holds at once, not the number it computes. A parameter keeps its index and its local. The renumbering changes the operand of `local.get`, `local.set` and `local.tee` and nothing else.
+
+The compiler then checks every function it renumbered: on every path, each `local.get` reads a value that some instruction wrote, and the value it read under the original numbers. A function that fails the check is a compiler defect reported as `E699`, and no module is produced.
 
 `Block` compiles each statement sequentially, then compiles the final expression. `ExprStmt` (side-effect statements like `IO.print(...)`) compile the expression and add `drop` if it produces a value.
 
@@ -242,7 +246,7 @@ Functions declared in `where` blocks are compiled as module-level WASM functions
 
 ### 11.4.4 Exported Functions
 
-All compiled `public` top-level functions are exported from the WASM module. `private` functions and where-block functions are internal (not exported).
+All compiled `public` top-level functions are exported from the WASM module, except one that leaves `State<T>` unhandled (Chapter 12, Section 12.3.3). `private` functions and where-block functions are internal (not exported).
 
 ## 11.5 String Pool
 
@@ -311,7 +315,7 @@ global.set $state_Int   ;; put(x), with x on the stack
 
 The global holds the current cell, the innermost handler's. A handler keeps the value it replaces in a local of its own function and puts it back when it ends (Section 11.11.1). A function that declares `State<T>` in its effect row reads and writes the same global, whichever function's handler set it.
 
-A scalar cell (`State<Int>`, `State<Nat>`, `State<Bool>`, `State<Byte>`, `State<Float64>`) has its own WASM type, and a compound, `data`, `Map` or function-valued cell (`State<Option<Int>>`, `State<Map<String, Int>>`) is an `i32`, a heap pointer, whose global is a root of the garbage collector (Chapter 12, Section 12.5.4). A global starts at zero. Its export is named `vera.state.` and the name of the cell's type, and Chapter 12, Section 12.4.2 states that name and how a host reads and sets the global. A row with several effects (`effects(<State<Int>, IO>)`) uses the globals of its cells beside the imports of its other effects.
+A scalar cell (`State<Int>`, `State<Nat>`, `State<Bool>`, `State<Byte>`, `State<Float64>`) has its own WASM type, and a compound, `data`, `Map` or function-valued cell (`State<Option<Int>>`, `State<Map<String, Int>>`) is an `i32`, a heap pointer, whose global is a root of the garbage collector (Chapter 12, Section 12.5.4). WebAssembly requires an initialiser on a global, and the `const 0` there is no value of the cell, which has none until a handler sets it (Chapter 7, Section 7.5.1). Its export is named `vera.state.` and the name of the cell's type, and Chapter 12, Section 12.4.2 states that name. A row with several effects (`effects(<State<Int>, IO>)`) uses the globals of its cells beside the imports of its other effects.
 
 ## 11.8 Runtime Contract Insertion
 
@@ -546,7 +550,7 @@ The `handle[Effect<T>]` expression compiles effect handlers to WASM. `State<T>` 
 A `handle[State<T>](@T = init) { clauses } in { body }` expression compiles to:
 
 1. **Save the enclosing cell**: compile the `init` expression, which belongs to the enclosing scope, then read the cell's global into a local, the enclosing handler's value. Where the cell holds a heap pointer, push the local onto the shadow stack (Chapter 12, Section 12.5.4)
-2. **Initialise state**: set the global to the `init` value, or to zero for a handler with no state
+2. **Initialise state**: set the global to the `init` value
 3. **Compile body**: with `get`/`put` mapped to `global.get`/`global.set` of the cell, and each operation's clause inlined at its call (Section 11.11.2)
 4. **Restore the enclosing cell**: set the global back to the saved local on each way out of the body. At the body's end, the handle expression evaluates to the body's final expression. An exception that leaves the body is caught by a `try_table` around it, whose one clause is `catch_all_ref`: the handler restores the cell and throws the same exception on with `throw_ref`
 
@@ -711,7 +715,7 @@ The compilation process:
 
 **Cross-module generics** ([#774](https://github.com/aallan/vera/issues/774)): an imported `public forall<…>` function is *not* compiled verbatim (a generic body has no single WASM representation). Instead the **importer monomorphizes it** at its own call sites (the instances are derived from the checker's instantiations as for its local generics, §11.4.1) and emits the concrete clones into its own flat module. A clone whose contract is not statically discharged at its instantiation carries the usual Tier-3 runtime guard, so it is sound at run. This holds for both the bare call form and the module-qualified form (`m::gid(...)`). When a local *non-generic* function shadows the imported generic's bare name (§8.5.2), the bare name keeps resolving to the local; only the module-qualified call reaches the module's generic (its clone is emitted under a distinct `mod$…` name). Code generation and the verifier read one instance set, derived once from the checker's instantiations, so a cross-module clone is never emitted un-verified, including one an imported module's own body instantiates, through a call qualified in that module's source. A clone is measured and compiled in the namespace that declared its generic (the prelude's for a prelude combinator, the defining module's for a module's generic), so the names its own source writes mean what they mean there; its type arguments come from the namespace that instantiated it, and are spelled there before they name the clone: an alias resolved to its target, a refinement reduced to its base, a data type by its name. The data types they name are members of the clone's namespace while it is measured, so a generic instantiated at a type its declaring namespace neither declares nor imports has the same representation as at the call.
 
-Imported functions are **not** exported from the WASM module; only the importing program's `public` functions are exports.
+Imported functions are **not** exported from the WASM module; only the importing program's `public` functions are exports, except one that leaves `State<T>` unhandled (Chapter 12, Section 12.3.3).
 
 **Same-named declarations**: two declarations of one name in different namespaces have two link names, so they never contend for a symbol or a layout, whatever they are and whatever each namespace can name: two modules' functions are `mod$liba$pick` and `mod$libb$pick`, and two modules' `data Shape` are `mod$liba$Shape` and `mod$libb$Shape`, each with its own layout and its own constructors, with the entry file's `Shape` beside them a third. What the language refuses is refused at check, in the namespace that holds it: a name two imports supply (§8.5.2.2, E155/E156/E157), and a value of one declaration's type that reaches code expecting another's, an ordinary type mismatch whose message names both owners (§8.5.4). The prelude's names are reserved (§8.4.1, E151/E158), so no declaration shares one. A diagnostic, a runtime message and a trap frame show a declaration by the name it is declared under, and a type qualified by its module (`liba.Shape`) where two would read alike.
 
