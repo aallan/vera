@@ -50,6 +50,13 @@ failures pass (:func:`passes`), and tries such a read again, up to
 :data:`TRIES` times, :data:`WAIT` seconds apart.  A read that fails for a
 reason that stays, or on its last try, leaves the run alone.
 
+What sorts a failure is the status line `gh api --include` prints before an
+answer's body (:func:`split`), never the text of the message, which GitHub's
+answer writes.  A failure with no status line had no answer, and is taken to
+pass.  That is the safe way for both kinds of call: a read changes nothing on
+GitHub and its tries are bounded, and a request for the re-run without an
+answer may have started it, so it must not be taken for a refusal.
+
 The request for the re-run is not a read, and is made once.  One that fails
 for a reason that stays (a refusal) started nothing.  One that fails for a
 reason that passes may have started the re-run before its answer was lost,
@@ -57,8 +64,8 @@ and asking again could start a second, so the script reads the run's latest
 attempt instead: a later attempt than the one that completed is the re-run,
 and without one the script fails and leaves the run to a person.
 
-The script ends whatever GitHub does.  No read starts later than
-:data:`BUDGET` seconds after the first, so the reads end within
+The script ends whatever GitHub does.  No read before the request starts
+later than :data:`BUDGET` seconds after the first, so they end within
 ``BUDGET + TIMEOUT``; the request takes at most ``TIMEOUT``; and the read
 after a failed request starts ``WAIT`` later and takes at most
 ``TRIES * TIMEOUT + (TRIES - 1) * WAIT``.  That is :data:`WORST_CASE`, 3,160
@@ -126,18 +133,19 @@ TRIES = 8
 #: seconds to come, and reads 20 seconds apart failed and succeeded by turns.
 WAIT = 20
 
-#: The seconds after the first read in which another try may start, over all
-#: the reads: a run has one read of annotations for each job that may have
-#: been dropped, so the tries of one read do not bound them all.
+#: The seconds after the first read in which another may start, over all the
+#: reads before the request: a run has one read of annotations for each job
+#: that may have been dropped, so the tries of one read do not bound them all.
+#: The read after a failed request starts a budget of its own.
 BUDGET = 1800
 
 #: The longest the script's calls and waits can take, in seconds: the reads,
 #: the request, and the read after a request that failed.
 WORST_CASE = (BUDGET + TIMEOUT) + TIMEOUT + WAIT + (TRIES * TIMEOUT + (TRIES - 1) * WAIT)
 
-#: The status in what `gh` prints of an answer that is an error:
-#: ``gh: Server Error (HTTP 502)``.
-_STATUS = re.compile(r"\bHTTP ([1-5][0-9]{2})\b")
+#: The line `gh api --include` begins an answer's headers with:
+#: ``HTTP/2.0 502 Bad Gateway``.
+_STATUS = re.compile(r"HTTP/[0-9.]+ ([1-5][0-9]{2})\b")
 
 #: `gh`'s exit status when it has no token to send.
 _NO_TOKEN = 4
@@ -180,7 +188,12 @@ class Decision(NamedTuple):
 
 
 class ApiError(Exception):
-    """A GitHub API call failed or answered with something unreadable."""
+    """A GitHub API call failed or answered with something unreadable.  Its
+    status is the failed answer's, or None where no status line came."""
+
+    def __init__(self, text: str, status: int | None = None) -> None:
+        super().__init__(text)
+        self.status = status
 
 
 class NotSent(ApiError):
@@ -321,14 +334,14 @@ def _listing(text: str) -> list[object]:
 
 
 def passes(error: ApiError) -> bool:
-    """Whether a failed call may succeed if it is made again.  An answer that
-    is an error passes when its status is 5xx, and no other status does.  A
-    call without a status passes (it ran out of time, its connection did not
-    open or broke, or `gh` could not read the body), unless `gh` never sent it."""
+    """Whether a failed call may succeed if it is made again.  A 5xx answer
+    passes, and so does a 2xx one `gh` could not read; no other status does.
+    A failure without a status passes (the call ran out of time, or its
+    connection did not open or broke), unless `gh` never sent the call: the
+    module's docstring says why that is the safe way."""
     if isinstance(error, NotSent):
         return False
-    status = _STATUS.search(str(error))
-    return status is None or status[1].startswith("5")
+    return error.status is None or error.status // 100 in (2, 5)
 
 
 class Reads:
@@ -367,22 +380,48 @@ class Reads:
         raise ApiError(f"{error} (read {tried} times)")
 
 
+def split(output: str) -> tuple[int | None, str]:
+    """The status and the bodies in what `gh api --include` printed: for each
+    page a status line, its headers, a blank line and the body.
+
+    The status is the first that is not 2xx, or else the last.  No body can
+    change it.  Each page before the failed one is there as the JSON `--jq`
+    writes, which begins no line with a status line, and the failed page's
+    own status line comes before its body."""
+    status, bodies, in_headers = None, [], False
+    for line in output.split("\n"):
+        if in_headers:
+            in_headers = line != ""
+        elif found := _STATUS.match(line):
+            in_headers = True
+            if status is None or status // 100 == 2:
+                status = int(found[1])
+        else:
+            bodies.append(line)
+    return status, "\n".join(bodies)
+
+
 def gh(*args: str) -> str:
-    """`gh api` with these arguments, its output, or ApiError.  The arguments
-    go to the process as a list, through no shell."""
-    command = ["gh", "api", *args]
+    """`gh api` with these arguments, its answer's body, or ApiError.  The
+    arguments go to the process as a list, through no shell."""
+    shown = f"`gh api {' '.join(args)}`"
     try:
+        # A byte that is no UTF-8 is replaced, so that it cannot hide the status.
         result = subprocess.run(
-            command, capture_output=True, text=True, encoding="utf-8", check=False, timeout=TIMEOUT,
+            ["gh", "api", "--include", *args], capture_output=True, text=True, encoding="utf-8",
+            errors="replace", check=False, timeout=TIMEOUT,
         )
     except OSError as exc:
-        raise NotSent(f"`{' '.join(command)}` did not run: {exc}") from None
-    except (subprocess.SubprocessError, UnicodeDecodeError) as exc:
-        raise ApiError(f"`{' '.join(command)}` gave no answer: {exc}") from None
+        raise NotSent(f"{shown} did not run: {exc}") from None
+    except subprocess.SubprocessError as exc:
+        raise ApiError(f"{shown} gave no answer: {exc}") from None
+    if result.returncode == _NO_TOKEN:
+        raise NotSent(f"{shown} was not sent: {result.stderr.strip()}")
+    status, body = split(result.stdout)
     if result.returncode != 0:
-        kind = NotSent if result.returncode == _NO_TOKEN else ApiError
-        raise kind(f"`{' '.join(command)}` failed: {result.stderr.strip() or result.returncode}")
-    return result.stdout
+        came = f" with HTTP {status}" if status else ""
+        raise ApiError(f"{shown} failed{came}: {result.stderr.strip() or result.returncode}", status)
+    return body
 
 
 def _lines(text: str) -> list[object]:
