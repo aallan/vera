@@ -400,10 +400,10 @@ TEXT: dict[str, str] = {
         "update every use of it. If you meant the built-in 'Array', use "
         "it directly instead of declaring it."),
     "E158.8": (
-        "'MdBlock' is a reserved built-in type name, so it cannot be "
+        "'MdBlock' is a reserved prelude type name, so it cannot be "
         "declared as a data type. | Rename the data type to a name no "
         "prelude or built-in type uses (for example 'MyMdBlock'), and "
-        "update every use of it. If you meant the built-in 'MdBlock', use"
+        "update every use of it. If you meant the prelude 'MdBlock', use"
         " it directly instead of declaring it."),
     "E158.9": (
         "'Int' is a reserved built-in type name, so it cannot be declared"
