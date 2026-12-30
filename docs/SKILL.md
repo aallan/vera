@@ -980,12 +980,12 @@ json_type(@Json.0)                               -- returns String ("null"/"bool
 Pattern match on `Json` constructors to extract values:
 
 ```vera
-match json_parse("{\"x\":42}") {
+match json_parse("{\"x\":42.7}") {
   Err(@String) -> Err(@String.0),
   Ok(@Json) -> match json_get(@Json.0, "x") {
     None -> Err("missing x"),
     Some(@Json) -> match @Json.0 {
-      JNumber(@Float64) -> Ok(float_to_int(@Float64.0)),
+      JNumber(@Float64) -> Ok(@Float64.0),
       _ -> Err("x is not a number")
     }
   }
@@ -1013,16 +1013,28 @@ json_get_int(@Json.0, "age")       -- Option<Int>
 json_get_array(@Json.0, "tags")    -- Option<Array<Json>>
 ```
 
-`json_as_int` gives `Some(n)` exactly when the JSON value is a number equal to the `Int` `n`, and `None` otherwise. It never traps and never converts (no clamp, no truncation, no NaN to 0), so `json_get_int` gives `None` for `{"score": 82.5}`. To drop a fraction, write the conversion: `json_get_number`, then `float_to_int`. `None` means either that the value is not a number or that no `Int` equals it; to tell these apart, match on the JSON value first. A JSON number is a `Float64`, so an integer above 2^53 in JSON text is rounded when the text is parsed, before `json_as_int` reads it.
+`json_as_int` gives `Some(n)` exactly when the JSON value is a number equal to the `Int` `n`, and `None` otherwise. It never traps and never converts (no clamp, no truncation, no NaN to 0), so `json_get_int` gives `None` for `{"score": 82.5}`. To drop a fraction, write the conversion: `json_get_number`, then `float_to_int`. `float_to_int` traps on a number outside the range of `Int`, such as `1e30` (spec §9.6.11), so where a document may hold one, test the number or clamp it first. `None` means either that the value is not a number or that no `Int` equals it; to tell these apart, match on the JSON value first. A JSON number is a `Float64`, so an integer above 2^53 in JSON text is rounded when the text is parsed, before `json_as_int` reads it.
 
-The Layer-2 accessors return `None` both when the field is missing AND when the field is present but of the wrong type, which is what most API-consuming code wants. The example above collapses to:
+The Layer-2 accessors return `None` both when the field is missing AND when the field is present but of the wrong type, which is what most API-consuming code wants. With `json_get_number`, the two-level match above becomes one match. For every document the two give the same `Ok`, or both give an `Err`; the short one has a single message for a missing `x` and for an `x` that is not a number:
+
+```vera
+match json_parse("{\"x\":42.7}") {
+  Err(@String) -> Err(@String.0),
+  Ok(@Json) -> match json_get_number(@Json.0, "x") {
+    Some(@Float64) -> Ok(@Float64.0),
+    None -> Err("x missing or not a number")
+  }
+}
+```
+
+`json_get_int` reads a whole number, so this match gives `Ok(42)`. For `{"x":42.7}` it would give its last `Err`:
 
 ```vera
 match json_parse("{\"x\":42}") {
   Err(@String) -> Err(@String.0),
   Ok(@Json) -> match json_get_int(@Json.0, "x") {
     Some(@Int) -> Ok(@Int.0),
-    None -> Err("x missing or not a whole number")
+    None -> Err("x missing or not an Int")
   }
 }
 ```

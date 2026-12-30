@@ -152,8 +152,9 @@ private fn json_as_bool(@Json -> @Option<Bool>)
   }
 }
 
--- Some(n) exactly when the value is a number equal to the `Int` n: a program
--- that wants a fraction dropped writes json_as_number, then float_to_int.
+-- Some(n) exactly when the value is a number equal to the `Int` n.  A program
+-- that wants a fraction dropped writes json_as_number, then float_to_int, which
+-- traps on a number outside the range of `Int` (spec 9.6.11).
 private fn json_as_int(@Json -> @Option<Int>)
   requires(true)
   ensures(match @Json.0 { JNumber(@Float64) -> @Float64.0 % 1.0 == 0.0 && @Float64.0 >= -9223372036854776000.0 && @Float64.0 < 9223372036854776000.0, _ -> false } == match @Option<Int>.result { Some(@Int) -> true, None -> false })
