@@ -138,9 +138,11 @@ Vera verifies in two implemented tiers, at every call site:
   contract is compiled as a runtime check that traps on violation with the
   contract text.
 - **Unguarded obligations.** The few obligations that are neither proved nor
-  guarded are reported as warnings and counted in neither tier; a `requires` or
-  `assume` that can never hold is refused as an error (`E538`).
+  guarded are disclosed by a diagnostic and counted in neither tier.
   [Spec §6.8.1](spec/06-contracts.md#681-obligation-vocabulary) lists the codes.
+  All are warnings but `E538`, which refuses a function whose own premises the
+  solver finds contradictory
+  ([spec §6.8.2](spec/06-contracts.md#682-premise-consistency)).
 
 **Checking the Tier 3 claims against the module.** A `tier3` status claims that
 the compiled module checks the property. `vera verify` compiles the program in
