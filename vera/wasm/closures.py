@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import ItemsView
 
 from vera import ast, fold, naming, narrowing
 from vera.skip import CodegenInvariantError
@@ -30,6 +31,55 @@ CLOSURE_INDEX_RE = re.compile(r"<closure:(\d+)>")
 def closure_index_token(closure_id: int) -> str:
     """The token `CLOSURE_INDEX_RE` reads back, for *closure_id*."""
     return f"<closure:{closure_id}>"
+
+
+class ClosureSignatures:
+    """The closure signatures of one module, and the one place a signature
+    gets its WAT type name (#2154).
+
+    A signature's content is the text of its WAT function type, such as
+    ``(param i32) (param i64) (result i64)``.  The module's code generator
+    owns the table, and the context of every function and of every lifted
+    closure holds that table itself, never a copy: a name is unique
+    because one table gives it.
+    """
+
+    def __init__(self) -> None:
+        self._names: dict[str, str] = {}
+
+    def name_of(self, content: str) -> str:
+        """The type name of the signature *content*: the one it has, or the
+        next one."""
+        if content not in self._names:
+            self._names[content] = f"$closure_sig_{len(self._names)}"
+        return self._names[content]
+
+    def items(self) -> ItemsView[str, str]:
+        """Each signature's content and name, in the order named."""
+        return self._names.items()
+
+    def kept(
+        self, contents: set[str], named: set[str],
+    ) -> tuple[ClosureSignatures, dict[str, str]]:
+        """The table the module declares: the signatures whose content is
+        in *contents* or whose name is in *named*, named afresh in order,
+        and the new name of each old one.
+
+        A name that two signatures share is refused: the code that spells
+        it does not say which of them it calls through."""
+        table = ClosureSignatures()
+        renamed: dict[str, str] = {}
+        owner: dict[str, str] = {}
+        for content, name in self._names.items():
+            if name in owner:
+                raise CodegenInvariantError(
+                    f"two closure signatures have the one type name {name}: "
+                    f"'{owner[name]}' and '{content}' (#2154)"
+                )
+            owner[name] = content
+            if content in contents or name in named:
+                renamed[name] = table.name_of(content)
+        return table, renamed
 
 
 class ClosuresMixin:
@@ -256,12 +306,8 @@ class ClosuresMixin:
             result_part = ""
         sig_key = f"{param_parts}{result_part}"
 
-        # Register this signature for the codegen to emit as a type decl
-        if sig_key not in self._closure_sigs:
-            sig_name = f"$closure_sig_{len(self._closure_sigs)}"
-            self._closure_sigs[sig_key] = sig_name
-
-        sig_name = self._closure_sigs[sig_key]
+        # The name the module declares this signature's type under
+        sig_name = self._closure_sigs.name_of(sig_key)
         instructions.append(f"call_indirect (type {sig_name})")
         return instructions
 
