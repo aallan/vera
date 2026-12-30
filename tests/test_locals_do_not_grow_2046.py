@@ -585,7 +585,12 @@ def test_a_kind_whose_values_are_live_together_grows_by_the_repeat(
 
 
 def _concrete(base: type[ast.Node]) -> set[type[ast.Node]]:
-    below = {c for sub in base.__subclasses__() for c in _concrete(sub)}
+    """The classes of `vera.ast` below *base* that have none below them.  A
+    class another test declares below a syntax class, to stand for one the
+    grammar may gain, is alive for as long as its worker keeps it and is no
+    part of the syntax tree."""
+    below = {c for sub in base.__subclasses__()
+             if sub.__module__ == ast.__name__ for c in _concrete(sub)}
     return below or {base}
 
 
@@ -596,6 +601,18 @@ def test_every_syntax_class_has_a_row() -> None:
                for c in _concrete(base)}
     assert classes == set(SYNTAX) | set(NO_ROW)
     assert not set(SYNTAX) & set(NO_ROW)
+
+
+def test_repro_a_class_another_test_declares_is_not_a_syntax_class() -> None:
+    """`tests/test_expr_fold.py` declares a contract kind of its own, and the
+    worker that ran it still holds the class when the census runs."""
+
+    class _Stranger(ast.Contract):
+        pass
+
+    assert _Stranger in ast.Contract.__subclasses__()
+    assert _Stranger not in _concrete(ast.Contract)
+    assert _concrete(ast.Contract) <= set(SYNTAX) | set(NO_ROW)
 
 
 # =====================================================================
