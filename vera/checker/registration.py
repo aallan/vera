@@ -320,42 +320,16 @@ class RegistrationMixin:
         # those stays legal (§8.4.1, §8.5.2); declaring the same name twice
         # HERE does not.
         self._ns_ctor_owners: dict[str, str] = {}
-        # #1489: what this namespace declares, known before any of it is
-        # registered, so a signature naming a declaration further down the
-        # file is a forward reference rather than an unknown name.
         # A `data` declaration taking a built-in type's name is refused and
         # never registered (E158, #1563), so its name is the built-in's
-        # everywhere, never a forward reference to a declaration that does
-        # not exist.
-        refused_builtin = (frozenset() if self._prelude_namespace
-                           else frozenset(BUILTIN_TYPE_NAMES))
-        self._forward_type_names = frozenset(
-            tld.decl.name for tld in program.declarations
-            if isinstance(tld.decl, (ast.DataDecl, ast.TypeAliasDecl))
-            and not (isinstance(tld.decl, ast.DataDecl)
-                     and tld.decl.name in refused_builtin)
-        )
-        # Each data type declared here, with its type parameters, which a
-        # type written above the declaration is held to (E133, #1732): the
-        # first declaration's, as a later one of its name is E184.
-        self._forward_data_names: dict[str, tuple[str, ...]] = {}
-        for tld in program.declarations:
-            if (isinstance(tld.decl, ast.DataDecl)
-                    and tld.decl.name not in refused_builtin):
-                self._forward_data_names.setdefault(
-                    tld.decl.name, tuple(tld.decl.type_params or ()))
-        # And the names those declarations take are refused before any of
-        # this namespace resolves (`_refused_type_names`), so an alias or a
-        # signature ABOVE the declaration reads them as one below it does.
+        # everywhere.  The names are taken from the binding before any of
+        # this namespace resolves, so an alias or a signature ABOVE the
+        # declaration reads them as one below it does.
+        assert self._names is not None  # noqa: S101 — bound by `check_program`
+        here = self._namespace_owner()
         self._refused_type_names.update(
-            tld.decl.name for tld in program.declarations
-            if isinstance(tld.decl, ast.DataDecl)
-            and tld.decl.name in refused_builtin
-        )
-        self._forward_effect_names = frozenset(
-            tld.decl.name for tld in program.declarations
-            if isinstance(tld.decl, ast.EffectDecl)
-        )
+            ident.name for ident in self._names.refused_types
+            if ident.owner == here)
         # #1731: every name this namespace declares, which an E154's
         # suggested replacement must not take (`_library_name_suggestion`).
         self._namespace_names = _declared_names(program)
@@ -366,12 +340,6 @@ class RegistrationMixin:
         from vera.registration import NamespaceAliases
         self._ns_aliases = NamespaceAliases.of_program(
             cast("TypeChecker", self), program)
-        # The first declaration of each, for what an E340 at a row naming
-        # one says before the declaration is registered (#1681).
-        self._forward_effect_decls: dict[str, ast.EffectDecl] = {}
-        for tld in program.declarations:
-            if isinstance(tld.decl, ast.EffectDecl):
-                self._forward_effect_decls.setdefault(tld.decl.name, tld.decl)
         # #1433: the first declaration of each name in each of the four
         # top-level namespaces this pass holds (see `_DECL_NAMESPACES`).  The
         # same scope as `_ns_ctor_owners` and for the same reason: `env`
@@ -1750,8 +1718,6 @@ class RegistrationMixin:
             # use of one reports nothing further (the E151 posture).
             self._refused_decl_ids.add(id(decl))
             self._refused_ctor_names.update(c.name for c in decl.constructors)
-            if decl.name in BUILTIN_TYPE_NAMES:
-                self._refused_type_names.add(decl.name)
             return
         self._check_reserved_type_name(decl)
         self._check_reserved_type_params(decl)

@@ -300,7 +300,9 @@ class TestTheInstructionNamesTheCause:
             "mb.vera": _MB_PRIVATE,
             "main.vera": _uses("Nope", "import mb(open, Nope);\n"),
         })
-        assert "import mb(...)" in _diag(out, "E136").rationale
+        # The import is refused for the name, and the use adds nothing (#2050).
+        assert "'Nope'" in _diag(out, "E192").description
+        assert _codes_at(out, "E136") == []
 
     def test_a_name_two_imports_supply(self, tmp_path: Path) -> None:
         shape = "public data Shape {\n  {C}\n}\n"

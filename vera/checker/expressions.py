@@ -48,6 +48,7 @@ from vera.types import (
     FLOAT64,
     FunctionType,
     INT,
+    held_effects,
     is_effect_subtype,
     is_literal_hole,
     is_subtype,
@@ -2514,22 +2515,19 @@ class ExpressionsMixin:
             # predicate whose type's row names an effect: refused here,
             # unless the literal was refused where it is written
             # (`_check_anon_fn`), and held to no row in force.
-            impure = (self._impure_in_predicate(pred_ty.effect.effects)
-                      if isinstance(pred_ty.effect, ConcreteEffectRow) else None)
+            impure = self._impure_in_predicate(held_effects(pred_ty.effect))
             if impure is not None and id(expr.predicate) not in self._impure_literals:
                 self._refuse_impure_predicate(
                     expr, f"The {form} quantifier", f"the {form}", impure)
             return
         effect = pred_ty.effect
-        if isinstance(effect, ConcreteEffectRow):
-            for ei in effect.effects:
-                self._effect_ops_used.add(ei.name)
+        performed = held_effects(effect)
+        self._effect_ops_used.update(ei.name for ei in performed)
         row = self.env.current_effect_row
         if row is None or is_effect_subtype(effect, row):
             return
         allowed = row.effects if isinstance(row, ConcreteEffectRow) else frozenset()
-        missing = (effect.effects - allowed
-                   if isinstance(effect, ConcreteEffectRow) else frozenset())
+        missing = performed - allowed
         target, declared = self._row_owner or (
             "the enclosing function's effects clause", row)
         entries = (declared.effects if isinstance(declared, ConcreteEffectRow)

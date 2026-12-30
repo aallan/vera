@@ -309,7 +309,7 @@ def test_a_modules_generic_names_its_own_and_its_callers_cells(
               forall="forall<T> ", vis="public"), encoding="utf-8")
     main = tmp_path / "main.vera"
     main.write_text(
-        "import lib(Box, B, both);\n\ntype P = { @Int | @Int.0 > 0 };\n\n"
+        "import lib(Box, both);\n\ntype P = { @Int | @Int.0 > 0 };\n\n"
         + _main(_state("Box", "B(1)", "let @Int = " + _state(
             "P", "2", "let @P = 9; both(@P.0); get(())")
             + "; match get(()) { B(@Int) -> string_concat("
