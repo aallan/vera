@@ -29,7 +29,7 @@ from functools import lru_cache
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, NamedTuple, cast
 from typing import TypeVar as _TypeVar
 
-from vera import ast, binders, carriers, fold, narrowing, naming
+from vera import ast, binders, carriers, fold, narrowing, naming, waiting
 from vera.callgraph import CallGraph, computation_calls
 from vera.environment import AdtInfo, ConstructorInfo, FunctionInfo, TypeEnv
 from vera.monomorphize import collect_nested_generic_decls
@@ -82,6 +82,7 @@ from vera.smt import (
     strip_refinements,
 )
 from vera.lowering import tail_resume_arg
+from vera.waiting import WatchedSolver
 from vera.types import (
     BOOL,
     BYTE,
@@ -3065,6 +3066,9 @@ class ContractVerifier:
         # #1858: and let a refuted call ask for E501's clause in the entry's
         # terms where it is refuted, under the call's own premises.
         smt._violation_clause_hook = self._call_violation_clause
+        # #2145: and say which call's precondition a question is about.
+        # Reads this verifier's live scope, so safe on the warm (shared) smt.
+        smt._about_call_hook = self._about_call
         # #1525: a construction is a term of the sort of the type the checker
         # gave it, and an opaque stand-in of its recorded type's.  Stateless
         # (reads the live `_instance_subst` per clone), so safe on the warm
@@ -3758,7 +3762,9 @@ class ContractVerifier:
         the left one (§4.6, #1501).
         """
         for site in refinement_declarations(program):
-            self._verify_refinement_predicate(site)
+            name = getattr(site.owner, "name", "")
+            with self._asking_of(name, site.node):
+                self._verify_refinement_predicate(site)
 
     def _verify_refinement_predicate(
         self, site: RefinementDeclaration,
@@ -5055,7 +5061,9 @@ class ContractVerifier:
         try:
             self._fn_frames.append(frame)
             try:
-                self._verify_fn_contracts(decl, parent_where_group, enclosing)
+                with self._asking_of(decl.name, decl):
+                    self._verify_fn_contracts(
+                        decl, parent_where_group, enclosing)
                 # Its last step verified the `where` helpers, each under
                 # the helper's own scope.  What follows records this
                 # function's rows, so the scope is this function's again.
@@ -5578,7 +5586,8 @@ class ContractVerifier:
                     continue
 
                 # Check: assumptions ==> postcondition
-                smt_result = smt.check_valid(z3_post, assumptions)
+                with self._about("ensures", contract):
+                    smt_result = smt.check_valid(z3_post, assumptions)
 
                 if smt_result.status == "verified":
                     self._record_obligation(
@@ -5694,36 +5703,37 @@ class ContractVerifier:
 
                     reason=self._refined_bail_reason(ret_type, body_expr))
             else:
-                ret_result = smt.check_valid(goal, list(assumptions))
-                if ret_result.status == "verified":
-                    self._record_obligation(
-                        decl.name, "refine_bind", ret_node, "verified")
-                elif ret_result.status == "violated":
-                    self._record_obligation(
-                        decl.name, "refine_bind", ret_node, "violated",
-                        error_code="E505",
-                        counterexample=ret_result.counterexample,
-                    )
-                    self._report_refined_binding(
-                        decl, ret_node, ret_type, "return type",
-                        ret_result.counterexample,
-                        refuted=ret_result.refuted,
-                        clause=self._refined_clause(
-                            smt, ret_type, ret_node, goal, assumptions,
-                            ret_result.counterexample, slot_env),
-                    )
-                else:
-                    # No verdict: the solver declined to decide, or — #1199 —
-                    # the only countermodel ran over an opaque effect-op
-                    # stand-in, which refutes nothing the effect actually
-                    # produces.  Both demote to the guarded Tier-3 leg rather
-                    # than claiming a definite E505; which one it was decides
-                    # what the disclosure says (#1251).
-                    self._record_refined_bind_tier3(
-                        decl, ret_node, "return type",
+                with self._about("refine_bind", ret_node):
+                    ret_result = smt.check_valid(goal, list(assumptions))
+                    if ret_result.status == "verified":
+                        self._record_obligation(
+                            decl.name, "refine_bind", ret_node, "verified")
+                    elif ret_result.status == "violated":
+                        self._record_obligation(
+                            decl.name, "refine_bind", ret_node, "violated",
+                            error_code="E505",
+                            counterexample=ret_result.counterexample,
+                        )
+                        self._report_refined_binding(
+                            decl, ret_node, ret_type, "return type",
+                            ret_result.counterexample,
+                            refuted=ret_result.refuted,
+                            clause=self._refined_clause(
+                                smt, ret_type, ret_node, goal, assumptions,
+                                ret_result.counterexample, slot_env),
+                        )
+                    else:
+                        # No verdict: the solver declined to decide, or — #1199 —
+                        # the only countermodel ran over an opaque effect-op
+                        # stand-in, which refutes nothing the effect actually
+                        # produces.  Both demote to the guarded Tier-3 leg rather
+                        # than claiming a definite E505; which one it was decides
+                        # what the disclosure says (#1251).
+                        self._record_refined_bind_tier3(
+                            decl, ret_node, "return type",
 
-                        reason=self._undecided_reason(
-                            ret_result.status))
+                            reason=self._undecided_reason(
+                                ret_result.status))
 
         # 7d. #758: a bare @Int body narrowing into a @Nat return can be
         #     negative — `to_nat(@Int -> @Nat) { @Int.0 }` verified clean yet
@@ -5824,7 +5834,7 @@ class ContractVerifier:
                     decl, contract, smt, slot_env, assumptions)
                 verdict = (
                     "undecided" if group_decls is None
-                    else self._verify_decreases(
+                    else self._decreases_verdict(
                         decl, contract, smt, slot_env, group_decls))
                 # #1480: the two translations above re-read the measure —
                 # at entry, which step 4c already obligated, and at EVERY
@@ -5886,9 +5896,11 @@ class ContractVerifier:
         #     reported means anything, so the whole slice is demoted.  Runs
         #     before step 9 so a `where` helper's own obligations are outside
         #     the slice and get their own verdict.
-        self._enforce_premise_consistency(
-            decl, smt, obl_start, contract_premises, assumed_premises,
-        )
+        with self._about("premises", self._premise_site(
+                decl, assumed=bool(assumed_premises))):
+            self._enforce_premise_consistency(
+                decl, smt, obl_start, contract_premises, assumed_premises,
+            )
 
         # 9. Verify where-block functions
         if decl.where_fns:
@@ -6004,7 +6016,7 @@ class ContractVerifier:
         budget to be told so.  The gate lives in
         :py:meth:`_enforce_premise_consistency`.
         """
-        probe = z3.Solver()
+        probe = WatchedSolver()
         probe.set("timeout", smt._timeout_ms)
         kept: list[object] = []
         totality: list[tuple[object, str]] = []
@@ -6431,7 +6443,7 @@ class ContractVerifier:
         only ever reached when the full set already failed, and its answer
         decides which of two very different things the reader is told.
         """
-        probe = z3.Solver()
+        probe = WatchedSolver()
         probe.set("timeout", smt._timeout_ms)
         for fact in (*contract, *assumed):
             probe.add(fact)
@@ -7686,6 +7698,15 @@ class ContractVerifier:
             and o.file == self._current_file
             for o in self.obligations
         )
+
+    def _decreases_verdict(
+        self, decl: ast.FnDecl, contract: ast.Decreases, smt: SmtContext,
+        slot_env: SlotEnv, group_decls: dict[str, ast.FnDecl],
+    ) -> Literal["verified", "ended", "undecided"]:
+        """:meth:`_verify_decreases`, whose queries are about *contract*."""
+        with self._about("decreases", contract):
+            return self._verify_decreases(
+                decl, contract, smt, slot_env, group_decls)
 
     def _verify_decreases(
         self,
@@ -9281,7 +9302,8 @@ class ContractVerifier:
         # at that point too: what its translation learns (an array literal's
         # length, a callee's `ensures`) is stamped where it is learned, and
         # the query reads nothing stamped later.
-        with smt.at_row(node, inclusive=True):
+        with self._deciding(
+                smt, row.kind, node, inclusive=True):
             projected = (None if val is None
                          else _project_components(val, steps))
             # The row's refinement as the checker recorded it, read over the
@@ -10537,6 +10559,52 @@ class ContractVerifier:
             violation, list(assumptions),
             in_range=in_range).status != "verified"
 
+    @contextlib.contextmanager
+    def _deciding(
+        self, smt: SmtContext, kind: ObligationKind, node: ast.Node, *,
+        inclusive: bool,
+    ) -> Iterator[None]:
+        """Decide the *kind* row at *node* in the block: its queries are made
+        at the row's point (`SmtContext.at_row`), and are about it."""
+        with self._about(kind, node), smt.at_row(node, inclusive=inclusive):
+            yield
+
+    def _about(
+        self, kind: waiting.AskedKind, node: ast.Node,
+    ) -> contextlib.AbstractContextManager[None]:
+        """The scope of what the solver is asked of the *kind* obligation at
+        *node* (#2145), which stands where its record does
+        (:meth:`_record_obligation`)."""
+        site = _site_span(self._evaluation_site(node))
+        return waiting.about(
+            kind, self._current_file, site.line if site else 0)
+
+    def _about_call(
+        self, precondition: ast.Contract, call: ast.Node,
+    ) -> contextlib.AbstractContextManager[None]:
+        """The scope of what the solver is asked of *precondition* at *call*:
+        the call's own obligation, where it has one.  A call in a callee's
+        contract or in a refinement predicate has none here
+        (:meth:`_record_call_obligations`), so what is asked of it is part of
+        what it is translated for."""
+        if (self._repeats_predicate_call(call)
+                or self._call_pre_rows(precondition, call) == []):
+            return contextlib.nullcontext()
+        return self._about("call_pre", call)
+
+    @contextlib.contextmanager
+    def _asking_of(self, name: str, node: ast.Node) -> Iterator[None]:
+        """The solver is asked, in the block, about the declaration *name*,
+        as the program writes the name (:meth:`displayed`)."""
+        if self._linked is not None and "$" in name:
+            from vera.binding import display_link_names
+            [name] = display_link_names([name], self._fn_source_names())
+        span = _site_span(node)
+        with waiting.asking(waiting.Asked(
+                name, "body", self._current_file, span.line if span else 0,
+                self.timeout_ms)):
+            yield
+
     def _check_subtraction_obligation(
         self,
         decl: ast.FnDecl,
@@ -10553,7 +10621,8 @@ class ContractVerifier:
         ``smt._path_conditions`` are picked up automatically by
         :py:meth:`SmtContext.check_valid`.
         """
-        with smt.at_row(expr, inclusive=False):  # #1925
+        with self._deciding(
+                smt, "nat_sub", expr, inclusive=False):  # #1925
             lhs = smt.translate_expr(expr.left, slot_env)
             rhs = smt.translate_expr(expr.right, slot_env)
             if lhs is None or rhs is None:  # standard path under the #779 empty env
@@ -10632,7 +10701,8 @@ class ContractVerifier:
         Path conditions in ``smt._path_conditions`` are picked up
         automatically by :py:meth:`SmtContext.check_valid`.
         """
-        with smt.at_row(expr, inclusive=False):  # #1925
+        with self._deciding(
+                smt, "div_zero", expr, inclusive=False):  # #1925
             # Float division (Real-sorted) does not trap on a zero divisor —
             # `f64.div` yields inf/NaN.  Exempt it up front by the divisor's
             # *resolved type*, BEFORE the None / opaque-shadow recordings below: an
@@ -10722,7 +10792,8 @@ class ContractVerifier:
         predicate falls to Tier 3, as does solver `unknown` on either check —
         so this kind never records `timeout` (both fold into `tier3_runtime`).
         """
-        with smt.at_row(expr, inclusive=False):  # #1925
+        with self._deciding(
+                smt, "assert", expr, inclusive=False):  # #1925
             pred = smt.translate_expr(expr.expr, slot_env)
             if pred is None or pred.sort() != z3.BoolSort():
                 # Untranslatable / non-Bool predicate — the runtime trap is the
@@ -10816,7 +10887,8 @@ class ContractVerifier:
         itself references ``array_length(...)`` (its absence can only push
         toward Tier 3, never a false E527).
         """
-        with smt.at_row(expr, inclusive=False):  # #1925
+        with self._deciding(
+                smt, "index_bounds", expr, inclusive=False):  # #1925
             coll = smt.translate_expr(expr.collection, slot_env)
             idx = smt.translate_expr(expr.index, slot_env)
             if (coll is None or idx is None
@@ -10952,7 +11024,8 @@ class ContractVerifier:
         ``let`` that rebound a stale outer slot), also falls to Tier 3 — its
         value is unknown, so neither a Tier-1 discharge nor a false E528.
         """
-        with smt.at_row(expr, inclusive=False):  # #1925
+        with self._deciding(
+                smt, "int_overflow", expr, inclusive=False):  # #1925
             # #1417 / R-1412 F5: fails CLOSED, like its caller and like the
             # emitter.  Returning here on an unclassified pair dropped the
             # obligation for exactly the site codegen now guards, which is the
@@ -11011,7 +11084,8 @@ class ContractVerifier:
         exclude that pair (a positive divisor, a dividend above
         ``INT_MIN``), refuted (E528) where they force it, else the runtime
         check guards it."""
-        with smt.at_row(expr, inclusive=False):  # #1925
+        with self._deciding(
+                smt, "int_overflow", expr, inclusive=False):  # #1925
             left = smt.translate_expr(expr.left, slot_env)
             right = smt.translate_expr(expr.right, slot_env)
             if (left is None or right is None
@@ -11091,7 +11165,8 @@ class ContractVerifier:
         (:data:`_FLOAT_CONVERSIONS`), and *call* is where the site is
         located.
         """
-        with smt.at_row(call, inclusive=False):  # #1925
+        with self._deciding(
+                smt, "float_to_int_domain", call, inclusive=False):  # #1925
             spec = _FLOAT_CONVERSIONS[conversion]
             x = smt.translate_expr(arg, slot_env)
             if not isinstance(x, z3.FPRef):
@@ -11492,7 +11567,8 @@ class ContractVerifier:
         ``smt._path_conditions`` are folded in automatically by
         :py:meth:`SmtContext.check_valid`.
         """
-        with smt.at_row(value_node, inclusive=True):  # #1925
+        with self._deciding(
+                smt, "nat_bind", value_node, inclusive=True):  # #1925
             val = smt.translate_expr(value_node, slot_env)
             if val is None:
                 self._record_nat_bind_tier3(
@@ -11572,7 +11648,8 @@ class ContractVerifier:
         this method's accounting is purely the static verdict.  *node*
         gives the diagnostic location.
         """
-        with smt.at_row(node, inclusive=True):  # #1925
+        with self._deciding(
+                smt, "nat_bind", node, inclusive=True):  # #1925
             obligation = term >= 0  # type: ignore[operator]
             # #1928: as a `nat_sub` row, the whole guard.
             result = smt.check_valid(
@@ -11677,7 +11754,8 @@ class ContractVerifier:
         ``tier3``, and :meth:`_settle_rows` discloses it where the row has no
         check.
         """
-        with smt.at_row(value_node, inclusive=True):  # #1925
+        with self._deciding(
+                smt, "refine_bind", value_node, inclusive=True):  # #1925
             val = smt.translate_expr(value_node, slot_env)
             if val is None:
                 self._record_refined_bind_tier3(
@@ -12997,7 +13075,8 @@ class ContractVerifier:
         """The nested refinements of a value at its target
         (:meth:`_nested_refinement_discharge`), then the ``Nat`` components
         no refinement states (:meth:`_discharge_boundary_components`)."""
-        with smt.at_row(value_node, inclusive=True):  # #1925
+        with self._deciding(
+                smt, "refine_bind", value_node, inclusive=True):  # #1925
             self._nested_refinement_discharge(
                 decl, value_node, formal_ty, smt, slot_env, assumptions,
                 site=site, callee=callee)
@@ -13622,7 +13701,8 @@ class ContractVerifier:
 
                 reason=self._refined_bail_reason(ret_type, body_expr))
             return
-        result = smt.check_valid(goal, list(assumptions), own=body_expr)
+        with self._about("refine_bind", decl.body):
+            result = smt.check_valid(goal, list(assumptions), own=body_expr)
         if result.status == "verified":
             self._record_obligation(
                 decl.name, "refine_bind", decl.body, "verified")
@@ -13675,7 +13755,8 @@ class ContractVerifier:
         never restated here.  *node* gives the diagnostic
         location.
         """
-        with smt.at_row(node, inclusive=True):  # #1925
+        with self._deciding(
+                smt, "refine_bind", node, inclusive=True):  # #1925
             goal = self._translate_refined_predicate(smt, refined_ty, term)
             if goal is None:
                 self._record_refined_bind_tier3(

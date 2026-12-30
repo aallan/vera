@@ -7,6 +7,7 @@ command line is read against and the usage text (`USAGE`, `vera
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import sys
@@ -36,6 +37,7 @@ if TYPE_CHECKING:
     from vera.resolver import ResolvedModule
     from vera.tester import FunctionTestResult, TrialResult
     from vera.verifier import VerifyResult
+    from vera.waiting import AskedKind
 
 
 def _is_int_str(s: str) -> bool:
@@ -617,6 +619,57 @@ def cmd_check(
             extra={"slot_environments": []} if explain_slots else None)
 
 
+#: What `_say_still_working` calls each thing the solver is asked about.
+_WAITING_ON: dict[AskedKind, str] = {
+    "requires": "the precondition of",
+    "ensures": "the postcondition of",
+    "decreases": "the termination measure of",
+    "nat_sub": "a `@Nat` subtraction in",
+    "nat_bind": "a `@Nat` narrowing in",
+    "refine_bind": "a refinement narrowing in",
+    "call_pre": "the precondition of a call in",
+    "div_zero": "a division in",
+    "index_bounds": "an array index in",
+    "int_overflow": "the range of arithmetic in",
+    "assert": "an assertion in",
+    "float_to_int_domain": "a float conversion in",
+    "state_decl": "a handler's state in",
+    "body": "the body of",
+    "premises": "whether any input meets the preconditions of",
+    "inputs": "finding test inputs for",
+}
+
+
+def _say_still_working(
+    set_by: str, *, quiet: bool = False,
+) -> contextlib.AbstractContextManager[None]:
+    """Write one line to stderr for each obligation the solver has had for
+    longer than `waiting.NOTICE_AFTER_S`, while it works on it (#2145): THE
+    one place that says how the command line shows it.  *quiet* writes none.
+
+    *set_by* is what sets the budget of the verifier's questions; the budget
+    of the search for test inputs is fixed.  The line is no diagnostic: it
+    has no code, is in no envelope and moves no exit status."""
+    from vera import waiting
+
+    if quiet:
+        return contextlib.nullcontext()
+
+    def tell(wait: waiting.Wait) -> None:
+        asked = wait.asked
+        setter = "" if asked.kind == "inputs" else f"; `{set_by}` sets that limit"
+        with contextlib.suppress(OSError):  # a closed stderr stops no run
+            sys.stderr.write(
+                f"still working: the solver has spent {wait.seconds:.1f} s on "
+                f"{_WAITING_ON[asked.kind]} '{asked.fn_name}' "
+                f"({asked.file or '<unknown>'}, line {asked.line}). That "
+                f"can take several questions of up to "
+                f"{asked.budget_ms / 1000:g} s each{setter}.\n")
+            sys.stderr.flush()
+
+    return waiting.watching(tell)
+
+
 def cmd_verify(path: str, as_json: bool = False, quiet: bool = False,
                timeout_ms: int | None = None, reconcile: bool = True) -> int:
     """Parse, transform, type-check, and verify a .vera file.
@@ -672,7 +725,9 @@ def cmd_verify(path: str, as_json: bool = False, quiet: bool = False,
 
         # Then verify contracts
         typed = build_typed(ast, resolved, artifacts)
-        result = verify(typed, source, file=str(p), timeout_ms=timeout_ms)
+        with _say_still_working("--timeout-ms", quiet=quiet):
+            result = verify(
+                typed, source, file=str(p), timeout_ms=timeout_ms)
 
         errors = [d for d in result.diagnostics if d.severity == "error"]
         warnings = [d for d in result.diagnostics if d.severity == "warning"]
@@ -1824,15 +1879,16 @@ def cmd_test(
             return 1
 
         # Run tests
-        result = run_test(
-            build_typed(ast, resolved, artifacts),
-            source=source,
-            file=str(p),
-            trials=trials,
-            fn_name=fn_name,
-            alias_env=artifacts.alias_env,
-            distrust=distrust,
-        )
+        with _say_still_working("VERA_Z3_TIMEOUT_MS"):
+            result = run_test(
+                build_typed(ast, resolved, artifacts),
+                source=source,
+                file=str(p),
+                trials=trials,
+                fn_name=fn_name,
+                alias_env=artifacts.alias_env,
+                distrust=distrust,
+            )
 
         has_errors = any(d.severity == "error" for d in result.diagnostics)
         s = result.summary

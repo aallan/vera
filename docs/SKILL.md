@@ -1446,6 +1446,9 @@ Fill in real contracts *after* the body type-checks cleanly. Strengthen in this 
 5. If `vera verify` reports a contract will be checked at runtime (Tier 3), the Z3 solver could
    not prove it. Re-run with a larger budget first (`vera verify --timeout-ms 60000 file.vera`);
    if it stays Tier 3, simplify the contract expression.
+   When the solver has worked on one obligation for more than two seconds, `vera verify` writes
+   one `still working:` line to stderr, naming the function and the contract. It is not an error
+   and not in the `--json` output; `--quiet` leaves it out.
 6. Run `vera test` to find counterexamples. If `vera test` reports a failure, the contract is
    reachable and the function body is wrong.
 

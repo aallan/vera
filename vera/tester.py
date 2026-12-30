@@ -17,6 +17,7 @@ spec/00-introduction.md, Section 0.5.6 "Contract-Driven Testing".
 
 from __future__ import annotations
 
+import contextlib
 import re
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
@@ -25,7 +26,7 @@ from typing import TYPE_CHECKING
 
 import z3
 
-from vera import ast, literals, naming
+from vera import ast, literals, naming, waiting
 from vera.binding import BODY_SUFFIX, SYMBOL_PREFIX
 from vera.crossing import CannotCarry
 from vera.errors import Diagnostic, Placed, locate, locate_at
@@ -149,6 +150,9 @@ class TestResult:
 
 # Types we can encode in Z3 for input generation
 _Z3_SUPPORTED = {INT, NAT, BOOL, BYTE, STRING, FLOAT64}
+
+#: The budget of one question of the input search, in milliseconds.
+_INPUTS_TIMEOUT_MS = 5000
 
 # Types that require the raw_args calling convention (String uses i32_pair ABI)
 _NEEDS_RAW = {STRING, FLOAT64}
@@ -315,6 +319,13 @@ class _TestEngine:
 
     def run(self) -> TestResult:
         """Execute the full test pipeline."""
+        # What the solver is asked here is about inputs (#2145), but for the
+        # verifier's questions, each of which says what it is about.
+        with waiting.asking(waiting.Asked(
+                "", "inputs", self.file, 0, _INPUTS_TIMEOUT_MS)):
+            return self._run()
+
+    def _run(self) -> TestResult:
         from vera.codegen import compile as codegen_compile
         from vera.verifier import verify
 
@@ -399,10 +410,11 @@ class _TestEngine:
                 # a constraint the generator cannot honour.  One it would not
                 # honour lets the inputs violate the precondition, and the
                 # entry check that then traps would read as a refuted proof.
-                blockers = _untranslatable_input_constraints(
-                    decl, _get_param_types(decl, self.alias_env),
-                    self.alias_env, typed=self.typed,
-                )
+                with _about_inputs_of(decl):
+                    blockers = _untranslatable_input_constraints(
+                        decl, _get_param_types(decl, self.alias_env),
+                        self.alias_env, typed=self.typed,
+                    )
                 if blockers:
                     category = _UNTRANSLATABLE_CATEGORY
                     reason = _untranslatable_skip_reason(blockers)
@@ -595,9 +607,10 @@ class _TestEngine:
                 # asked for it.
                 inputs = [[]]
             else:
-                inputs, search = _generate_inputs_and_search(
-                    decl, param_types, self.trials, self.alias_env,
-                    typed=self.typed)
+                with _about_inputs_of(decl):
+                    inputs, search = _generate_inputs_and_search(
+                        decl, param_types, self.trials, self.alias_env,
+                        typed=self.typed)
 
             if inputs is None:  # pragma: no cover — _classify_functions filters unsupported types
                 # pragma: no mutate start — unreached: _classify_functions skips an unencodable parameter first; no test reaches these lines (line coverage with test contexts over every test file that runs the tester or imports vera.tester)
@@ -1468,11 +1481,12 @@ def _assume_on_arguments(
             return None
     else:
         return None
-    env = _declare_param_vars(
-        decl, _get_param_types(decl, alias_env), alias_env, typed=typed)
-    if env is None:
-        return None
-    predicate = env.smt.translate_expr(assume.expr, env.slot_env)
+    with _about_inputs_of(decl):
+        env = _declare_param_vars(
+            decl, _get_param_types(decl, alias_env), alias_env, typed=typed)
+        if env is None:
+            return None
+        predicate = env.smt.translate_expr(assume.expr, env.slot_env)
     values = list(trial.args.values())
     if not isinstance(predicate, z3.BoolRef) or len(values) != len(env.z3_vars):
         return None
@@ -1823,9 +1837,10 @@ def _classify_functions(
         # exercises it, so the engine asks there — and keeps the proof,
         # reporting it "verified" and not exercised, rather than skipped.
         if decl.name in tier3_fns:
-            blockers = _untranslatable_input_constraints(
-                decl, param_types, alias_env, typed=typed,
-            )
+            with _about_inputs_of(decl):
+                blockers = _untranslatable_input_constraints(
+                    decl, param_types, alias_env, typed=typed,
+                )
             if blockers:
                 result[decl.name] = (
                     _UNTRANSLATABLE_CATEGORY,
@@ -1945,6 +1960,14 @@ class _GenEnv:
     var_types: list[Type]
 
 
+def _about_inputs_of(
+    decl: ast.FnDecl,
+) -> contextlib.AbstractContextManager[None]:
+    """The scope of what the solver is asked to find *decl*'s inputs."""
+    return waiting.about_inputs_of(
+        decl.name, decl.span.line if decl.span else 0)
+
+
 def _declare_param_vars(
     decl: ast.FnDecl,
     param_types: list[Type],
@@ -1974,7 +1997,7 @@ def _declare_param_vars(
             return None
 
     scope = fn_slot_scope(alias_env, decl.forall_vars)
-    smt = SmtContext(timeout_ms=5000, alias_env=scope)
+    smt = SmtContext(timeout_ms=_INPUTS_TIMEOUT_MS, alias_env=scope)
     # The inputs' ranges and the `requires` are what this context is for,
     # and its solver is queried directly, so they are asserted bare.
     smt.open_entry()

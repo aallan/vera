@@ -103,6 +103,11 @@ fall back to the default, because a mistyped budget that quietly reverted
 would be indistinguishable from the host-sensitivity this setting exists to
 remove.
 
+An obligation can take several questions, each under this budget.  When the
+solver has worked on one obligation for more than two seconds, `vera verify`
+and `vera test` name it in one line on stderr while they wait
+([TOOLCHAIN.md](TOOLCHAIN.md#recipe-verify-contracts)).
+
 **When to use it.**  The budget decides more than how long a run takes.  An
 obligation whose proof lands near it is Tier 1 on a fast machine and Tier 3
 on a slow or busy one, which makes the tier a property of the host rather

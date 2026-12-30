@@ -140,6 +140,19 @@ Vera verifies in two implemented tiers, at every call site:
 - **Unguarded sites.** The few obligations that have no runtime guard are
   reported as warnings (`E504`, `E506`, `E543`) and counted in neither tier.
 
+**A long wait on the solver.** When the solver has worked on one obligation for
+more than two seconds, `vera verify` writes one line to stderr, while it waits:
+
+```text
+still working: the solver has spent 2.0 s on the postcondition of 'cubes' (cubes.vera, line 3). That can take several questions of up to 10 s each; `--timeout-ms` sets that limit.
+```
+
+Each obligation has at most one such line in a run. The line is not a
+diagnostic: it has no code, it is not in the `--json` envelope, and it does not
+change the exit code. It is written under `--json`, where stdout still holds the
+envelope alone, and not under `--quiet`. `vera test` writes the same line,
+and names `VERA_Z3_TIMEOUT_MS`, which sets its limit.
+
 **Checking the Tier 3 claims against the module.** A `tier3` status claims that
 the compiled module checks the property. `vera verify` compiles the program in
 process, as `vera compile` would, and joins the verifier's records with the
