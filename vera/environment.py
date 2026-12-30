@@ -362,6 +362,23 @@ class TypeEnv:
             return index
         return cached[1]
 
+    def fields_at(self, ty: AdtType) -> tuple[Type, ...]:
+        """The type of each field of each constructor of the data type *ty*,
+        at its type arguments, in declaration order: what every rule that
+        judges a data type by what it holds reads (`is_subtype`, the
+        abilities).
+
+        None for a built-in with no declaration (`Array`, `Map`), nor for a
+        declaration whose recursion is not regular, which E129 refuses: it
+        has no finite set of instances to walk (#1429)."""
+        info = self.data_types.get(ty.name)
+        if info is None or not self.regularity_index().is_regular(ty.name):
+            return ()
+        mapping = dict(zip(info.type_params or (), ty.type_args))
+        return tuple(substitute(field, mapping)
+                     for ctor in info.constructors.values()
+                     for field in ctor.field_types or ())
+
     def next_decl_index(self) -> int:
         """Allocate the next declaration index in this module's index space.
 

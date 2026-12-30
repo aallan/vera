@@ -6,17 +6,23 @@ import pytest
 
 from vera.types import (
     INT, NAT, BOOL, STRING, NEVER, AdtType, FunctionType, RefinedType, TypeVar, UnknownType,
-    PureEffectRow, ConcreteEffectRow, EffectInstance,
-    is_subtype, is_effect_subtype, types_equal, substitute, substitute_effect,
+    PureEffectRow, ConcreteEffectRow, EffectInstance, Type,
+    is_effect_subtype, types_equal, substitute, substitute_effect,
     pretty_type, pretty_inferred_type, pretty_effect, canonical_type_name,
     base_type,
 )
 from vera import ast
 from vera import types as vt
+from vera.environment import TypeEnv
 
 
 # -- Dummy AST node for RefinedType predicates --
 _DUMMY_PRED = ast.BoolLit(value=True, span=ast.Span(0, 0, 0, 0))
+
+
+def is_subtype(sub: Type, sup: Type) -> bool:
+    """The judgement, over the built-in data types' fields."""
+    return vt.is_subtype(sub, sup, TypeEnv().fields_at)
 
 
 # =====================================================================

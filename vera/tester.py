@@ -877,9 +877,12 @@ def _not_exported_reason(
     if fn_name not in compile_result.dropped_fns:
         return "not exported (private)"
     diag = compile_result.dropped_fns[fn_name]
-    if host_refusal(compile_result, fn_name) is not None:
-        return "leaves State<T> unhandled, so no handler gives its cell a " \
-            "first value — see the [E914] warning"
+    refusal = host_refusal(compile_result, fn_name)
+    if refusal is not None:
+        why = ("leaves State<T> unhandled, so no handler gives its cell a "
+               "first value" if refusal.error_code == "E914"
+               else "takes a parameter of type Never, which has no value")
+        return f"{why} — see the [{refusal.error_code}] warning"
     if diag is None:  # pragma: no cover — every drop records its diagnostic
         return "not exported (dropped by codegen)"
     where = f"line {diag.location.line}, column {diag.location.column}"

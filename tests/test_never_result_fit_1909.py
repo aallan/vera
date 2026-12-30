@@ -460,6 +460,18 @@ def test_a_function_the_closure_is_handed_that_returns() -> None:
     assert found == ["E170"], found
 
 
+def test_a_function_the_closure_returns_that_never_returns() -> None:
+    """Two results deep: a function value that gives a function value whose
+    result is `Never`."""
+    types = ("type F = fn(Int -> Int) effects(pure);\n"
+             "type S = fn(Int -> Never) effects(pure);\n"
+             "type G = fn(Unit -> F) effects(pure);\n"
+             "type H = fn(Unit -> S) effects(pure);\n\n")
+    value = (f"fn(@Unit -> @S) effects(pure) {{ fn(@Int -> @Never) "
+             f"effects(pure) {{ {STOPS} }} }}")
+    assert codes(bound(types, f"{value};\n  let @G = @H.0", "H")) == ["E193"]
+
+
 def test_a_pair_that_misfits_elsewhere_is_the_flow_s_own_mismatch() -> None:
     value = f"fn(@String -> @Never) effects(pure) {{ {STOPS} }}".replace(
         "@Int.0", "0")

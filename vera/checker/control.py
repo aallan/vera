@@ -550,7 +550,7 @@ class ControlFlowMixin:
         report an element (`_judge_element`)."""
         shared = _shared_facts(joined, arms)
         for expr, ty in arms if report else ():
-            if expr is None or is_subtype(ty, shared):
+            if expr is None or is_subtype(ty, shared, self.env.fields_at):
                 continue
             node = expr.expr if isinstance(expr, ast.Block) else expr
             if self._refuse_unfit_function_value(
@@ -633,7 +633,7 @@ class ControlFlowMixin:
         merged = self._join(ty, onto)
         if merged is None:
             merged = self._join(onto, ty)
-        if merged is None and is_subtype(onto, ty):
+        if merged is None and is_subtype(onto, ty, self.env.fields_at):
             merged = ty
         return merged
 
@@ -669,7 +669,7 @@ class ControlFlowMixin:
         """Type-check if-then-else."""
         cond_ty = self._synth_expr(expr.condition)
         if cond_ty and not isinstance(cond_ty, UnknownType):
-            if not is_subtype(base_type(cond_ty), BOOL):
+            if not is_subtype(base_type(cond_ty), BOOL, self.env.fields_at):
                 self._error(
                     expr.condition,
                     f"If condition must be Bool, found "
@@ -703,7 +703,7 @@ class ControlFlowMixin:
         # the other, so `[]` beside `["abc"]` is an `Array<String>` in
         # either order.
         branches = [(expr.then_branch, then_ty), (expr.else_branch, else_ty)]
-        if is_subtype(then_ty, else_ty):
+        if is_subtype(then_ty, else_ty, self.env.fields_at):
             # Under a subtype the join answers: `_join_parts` gives the
             # onto side where the walk refuses.  The other order (the else
             # branch a subtype of the then branch alone: a function type
@@ -1595,7 +1595,7 @@ class ControlFlowMixin:
                    "for each: a binder claims the value has its type, and a "
                    "value of the scrutinee's type has it only at some of "
                    "them.")
-        elif is_subtype(self._read_open(bound), seen):
+        elif is_subtype(self._read_open(bound), seen, self.env.fields_at):
             why = ("A binder claims every value it binds has the type it "
                    "writes, and the body relies on that claim; a value of "
                    "the scrutinee's type need not have it, and no check at "
@@ -2352,7 +2352,7 @@ class ControlFlowMixin:
             init_type = self._synth_expr(
                 expr.state.init_expr, expected=state_type)
             if init_type and not isinstance(init_type, UnknownType):  # pragma: no mutate — equivalent: `_synth_expr` returns a type, never None, and an `UnknownType` init is a subtype of every state type, so `or` enters a branch that reports nothing; with `or` here every cell of the instrument passes
-                if (not is_subtype(init_type, state_type)
+                if (not is_subtype(init_type, state_type, self.env.fields_at)
                         and not self._refuse_unfit_function_value(
                             expr.state.init_expr, init_type, state_type,
                             "the handler's state type",
@@ -2606,7 +2606,7 @@ class ControlFlowMixin:
                         upd_expr, expected=state_type)
                     if (upd_type and state_type
                             and not isinstance(upd_type, UnknownType)
-                            and not is_subtype(upd_type, state_type)
+                            and not is_subtype(upd_type, state_type, self.env.fields_at)
                             and not self._refuse_unfit_function_value(
                                 upd_expr, upd_type, state_type,
                                 "the handler's state type",

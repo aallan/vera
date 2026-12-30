@@ -37,6 +37,7 @@ import wasmtime
 from tests import pipeline
 from tests.node_helpers import needs_node, run_harness
 from vera.codegen import execute
+from vera.tester import _not_exported_reason
 
 pytestmark = pytest.mark.matrix(decides=[
     "vera/types.py",
@@ -883,6 +884,69 @@ def test_the_browser_runtime_cannot_call_it(tmp_path: Path) -> None:
     done = run_harness(wasm, "--fn", "absurd", "--fn-args-file", str(given))
     report = json.loads(done.stdout)
     assert str(report["error"]).startswith("[E909] Function 'absurd'"), report
+
+
+def _refusal(source: str, name: str) -> str | None:
+    made = pipeline.compile(source).result
+    assert name not in made.exports, source
+    refusal = made.dropped_fns[name]
+    return refusal.error_code if refusal is not None else None
+
+
+def test_every_parameter_is_asked_for_a_never() -> None:
+    source = fn("absurd", "@Int, @Never -> @Int", "@Int.0 + 200",
+                vis="public")
+    assert _refusal(source, "absurd") == "E909"
+
+
+def test_a_never_is_the_reason_before_a_state_cell_is() -> None:
+    """No handler makes the function one a host can call, so the reason
+    given is the parameter's."""
+    source = fn("absurd", "@Never -> @Int", "get(())", "<State<Int>>",
+                vis="public")
+    assert _refusal(source, "absurd") == "E909"
+    handled_alone = source.replace("@Never", "@Unit")
+    assert _refusal(handled_alone, "absurd") == "E914"
+
+
+@pytest.mark.parametrize(("signature", "effects", "said"), [
+    ("@Never -> @Int", "pure", "takes a parameter of type Never, which has "
+     "no value — see the [E909] warning"),
+    ("@Unit -> @Int", "<State<Int>>", "leaves State<T> unhandled, so no "
+     "handler gives its cell a first value — see the [E914] warning")])
+def test_vera_test_names_the_refusal_it_met(
+    signature: str, effects: str, said: str,
+) -> None:
+    body = "1" if effects == "pure" else "get(())"
+    made = pipeline.compile(
+        fn("absurd", signature, body, effects, vis="public")).result
+    assert _not_exported_reason("absurd", made, None) == said
+
+
+@pytest.mark.parametrize("built_in", ["array_map", "array_mapi"])
+def test_the_array_is_rooted_while_the_callback_is_built(
+    built_in: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The closure captures, so making it allocates, and under
+    ``VERA_EAGER_GC=1`` that collects whatever no root holds: the array, a
+    call's result, and its element are read after it.  The callback is pure, so which trap it
+    ends in says what it read: a division by zero for the element's own
+    text, an index out of bounds for any other."""
+    monkeypatch.setenv("VERA_EAGER_GC", "1")
+    second = ", @Nat" if built_in == "array_mapi" else ""
+    source = fn(
+        "elements", "@Unit -> @Array<String>",
+        "[string_concat(\"wx\", \"yz\")]") + fn(
+        "main", "@Unit -> @Int",
+        "let @String = string_concat(\"ab\", \"cd\");\n  array_length("
+        f"{built_in}(elements(()), "
+        f"fn(@String{second} -> @Never) effects(pure) {{\n"
+        "    let @Array<Never> = [];\n"
+        "    if string_concat(@String.1, @String.0) == \"abcdwxyz\" "
+        "then { @Array<Never>.0[1 / string_length(\"\")] } "
+        "else { @Array<Never>.0[0] }\n  }))", vis="public")
+    trap = pipeline.run(source).trap
+    assert trap is not None and trap.kind == "divide_by_zero", trap
 
 
 def test_the_program_calls_a_public_function_that_takes_never() -> None:

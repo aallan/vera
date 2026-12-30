@@ -2179,13 +2179,10 @@ def test_nat_and_its_written_form_are_one_type_in_a_function_type(
     assert _codes(source) == ([] if accepted else ["E190"]), source
 
 
-@pytest.mark.xfail(strict=True, raises=_KnownVerdict, reason=(
-    "a data type's type arguments are compared covariantly whatever its "
-    "fields do with the parameter: #1902"))
 def test_repro_a_box_of_a_nat_callback_at_a_box_of_int_is_refused() -> None:
     """`Box<Nat>` at `Box<Int>`, `Box`'s field a `fn(T -> Int)`: the field
-    is read as `fn(Int -> Int)`, and `go(-5)` returns -5 out of the
-    closure's `@Nat` parameter after a clean verify, at main too."""
+    is read as `fn(Int -> Int)`, and `go(-5)` gave the closure's `@Nat`
+    parameter a -5 after a clean verify (#1902)."""
     source = (
         "private data Box<T> {\n  B(fn(T -> Int) effects(pure))\n}\n\n"
         "type IntToInt = fn(Int -> Int) effects(pure);\n\n"
@@ -2196,4 +2193,4 @@ def test_repro_a_box_of_a_nat_callback_at_a_box_of_int_is_refused() -> None:
               "B(fn(@Nat -> @Int) effects(pure) { @Nat.0 })")
         + _fn("go(@Int -> @Int)", "use_box(make(()), @Int.0)",
               visibility="public"))
-    _known(_codes(source), known=[], fixed=lambda g: g != [])
+    assert _codes(source) == ["E190"]

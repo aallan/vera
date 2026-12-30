@@ -73,7 +73,6 @@ from vera.types import (
     is_formal_subtype,
     is_subtype,
     never_result,
-    never_results_aside,
     unfit_function_value,
     pretty_type,
     pretty_inferred_type,
@@ -940,7 +939,7 @@ class TypeChecker(
         enclosing function's own kept rigid (#1896): the `let`'s judgement,
         which a handler clause's parameter, a `match` binder and a fit the
         join gives are held to as well."""
-        return is_subtype(self._read_open(value_ty), self._read_open(written))
+        return is_subtype(self._read_open(value_ty), self._read_open(written), self.env.fields_at)
 
     def _refuse_unfit_function_value(
         self,
@@ -984,7 +983,7 @@ class TypeChecker(
                                      declare, value_node=value_node,
                                      own_error=own_error):
             return True
-        found = unfit_function_value(value_ty, position_ty)
+        found = unfit_function_value(value_ty, position_ty, self.env.fields_at)
         if found is None:
             return False
         # A type variable the rest of the pair holds (a built-in's lost
@@ -992,7 +991,7 @@ class TypeChecker(
         # erased relation, which takes it for no type but itself.
         if (own_error and not contains_typevar(value_ty)
                 and not contains_typevar(position_ty)
-                and not fits_narrowing_aside(value_ty, position_ty)):
+                and not fits_narrowing_aside(value_ty, position_ty, self.env.fields_at)):
             return False
         i = found.index
         if i is None:
@@ -1064,9 +1063,9 @@ class TypeChecker(
                 f"parameter {j} as `@{self._shown(pt)}`"
                 for j, (pt, vt) in enumerate(zip(found.position.params,
                                                  found.value.params))
-                if not is_formal_subtype(pt, vt)]
+                if not is_formal_subtype(pt, vt, self.env.fields_at)]
             if not is_formal_subtype(found.value.return_type,
-                                     found.position.return_type):
+                                     found.position.return_type, self.env.fields_at):
                 declared.append(
                     f"its result as `@{self._shown(found.position.return_type)}`")
             listed = (declared[0] if len(declared) == 1
@@ -1141,13 +1140,14 @@ class TypeChecker(
         `_refuse_unfit_function_value`'s, and so is the condition: where
         the rest of the pair does not fit either, the flow's own mismatch
         is reported instead."""
-        found = never_result(value_ty, position_ty)
+        found = never_result(value_ty, position_ty, self.env.fields_at)
         if found is None:
             return False
-        rest = never_results_aside(value_ty, position_ty)
         if (own_error and not contains_typevar(value_ty)
                 and not contains_typevar(position_ty)
-                and not fits_narrowing_aside(*rest)):
+                and not fits_narrowing_aside(
+                    value_ty, position_ty, self.env.fields_at,
+                    never_aside=True)):
             return False
         never = self._shown(found.never.return_type)
         wanted = self._shown(found.valued.return_type)
@@ -1793,7 +1793,7 @@ class TypeChecker(
 
             self._check_state_forms(decl.invariant)
             inv_type = self._synth_expr(decl.invariant)
-            if inv_type and not is_subtype(inv_type, BOOL):
+            if inv_type and not is_subtype(inv_type, BOOL, self.env.fields_at):
                 self._error(
                     decl.invariant,
                     f"Invariant must be Bool, found {pretty_type(inv_type)}.",
@@ -2045,7 +2045,7 @@ class TypeChecker(
         self._check_state_forms(decl.body)
         body_type = self._synth_expr(decl.body, expected=return_type)
         if body_type and not isinstance(body_type, UnknownType):
-            if (not is_subtype(body_type, return_type)
+            if (not is_subtype(body_type, return_type, self.env.fields_at)
                     and not self._refuse_unfit_function_value(
                         decl.body.expr, body_type, return_type,
                         f"the return type of '{decl.name}'",
@@ -2351,7 +2351,7 @@ class TypeChecker(
             self.env.in_contract = True
             ty = self._check_predicate("requires", fn.name, contract.expr)
             self.env.in_contract = False
-            if ty and not is_subtype(ty, BOOL):
+            if ty and not is_subtype(ty, BOOL, self.env.fields_at):
                 self._error(
                     contract.expr,
                     f"requires() predicate must be Bool, found "
@@ -2370,7 +2370,7 @@ class TypeChecker(
             ty = self._check_predicate("ensures", fn.name, contract.expr)
             self.env.in_ensures = False
             self.env.in_contract = False
-            if ty and not is_subtype(ty, BOOL):
+            if ty and not is_subtype(ty, BOOL, self.env.fields_at):
                 self._error(
                     contract.expr,
                     f"ensures() predicate must be Bool, found "
@@ -2661,7 +2661,7 @@ class TypeChecker(
             self.env.in_contract = saved_in_contract
             self.env.restore_scopes(saved_scopes)
 
-        if ty and not is_subtype(ty, BOOL):
+        if ty and not is_subtype(ty, BOOL, self.env.fields_at):
             self._error(
                 te.predicate,
                 f"Refinement predicate must be Bool, found "

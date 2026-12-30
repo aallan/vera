@@ -44,6 +44,7 @@ from vera.types import (
     FREE_BUILTIN_TYPEVAR_MARKER,
     AdtType,
     ConcreteEffectRow,
+    FieldsAt,
     EffectInstance,
     FunctionType,
     PureEffectRow,
@@ -68,7 +69,6 @@ from vera.types import (
     substitute_effect,
     types_equal,
     never_result,
-    returns_nothing_for_a_value,
     unfit_function_value,
     written_effect,
     written_effect_instance,
@@ -109,7 +109,8 @@ def _typevar_names(ty: Type) -> set[str]:
 
 
 def _compatible_modulo_typevars(
-        a: Type, b: Type, rigid: frozenset[str]) -> bool:
+        a: Type, b: Type, rigid: frozenset[str],
+        fields: FieldsAt) -> bool:
     """Structural compatibility treating UNRESOLVED TypeVars as wildcards
     (#993), one position at a time.
 
@@ -155,18 +156,18 @@ def _compatible_modulo_typevars(
     if isinstance(a, AdtType) and isinstance(b, AdtType):
         return (a.name == b.name
                 and len(a.type_args) == len(b.type_args)
-                and all(_compatible_modulo_typevars(x, y, rigid)
+                and all(_compatible_modulo_typevars(x, y, rigid, fields)
                         for x, y in zip(a.type_args, b.type_args)))
     if isinstance(a, FunctionType) and isinstance(b, FunctionType):
         return (len(a.params) == len(b.params)
-                and all(_compatible_modulo_typevars(x, y, rigid)
+                and all(_compatible_modulo_typevars(x, y, rigid, fields)
                         for x, y in zip(a.params, b.params))
                 and _compatible_modulo_typevars(
-                    a.return_type, b.return_type, rigid)
+                    a.return_type, b.return_type, rigid, fields)
                 and is_effect_subtype(a.effect, b.effect))
     # Leaves (primitives): the instantiation direction is unknown, so
     # accept a subtype relationship either way (Nat vs Int).
-    return is_subtype(a, b) or is_subtype(b, a)
+    return is_subtype(a, b, fields) or is_subtype(b, a, fields)
 
 
 def _behaviour_params(
@@ -401,9 +402,11 @@ class _Join:
     inside a function type, where it is kept."""
 
     def __init__(self, rigid: frozenset[str],
-                 data_types: typing.Mapping[str, AdtInfo]) -> None:
+                 data_types: typing.Mapping[str, AdtInfo],
+                 fields: FieldsAt) -> None:
         self.rigid = rigid
         self.data_types = data_types
+        self.fields = fields
         self.kept: tuple[frozenset[str], frozenset[str]] = (
             frozenset(), frozenset())
         self.behaviour: tuple[frozenset[str], frozenset[str]] = (
@@ -491,7 +494,8 @@ class _Join:
             self.bound[side][name] = other
             self.bound_at[side][name] = path
             return other
-        again = _Join(self.rigid, self.data_types).join(prior, other)
+        again = _Join(self.rigid, self.data_types, self.fields).join(
+            prior, other)
         if again is None:
             self.conflict = True
             if self.failure is None:
@@ -563,21 +567,21 @@ class _Join:
                              (*path, ("result",)))
             if ret is None:
                 return None
-            if (returns_nothing_for_a_value(a_base, b_base)
-                    or returns_nothing_for_a_value(b_base, a_base)):
-                # Neither side fits the other's type (#1909): one type for
-                # the two would call one of them as the other.
-                return None
             if (ret is b_base.return_type
                     and all(p is y for p, y in zip(params, b_base.params))):
                 return b
             return _rewrapped(
                 b, FunctionType(tuple(params), ret, b_base.effect))
-        # Leaves (primitives): a subtype either way, as the argument
-        # judgement accepts them (Nat and Int).
-        if is_subtype(a_base, b_base) or is_subtype(b_base, a_base):
-            return b
-        return None
+        # Leaves (primitives): *b* where each fits the other, as the
+        # argument judgement accepts them (Nat and Int), and otherwise the
+        # one the other fits (`Never` fits every type, #1909), or, at a
+        # function's parameter, the one that fits the other.
+        fits_b = is_subtype(a_base, b_base, self.fields)
+        fits_a = is_subtype(b_base, a_base, self.fields)
+        if not (fits_a or fits_b):
+            return None
+        handed = sum(step[0] == "param" for step in path) % 2 == 1
+        return b if (fits_a if handed else fits_b) else a
 
 
 def _type_var_occurrences(ty: Type, out: Counter[str]) -> None:
@@ -689,7 +693,7 @@ class CallsMixin:
         function type the same way round as at the root, so a pair it
         joins need not be a subtype: a `fn(P, T -> Int)` closure, `P` pure,
         joins a `fn(I, T -> Int)` position whose `I` performs IO."""
-        if is_subtype(ty, target):
+        if is_subtype(ty, target, self.env.fields_at):
             return True
         if not (contains_typevar(ty) or contains_typevar(target)):
             return False
@@ -710,19 +714,20 @@ class CallsMixin:
         which refuses it where its own result is `Never`; here the type
         taken, *other*, is refused where its result is the `Never` and the
         other arm's has a value (#1909)."""
-        if never_result(other, ty) is not None:
+        if never_result(other, ty, self.env.fields_at) is not None:
             return False
-        if is_subtype(ty, other):  # pragma: no mutate — unreached as taken: both callers ask where the join failed at a lost variable, which no subtype holds (0 of 28 calls)
+        if is_subtype(ty, other, self.env.fields_at):  # pragma: no mutate — unreached as taken: both callers ask where the join failed at a lost variable, which no subtype holds (0 of 28 calls)
             return True  # pragma: no mutate — unreached, as above
         if not (contains_typevar(ty) or contains_typevar(other)):  # pragma: no mutate — unreached as taken: a lost variable is a type variable (0 of 28 calls without one)
             return False  # pragma: no mutate — unreached, as above
         outcome = self._join_parts(ty, other)
         if outcome.joined is not None:
-            return unfit_function_value(ty, other) is None  # pragma: no mutate — unreached: both callers ask only where this join failed, and it is asked again of the same pair (0 of 28 calls joined)
+            return unfit_function_value(ty, other, self.env.fields_at) is None  # pragma: no mutate — unreached: both callers ask only where this join failed, and it is asked again of the same pair (0 of 28 calls joined)
         return (outcome.builtin
                 and _compatible_modulo_typevars(
-                    ty, other, frozenset(self.env.type_params))
-                and unfit_function_value(ty, other) is None)
+                    ty, other, frozenset(self.env.type_params),
+                    self.env.fields_at)
+                and unfit_function_value(ty, other, self.env.fields_at) is None)
 
     def _read_open(self, ty: Type) -> Type:
         """*ty* as `is_subtype` judges it where it binds or flows (#1896):
@@ -859,9 +864,24 @@ class CallsMixin:
 
     def _join_parts(self, ty: Type, onto: Type) -> JoinOutcome:
         """`_join`, with why it failed where it did (`JoinOutcome`)."""
-        walk = _Join(frozenset(self.env.type_params), self.env.data_types)
+        walk = _Join(frozenset(self.env.type_params), self.env.data_types,
+                     self.env.fields_at)
         joined = walk.join(ty, onto)
-        if joined is None and not walk.conflict and is_subtype(ty, onto):
+        if joined is not None:
+            # The walk settles each part by itself, and a data type or a
+            # function type made of them may hold neither side: a function
+            # whose result is `Never` beside one whose result has a value
+            # (#1909).  Asked of the type the value join records, whose
+            # facts are the ones both state.  A side that misfits by a
+            # narrowing alone is the value join's to refuse, as E190.
+            recorded = self._value_join(
+                joined, [(None, ty), (None, onto)], report=False)
+            if any(not self._holds_at(side, recorded)
+                   and unfit_function_value(
+                       side, recorded, self.env.fields_at) is None
+                   for side in (ty, onto)):
+                joined = None
+        if joined is None and not walk.conflict and is_subtype(ty, onto, self.env.fields_at):
             # A subtype the walk refuses (`Never` beside a variable that
             # is not open): it fills nothing.
             return JoinOutcome(onto, False, False)
@@ -1405,11 +1425,11 @@ class CallsMixin:
                 arg_types[i] = arg_ty
             # Re-synth with expected type when subtype check would fail —
             # enables bidirectional coercion (e.g. IntLit → Byte).
-            if (again and not is_subtype(arg_ty, param_ty)
+            if (again and not is_subtype(arg_ty, param_ty, self.env.fields_at)
                     and not contains_typevar(param_ty)):
                 re = self._synth_expr(args[i], expected=param_ty)
                 if re is not None and not isinstance(re, UnknownType):
-                    if is_subtype(re, param_ty):
+                    if is_subtype(re, param_ty, self.env.fields_at):
                         arg_ty = re
                         arg_types[i] = re
             # #1541: an argument whose literals the instantiation typed
@@ -1426,7 +1446,7 @@ class CallsMixin:
                         or arg_ty)):
                 re = self._synth_expr(args[i], expected=param_ty)
                 if (re is not None and not isinstance(re, UnknownType)
-                        and is_subtype(re, param_ty)):
+                        and is_subtype(re, param_ty, self.env.fields_at)):
                     arg_ty = re
                     arg_types[i] = re
             # #1010: a constructor argument against a PARTIALLY-generic
@@ -1457,7 +1477,7 @@ class CallsMixin:
             # fit would bind a variable the argument's call left open to it
             # and drop the binding, leaving that call's instance open.
             rigid_param = self._rigid_variable(param_ty) is not None
-            if not (is_subtype(arg_ty, param_ty) if rigid_param
+            if not (is_subtype(arg_ty, param_ty, self.env.fields_at) if rigid_param
                     else self._fits(arg_ty, param_ty)):
                 # #1684: a type variable the argument's type leaves open,
                 # taking two types or standing in a closure compiled before
@@ -1733,18 +1753,18 @@ class CallsMixin:
                 arg_types[i] = arg_ty
             # Re-synth with expected type when subtype check would fail —
             # enables bidirectional coercion (e.g. IntLit → Byte).
-            if (not is_subtype(arg_ty, param_ty)
+            if (not is_subtype(arg_ty, param_ty, self.env.fields_at)
                     and not contains_typevar(param_ty)):
                 re = self._synth_expr(rest[i], expected=param_ty)
                 if re is not None and not isinstance(re, UnknownType):
-                    if is_subtype(re, param_ty):
+                    if is_subtype(re, param_ty, self.env.fields_at):
                         arg_ty = re
                         arg_types[i] = re
-            if not is_subtype(arg_ty, param_ty) and contains_fresh_typevar(
+            if not is_subtype(arg_ty, param_ty, self.env.fields_at) and contains_fresh_typevar(
                     param_ty):
                 self._refuse_unfixed_application(
                     rest[i], i, arg_ty, param_ty, args[0])
-            elif (not is_subtype(arg_ty, param_ty)
+            elif (not is_subtype(arg_ty, param_ty, self.env.fields_at)
                     and not self._refuse_unfit_function_value(
                         rest[i], arg_ty, param_ty,
                         f"parameter {i} of the applied function type",
@@ -1960,7 +1980,7 @@ class CallsMixin:
             if (isinstance(param_ty, UnknownType)
                     or _unmapped(op_info.param_types[i], mapping)):
                 continue
-            if (not is_subtype(arg_ty, param_ty)
+            if (not is_subtype(arg_ty, param_ty, self.env.fields_at)
                     and not self._refuse_unfit_function_value(
                         args[i], arg_ty, param_ty,
                         f"parameter {i} of '{op_info.name}'",
@@ -2027,10 +2047,10 @@ class CallsMixin:
             param0 = param_types[0] if param_types else None
             param_is_string = (
                 param0 is not None
-                and is_subtype(param0, STRING)
-                and is_subtype(STRING, param0)
+                and is_subtype(param0, STRING, self.env.fields_at)
+                and is_subtype(STRING, param0, self.env.fields_at)
             )
-            e204_cascade = param_is_string and not is_subtype(arg0, STRING)
+            e204_cascade = param_is_string and not is_subtype(arg0, STRING, self.env.fields_at)
             if not e204_cascade:
                 self._check_sql_provenance(op_info.name, args, node)
 
@@ -2415,7 +2435,7 @@ class CallsMixin:
             if (isinstance(param_ty, UnknownType)
                     or self._open_variable(param_ty)):
                 continue
-            if not is_subtype(arg_ty, param_ty):
+            if not is_subtype(arg_ty, param_ty, self.env.fields_at):
                 # #993: the args were synthesized with no expected type, so
                 # a bare constructor argument (`eq(x, None)`) minted a fresh
                 # ctor var that never met the parameter type.  Re-synth the
@@ -2436,7 +2456,7 @@ class CallsMixin:
                             and not isinstance(resynth, UnknownType)):
                         arg_ty = resynth
                         arg_types[i] = resynth
-                        if is_subtype(arg_ty, param_ty):
+                        if is_subtype(arg_ty, param_ty, self.env.fields_at):
                             continue
                 rigid = self._rigid_variable(param_ty)
                 self._error(
@@ -3200,7 +3220,7 @@ class CallsMixin:
                 continue
             # Re-synth if arg still has unresolved TypeVars and the
             # subtype check would fail (e.g. List<T$2> vs List<Option<Int>>).
-            if contains_typevar(arg_ty) and not is_subtype(arg_ty, field_ty):
+            if contains_typevar(arg_ty) and not is_subtype(arg_ty, field_ty, self.env.fields_at):
                 arg_ty = self._synth_expr(expr.args[i], expected=field_ty)
                 if arg_ty is None or isinstance(arg_ty, UnknownType):
                     continue
@@ -3218,7 +3238,7 @@ class CallsMixin:
             # literal at the type it now has, and must not turn a refusal
             # into an acceptance (a literal in a `@Byte` field stays E213).
             elif (not contains_typevar(field_ty)
-                    and is_subtype(arg_ty, field_ty)
+                    and is_subtype(arg_ty, field_ty, self.env.fields_at)
                     and not (field_types_for_expected
                              and i < len(field_types_for_expected)
                              and not contains_typevar(
@@ -3234,10 +3254,10 @@ class CallsMixin:
                         or arg_ty)):
                 re = self._synth_expr(expr.args[i], expected=field_ty)
                 if (re is not None and not isinstance(re, UnknownType)
-                        and is_subtype(re, field_ty)):
+                        and is_subtype(re, field_ty, self.env.fields_at)):
                     arg_ty = re
                     arg_types[i] = re
-            if (not is_subtype(arg_ty, field_ty)
+            if (not is_subtype(arg_ty, field_ty, self.env.fields_at)
                     and not self._refuse_unfit_function_value(
                         expr.args[i], arg_ty, field_ty,
                         f"field {i} of '{expr.name}'",

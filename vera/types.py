@@ -8,11 +8,12 @@ types suitable for comparison, subtyping, and substitution.
 from __future__ import annotations
 
 import dataclasses
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, TypeGuard
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Collection
+    from collections.abc import Collection
 
     from vera import ast as _ast
 
@@ -948,7 +949,63 @@ def erases_to_unit(ty: Type) -> bool:
     return False
 
 
-def is_subtype(sub: Type, sup: Type) -> bool:
+#: The type of each field of each constructor of a data type, at its type
+#: arguments: ``TypeEnv.fields_at``.
+FieldsAt = Callable[[AdtType], tuple[Type, ...]]
+
+#: What a pair asks of others: every pair of these fits, each as a value
+#: does or, where True, under the formal relation.
+_Asks = list[tuple[Type, Type, bool]]
+
+
+def _data_type_pairs(
+    sub: AdtType, sup: AdtType, fields: FieldsAt,
+) -> list[tuple[Type, Type]] | None:
+    """What *sub* at *sup* asks where both are one data type (spec §2.8
+    rule 5, #1909): each type argument at the other's, and each constructor
+    field's type at the one's arguments at its type at the other's.
+    ``None`` where they are not one data type.
+
+    The arguments alone do not decide it.  A field may hold a function over
+    its parameter, whose result is not fitted as a value is and whose
+    parameter fits the other way round.  Nor do the fields alone: a
+    parameter none of them holds would then be any type.  The one place a
+    data type is taken apart for its fit: the judgement asks these pairs,
+    and what looks for the function value a refusal names walks them."""
+    if sub.name != sup.name or len(sub.type_args) != len(sup.type_args):
+        return None
+    return [*zip(sub.type_args, sup.type_args),
+            *zip(fields(sub), fields(sup))]
+
+
+def _fits(sub: Type, sup: Type, fields: FieldsAt, *, formal: bool,
+          never_aside: bool = False) -> bool:
+    """Whether *sub* fits *sup*, under the formal relation or as a value
+    does.  Every rule asks all of its parts, so the pairs still to ask are a
+    list, and a data type's pair met before is not asked again: a recursive
+    data type fits where nothing outside the recursion misfits (spec §2.4
+    makes recursion regular, so it meets finitely many).  *never_aside*
+    drops the exception E193 names, to ask what is left."""
+    asked: set[tuple[Type, Type, bool]] = set()
+    asks: _Asks = [(sub, sup, formal)]
+    while asks:
+        ask = asks.pop()
+        a, b, formally = ask
+        if a == b:
+            continue
+        if isinstance(a, AdtType) and isinstance(b, AdtType):
+            if ask in asked:
+                continue
+            asked.add(ask)
+        more = (_formal_asks(a, b, fields, never_aside) if formally
+                else _value_asks(a, b, fields))
+        if more is None:
+            return False
+        asks.extend(more)
+    return True
+
+
+def is_subtype(sub: Type, sup: Type, fields: FieldsAt) -> bool:
     """Check if sub <: sup under the subtyping rules.
 
     Rules:
@@ -956,7 +1013,8 @@ def is_subtype(sub: Type, sup: Type) -> bool:
     2. Never <: T for all T
     3a. Nat <: Int (widening — always safe)
     3b. Int <: Nat (checker permits; verifier enforces non-negativity via Z3)
-    4. ADT structural: same name + covariant subtyping on type args
+    4. ADT structural: same name + covariant subtyping on type args, and
+       on each constructor field's type at them (`_data_type_pairs`)
     5. RefinedType(base, _) <: base
     6. RefinedType(base, _) <: T if base <: T
     7. T <: RefinedType(base, _) if T <: base (predicate enforced by verifier)
@@ -971,61 +1029,53 @@ def is_subtype(sub: Type, sup: Type) -> bool:
     substitutes TypeVars before subtype checks; unresolved TypeVars are
     skipped by the caller.
     """
+    return _fits(sub, sup, fields, formal=False)
+
+
+def _value_asks(sub: Type, sup: Type, fields: FieldsAt) -> _Asks | None:
+    """What `is_subtype` asks of the parts of *sub* at *sup*: nothing more
+    where they fit as they stand, ``None`` where they do not."""
     # Unknown propagates silently, as does a name nothing declares (#1563)
     if isinstance(sub, (UnknownType, UnresolvedAdtType)) or isinstance(
             sup, (UnknownType, UnresolvedAdtType)):
-        return True
+        return []
 
     # FunctionType subtyping (rule 9): params contravariant, return
     # covariant, effects covariant (Spec §2.8 rule 5, §7.8), all under the
     # formal relation.  Rules 3b and 7 narrow a VALUE, obligated and checked
     # where it flows; a function type's parameter holds no value yet
     # (#1885), and a function guarantees the result it declares, so a
-    # `-> @Int` closure guarantees no `Pos` (#1819).  Ahead of reflexivity:
-    # `types_equal` compares a refined type by its base, so it would take
-    # `fn(Big -> Int)` for `fn(Pos -> Int)`.  Any type at a function type
-    # is judged there: only `Never` and the unknown fit one that is not a
-    # function type, as everywhere.
+    # `-> @Int` closure guarantees no `Pos` (#1819).  Any type at a function
+    # type is judged there: only `Never` and the unknown fit one that is not
+    # a function type, as everywhere.
     if isinstance(sup, FunctionType):
-        return is_formal_subtype(sub, sup)
-
-    # Reflexivity (structural equality).  `types_equal` compares a refined
-    # type by its base, so where a function type sits inside (an
-    # `Array<fn(Pos -> Int)>` beside an `Array<fn(Big -> Int)>`) the pair
-    # goes on to the rules below, which reach rule 9 (#1885).
-    if types_equal(sub, sup) and not holds_function(sub):
-        return True
+        return [(sub, sup, True)]
 
     # Never is bottom
     if isinstance(sub, PrimitiveType) and sub.name == "Never":
-        return True
+        return []
 
     # Nat <: Int (widening — always safe)
     # Int <: Nat (checker permits; verifier enforces >= 0 via Z3)
     if isinstance(sub, PrimitiveType) and isinstance(sup, PrimitiveType):
-        if sub.name == "Nat" and sup.name == "Int":
-            return True
-        if sub.name == "Int" and sup.name == "Nat":
-            return True
+        return [] if {sub.name, sup.name} == {"Nat", "Int"} else None
 
-    # ADT with compatible type args (e.g. Option<T> <: Option<T>)
+    # One data type at two lists of arguments
     if isinstance(sub, AdtType) and isinstance(sup, AdtType):
-        if sub.name == sup.name and len(sub.type_args) == len(sup.type_args):
-            return all(
-                is_subtype(sa, pa) for sa, pa in
-                zip(sub.type_args, sup.type_args)
-            )
+        pairs = _data_type_pairs(sub, sup, fields)
+        return None if pairs is None else [(a, b, False) for a, b in pairs]
 
     # Refinement to base: { @T | P } <: T
     if isinstance(sub, RefinedType):
-        return is_subtype(sub.base, sup)
+        return [(sub.base, sup, False)]
 
     # Refinement on the sup side: T <: { @T | P } only if T <: base
     # (predicate enforced by the contract verifier, not the type checker)
     if isinstance(sup, RefinedType):
-        return is_subtype(sub, sup.base)
+        return [(sub, sup.base, False)]
 
-    return False
+    # Reflexivity is `_fits`'s: *sub* is not *sup*.
+    return None
 
 
 def holds_function(ty: Type) -> bool:
@@ -1052,7 +1102,7 @@ def _is_nat_written_out(ty: Type) -> bool:
             and isinstance(p.right, a.IntLit) and p.right.value == 0)
 
 
-def is_formal_subtype(sub: Type, sup: Type) -> bool:
+def is_formal_subtype(sub: Type, sup: Type, fields: FieldsAt) -> bool:
     """`sub <: sup` under spec §2.8's relation alone: reflexivity,
     `Never`, `Nat <: Int`, a refinement to its base, a refinement to one
     that states the same predicate, and the variance of compound types.
@@ -1066,45 +1116,50 @@ def is_formal_subtype(sub: Type, sup: Type) -> bool:
     predicate: `{ @Int | @Int.0 > 10 }` is not taken for
     `{ @Int | @Int.0 > 0 }`, though it implies it, since a closure can
     always declare its position's own type, narrowing a parameter inside."""
+    return _fits(sub, sup, fields, formal=True)
+
+
+def _formal_asks(sub: Type, sup: Type, fields: FieldsAt,
+                 never_aside: bool) -> _Asks | None:
+    """What `is_formal_subtype` asks of the parts of *sub* at *sup*, as
+    `_value_asks` answers for `is_subtype`."""
     if isinstance(sub, (UnknownType, UnresolvedAdtType)) or isinstance(
             sup, (UnknownType, UnresolvedAdtType)):
-        return True
+        return []
     if isinstance(sub, PrimitiveType) and sub.name == "Never":
-        return True
+        return []
     # `Nat` is `{ @Int | @Int.0 >= 0 }` (spec §2.2.1): the two spellings are
     # one type, at a parameter and at a result alike.
     if ((sub == NAT and _is_nat_written_out(sup))
             or (_is_nat_written_out(sub) and sup == NAT)):
-        return True
+        return []
     if isinstance(sub, RefinedType):
         if (isinstance(sup, RefinedType) and types_equal(sub, sup)
                 and _refined_predicates_agree(sub, sup)):
-            return True
-        return is_formal_subtype(sub.base, sup)
+            return []
+        return [(sub.base, sup, True)]
     if isinstance(sup, RefinedType):
-        return False
+        return None
     if isinstance(sub, PrimitiveType) and isinstance(sup, PrimitiveType):
-        return sub.name == sup.name or (sub.name == "Nat"
-                                        and sup.name == "Int")
+        return [] if (sub.name, sup.name) == ("Nat", "Int") else None
     if isinstance(sub, AdtType) and isinstance(sup, AdtType):
-        return (sub.name == sup.name
-                and len(sub.type_args) == len(sup.type_args)
-                and all(is_formal_subtype(sa, pa)
-                        for sa, pa in zip(sub.type_args, sup.type_args)))
+        pairs = _data_type_pairs(sub, sup, fields)
+        return None if pairs is None else [(a, b, True) for a, b in pairs]
     if isinstance(sub, FunctionType) and isinstance(sup, FunctionType):
-        return (len(sub.params) == len(sup.params)
-                and all(is_formal_subtype(sp, sbp)
-                        for sp, sbp in zip(sup.params, sub.params))
-                and not returns_nothing_for_a_value(sub, sup)
-                and is_formal_subtype(sub.return_type, sup.return_type)
-                and is_effect_subtype(sub.effect, sup.effect))
-    return types_equal(sub, sup)
+        if (len(sub.params) != len(sup.params)
+                or not is_effect_subtype(sub.effect, sup.effect)
+                or (_is_never_for_a_value(sub, sup) and not never_aside)):
+            return None
+        return [*((own_at, own, True)
+                  for own_at, own in zip(sup.params, sub.params)),
+                (sub.return_type, sup.return_type, True)]
+    return [] if types_equal(sub, sup) else None
 
 
-def returns_nothing_for_a_value(sub: FunctionType, sup: FunctionType) -> bool:
-    """Whether *sub*'s result is `Never` and fits *sup*'s, which has a
-    value: the one exception to a function type's covariance in its result
-    (spec §2.8 rule 5, #1909), stated here alone.
+def _is_never_for_a_value(sub: FunctionType, sup: FunctionType) -> bool:
+    """Whether *sub*'s result is `Never` where *sup*'s has a value: the one
+    exception to a function type's covariance in its result (spec §2.8
+    rule 5, #1909), stated here alone.
 
     An expression of type `Never` fits every type, since what is around it
     is not reached.  A function value is called, and its type's result is
@@ -1117,8 +1172,7 @@ def returns_nothing_for_a_value(sub: FunctionType, sup: FunctionType) -> bool:
 
     return (nothing(sub.return_type) and not nothing(sup.return_type)
             and not isinstance(base_type(sup.return_type),
-                               (UnknownType, UnresolvedAdtType))
-            and is_formal_subtype(sub.return_type, sup.return_type))
+                               (UnknownType, UnresolvedAdtType)))
 
 
 @dataclass(frozen=True)
@@ -1133,58 +1187,36 @@ class NeverResult:
     handed: bool
 
 
-def never_result(sub: Type, sup: Type) -> NeverResult | None:
+def never_result(
+    sub: Type, sup: Type, fields: FieldsAt,
+) -> NeverResult | None:
     """Where in the pair *sub* at *sup* a function type whose result is
-    `Never` meets one whose result has a value, outermost first; ``None``
-    where it does nowhere.  What E193 names; the rule is
-    `returns_nothing_for_a_value`'s."""
-    sub, sup = base_type(sub), base_type(sup)
-    if isinstance(sub, FunctionType) and isinstance(sup, FunctionType):
-        if len(sub.params) != len(sup.params):
-            return None
-        if returns_nothing_for_a_value(sub, sup):
-            return NeverResult(sub, sup, handed=False)
-        for position, own in zip(sup.params, sub.params):
-            found = never_result(position, own)
-            if found is not None:
-                return NeverResult(found.never, found.valued,
-                                   not found.handed)
-        return never_result(sub.return_type, sup.return_type)
-    if (isinstance(sub, AdtType) and isinstance(sup, AdtType)
-            and sub.name == sup.name
-            and len(sub.type_args) == len(sup.type_args)):
-        for a, b in zip(sub.type_args, sup.type_args):
-            found = never_result(a, b)
-            if found is not None:
-                return found
+    `Never` meets one whose result has a value it would fit otherwise,
+    outermost first; ``None`` where it does nowhere.  What E193 names; the
+    rule is `_is_never_for_a_value`'s."""
+    seen: set[tuple[Type, Type]] = set()
+    pairs = [(sub, sup, False)]
+    while pairs:
+        a, b, handed = pairs.pop()
+        a, b = base_type(a), base_type(b)
+        if a == b or (a, b) in seen:
+            continue
+        parts: list[tuple[Type, Type, bool]] = []
+        if isinstance(a, FunctionType) and isinstance(b, FunctionType):
+            if len(a.params) != len(b.params):
+                continue
+            if _is_never_for_a_value(a, b) and is_formal_subtype(
+                    a.return_type, b.return_type, fields):
+                return NeverResult(a, b, handed)
+            parts = [*((own_at, own, not handed)
+                       for own_at, own in zip(b.params, a.params)),
+                     (a.return_type, b.return_type, handed)]
+        elif isinstance(a, AdtType) and isinstance(b, AdtType):
+            seen.add((a, b))
+            parts = [(x, y, handed) for x, y in
+                     _data_type_pairs(a, b, fields) or ()]
+        pairs.extend(reversed(parts))
     return None
-
-
-def never_results_aside(sub: Type, sup: Type) -> tuple[Type, Type]:
-    """The pair with each such result (:func:`never_result`) given the
-    other's: what is left of a misfit once E193's are set aside."""
-    if isinstance(sub, RefinedType) or isinstance(sup, RefinedType):
-        if never_result(sub, sup) is None:
-            return sub, sup
-        return never_results_aside(base_type(sub), base_type(sup))
-    if (isinstance(sub, FunctionType) and isinstance(sup, FunctionType)
-            and len(sub.params) == len(sup.params)):
-        params = [never_results_aside(position, own)
-                  for position, own in zip(sup.params, sub.params)]
-        ret, wanted = (
-            (sup.return_type, sup.return_type)
-            if returns_nothing_for_a_value(sub, sup)
-            else never_results_aside(sub.return_type, sup.return_type))
-        return (FunctionType(tuple(own for _, own in params), ret, sub.effect),
-                FunctionType(tuple(p for p, _ in params), wanted, sup.effect))
-    if (isinstance(sub, AdtType) and isinstance(sup, AdtType)
-            and sub.name == sup.name
-            and len(sub.type_args) == len(sup.type_args)):
-        args = [never_results_aside(a, b)
-                for a, b in zip(sub.type_args, sup.type_args)]
-        return (sub.with_args(tuple(a for a, _ in args)),
-                sup.with_args(tuple(b for _, b in args)))
-    return sub, sup
 
 
 @dataclass(frozen=True)
@@ -1215,51 +1247,66 @@ def _narrowing_erased(ty: Type) -> Type:
     return ty
 
 
-def fits_narrowing_aside(sub: Type, sup: Type) -> bool:
+def fits_narrowing_aside(sub: Type, sup: Type, fields: FieldsAt, *,
+                         never_aside: bool = False) -> bool:
     """Whether *sub* fits *sup* once every narrowing in either is set
     aside (`_narrowing_erased`): a refinement taken to its base, a `Nat` to
-    `Int`.  Where a function value fits its position only by a narrowing
-    (`unfit_function_value`), the rest of the pair may still differ (a
-    `String` beside a `Bool` component): E190 is reported only where it
-    does not, and the flow's own mismatch otherwise."""
-    return is_subtype(_narrowing_erased(sub), _narrowing_erased(sup))
+    `Int`; and, with *never_aside*, each `Never` result E193 is about
+    (`never_result`).  Where a function value fits its position only by a
+    narrowing (`unfit_function_value`), the rest of the pair may still
+    differ (a `String` beside a `Bool` component): E190 and E193 are
+    reported only where it does not, and the flow's own mismatch
+    otherwise."""
+    return _fits(_narrowing_erased(sub), _narrowing_erased(sup), fields,
+                 formal=False, never_aside=never_aside)
 
 
-def unfit_function_value(sub: Type, sup: Type) -> UnfitFunctionValue | None:
+def unfit_function_value(
+    sub: Type, sup: Type, fields: FieldsAt,
+) -> UnfitFunctionValue | None:
     """The function type in *sub* that meets its place in *sup* only by a
     narrowing (`Int` at `Nat`, a type at a refinement of it, a refinement
     at another): a parameter narrower than the place's, or a result wider,
     the rest of the pair fitting.  The case rule 9 refuses for E190
-    (#1885, #1819).  Searched through a data type's type arguments and a
-    function type's result, outermost first; ``None`` where there is
-    none."""
-    sub, sup = base_type(sub), base_type(sup)
-    if isinstance(sub, FunctionType) and isinstance(sup, FunctionType):
-        if len(sub.params) != len(sup.params):
-            return None
-        pairs = list(zip(sup.params, sub.params))
-        if not (all(is_formal_subtype(_narrowing_erased(sp),
-                                      _narrowing_erased(sbp))
-                    for sp, sbp in pairs)
-                and is_formal_subtype(_narrowing_erased(sub.return_type),
-                                      _narrowing_erased(sup.return_type))
-                and is_effect_subtype(sub.effect, sup.effect)):
-            return None
-        for i, (sp, sbp) in enumerate(pairs):
-            if not is_formal_subtype(sp, sbp):
-                return UnfitFunctionValue(sub, sup, i)
-        if is_formal_subtype(sub.return_type, sup.return_type):
-            return None
-        deeper = unfit_function_value(sub.return_type, sup.return_type)
-        return deeper or UnfitFunctionValue(sub, sup, None)
-    if (isinstance(sub, AdtType) and isinstance(sup, AdtType)
-            and sub.name == sup.name
-            and len(sub.type_args) == len(sup.type_args)):
-        for a, b in zip(sub.type_args, sup.type_args):
-            found = unfit_function_value(a, b)
+    (#1885, #1819).  Searched through a data type's type arguments and
+    fields and a function type's result, outermost first; ``None`` where
+    there is none."""
+    seen: set[tuple[Type, Type]] = set()
+    pairs = [(sub, sup)]
+    while pairs:
+        a, b = map(base_type, pairs.pop())
+        if a == b or (a, b) in seen:
+            continue
+        if isinstance(a, FunctionType) and isinstance(b, FunctionType):
+            found = _unfit_function(a, b, fields)
             if found is not None:
                 return found
+        elif isinstance(a, AdtType) and isinstance(b, AdtType):
+            seen.add((a, b))
+            pairs.extend(reversed(_data_type_pairs(a, b, fields) or ()))
     return None
+
+
+def _unfit_function(sub: FunctionType, sup: FunctionType,
+                    fields: FieldsAt) -> UnfitFunctionValue | None:
+    """`unfit_function_value` of two function types."""
+    if len(sub.params) != len(sup.params):
+        return None
+    pairs = list(zip(sup.params, sub.params))
+    if not (all(is_formal_subtype(_narrowing_erased(sp),
+                                  _narrowing_erased(sbp), fields)
+                for sp, sbp in pairs)
+            and is_formal_subtype(_narrowing_erased(sub.return_type),
+                                  _narrowing_erased(sup.return_type), fields)
+            and is_effect_subtype(sub.effect, sup.effect)):
+        return None
+    for i, (sp, sbp) in enumerate(pairs):
+        if not is_formal_subtype(sp, sbp, fields):
+            return UnfitFunctionValue(sub, sup, i)
+    if is_formal_subtype(sub.return_type, sup.return_type, fields):
+        return None
+    deeper = unfit_function_value(sub.return_type, sup.return_type, fields)
+    return deeper or UnfitFunctionValue(sub, sup, None)
 
 
 def numeric_join(left: Type, right: Type) -> Type | None:
