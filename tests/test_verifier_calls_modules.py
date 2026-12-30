@@ -1808,7 +1808,7 @@ public data Box<T> {
         under `requires(true)` instead of passing silently."""
         mod = self._resolved(("boxes",), self.BOXES_MODULE)
         result = self._verify_mod("""\
-import boxes(WrapN, NatBox);
+import boxes(NatBox);
 private fn f(@Int -> @NatBox)
   requires(true)
   ensures(true)
@@ -1826,7 +1826,7 @@ private fn f(@Int -> @NatBox)
         precondition that proves the argument non-negative."""
         mod = self._resolved(("boxes",), self.BOXES_MODULE)
         result = self._verify_mod("""\
-import boxes(WrapN, NatBox);
+import boxes(NatBox);
 private fn f(@Int -> @NatBox)
   requires(@Int.0 >= 0)
   ensures(true)
@@ -1848,7 +1848,7 @@ private fn f(@Int -> @NatBox)
         instantiated @Nat target comes from the checker's side-table."""
         mod = self._resolved(("boxes",), self.BOXES_MODULE)
         result = self._verify_mod("""\
-import boxes(Wrap, Box);
+import boxes(Box);
 private fn f(@Int -> @Box<Nat>)
   requires(true)
   ensures(true)
@@ -1867,7 +1867,7 @@ private fn f(@Int -> @Box<Nat>)
         always treated as violated (CodeRabbit, PR #756)."""
         mod = self._resolved(("boxes",), self.BOXES_MODULE)
         result = self._verify_mod("""\
-import boxes(Wrap, Box);
+import boxes(Box);
 private fn f(@Int -> @Box<Nat>)
   requires(@Int.0 >= 0)
   ensures(true)
