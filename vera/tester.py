@@ -34,8 +34,8 @@ from vera.obligations.core import ProofObligation
 from vera.naming import EMPTY_ALIAS_ENV, AliasEnv
 from vera.slots import fn_slot_scope
 from vera.smt import (
-    FreshSolver, SlotEnv, SmtContext, float_rem_apps, refined_check,
-    solver_in_fresh_context,
+    FreshSolver, SlotEnv, SmtContext, byte_range, float_rem_apps,
+    refined_check, solver_in_fresh_context,
 )
 from vera.trap_registry import TRAP_EMITTERS
 from vera.types import BOOL, BYTE, FLOAT64, INT, NAT, STRING, UNIT, PrimitiveType, Type, base_type, pretty_type
@@ -2005,8 +2005,7 @@ def _declare_param_vars(
             var = smt.declare_bool(z3_name)
         elif bt == BYTE:
             var = smt.declare_int(z3_name)
-            smt.solver.add(var >= 0)
-            smt.solver.add(var <= 255)
+            smt.solver.add(*byte_range(var))
         elif bt == STRING:
             var = smt.declare_string(z3_name)
             smt.solver.add(z3.Length(var) <= _MAX_STRING_LEN)

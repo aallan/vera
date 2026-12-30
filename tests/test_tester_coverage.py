@@ -18,9 +18,12 @@ import json
 from pathlib import Path
 
 import pytest
+import z3
 
 from tests import pipeline
+from vera import smt, tester
 from vera.cli import cmd_test
+from vera.types import BYTE
 
 
 # =====================================================================
@@ -191,6 +194,37 @@ public fn byte_apply2(@Byte -> @Int)
         funcs = data["functions"]
         tested = [f for f in funcs if f["category"] in ("tested", "verified")]
         assert len(tested) > 0
+
+    @staticmethod
+    def _byte_inputs(requires: str, count: int) -> set[int]:
+        program = pipeline.parse(
+            "public fn f(@Byte -> @Int)\n"
+            f"  requires({requires})\n"
+            "  ensures(true)\n"
+            "  effects(pure)\n"
+            "{\n"
+            "  byte_to_int(@Byte.0)\n"
+            "}\n").program
+        inputs = tester._generate_inputs(
+            program.declarations[0].decl, [BYTE], count)
+        assert inputs is not None
+        return {value for (value,) in inputs}
+
+    def test_the_inputs_are_the_solvers_range_of_a_byte(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The search holds a `Byte` input to `vera.smt.byte_range` and to no
+        range of its own (#2158): it admits both ends of that range and
+        nothing past them, and moving the range moves what it admits."""
+        assert self._byte_inputs("byte_to_int(@Byte.0) >= 254", 9) == {254, 255}
+        assert self._byte_inputs("byte_to_int(@Byte.0) <= 1", 9) == {0, 1}
+
+        def moved(term: z3.ExprRef) -> list[z3.BoolRef]:
+            return [term >= 100, term <= 103]
+
+        for module in (smt, tester):
+            monkeypatch.setattr(module, "byte_range", moved, raising=False)
+        assert self._byte_inputs("true", 9) == {100, 101, 102, 103}
 
 
 # =====================================================================

@@ -1462,10 +1462,10 @@ def byte_range(term: z3.ExprRef) -> list[z3.BoolRef]:
     side writes it.
 
     It is a premise of a refutation, which has to name a `Byte`
-    (`SmtContext._note_byte`), and a fact of a refinement predicate's binder,
-    which is any value of the base type (spec §2.6).  It is a fact of no
-    other value: a host can call an exported function with a number no
-    `Byte` holds (#2136)."""
+    (`SmtContext._note_byte`), a fact of a refinement predicate's binder,
+    which is any value of the base type (spec §2.6), and a bound on the
+    inputs `vera test` tries.  It is a fact of no other value: a host can
+    call an exported function with a number no `Byte` holds (#2136)."""
     return [term >= 0, term <= 255]
 
 
