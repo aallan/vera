@@ -947,7 +947,7 @@ class Compiled:
             return diagnostics_envelope(
                 label, _errors(result.diagnostics), self.warnings)
         no_exports = no_exports_refusal(
-            label, self.parsed.program, result.exports)
+            label, self.parsed.program, result)
         if no_exports is not None:
             return compile_failure_envelope(
                 label, no_exports, self.warnings, extra={"exports": []})
@@ -1092,7 +1092,6 @@ def run(
     root: Path | None = None,
     modules: Sequence[ResolvedModule] | None = None,
     raw_args: list[str] | None = None,
-    initial_state: dict[str, int | float] | None = None,
     stdin: str | bytes | None = None,
     cli_args: list[str] | None = None,
     env_vars: dict[str, str] | None = None,
@@ -1126,8 +1125,8 @@ def run(
             execution = execute(
                 module, fn_name=fn,
                 args=list(args) if args is not None else None,
-                raw_args=raw_args, initial_state=initial_state, stdin=stdin,
-                cli_args=cli_args, env_vars=env_vars,
+                raw_args=raw_args, stdin=stdin, cli_args=cli_args,
+                env_vars=env_vars,
                 capture_stderr=capture_stderr, tee_stdout=tee_stdout,
                 http_request=http_request,
             )

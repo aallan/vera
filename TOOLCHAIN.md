@@ -216,6 +216,13 @@ with the blocking conjunct named rather than counted as a failure:
 The same reason is repeated in an `E701` warning, so a `--json` consumer reading
 only `diagnostics` still learns why nothing ran.
 
+A function whose effect row names `State<T>` is not run either: no handler gives
+its cell a first value when `vera test` calls it. Where `vera test` would have
+run it, because it is Tier 3, or proved and under `--distrust` (below), an
+`E914` warning says so; a proved function without `--distrust`, or one with
+trivial contracts, is reported as any other is, with no `E914`. Test a function
+that handles the cell in its own body, or one that calls it inside a handler.
+
 **Distrust the proofs.** By default a function the verifier proved is reported
 `VERIFIED (Tier 1)` and never run.
 `--distrust` runs those functions too: code generation emits a contract's
@@ -290,6 +297,10 @@ from 0 to 255, and a `String` is the text itself. A refined parameter is read as
 its base type and checked as the function starts. Any other argument is refused
 (E909), and so is one for a parameter of any other type, such as an `Array` or an
 `Option`: call that function from a `main` that builds the value.
+A function whose effect row names `State<T>` cannot be entered at (`E914`): its
+cell has no value until a handler gives one. Handle the cell in its own body
+with `handle[State<T>](@T = ...)` and take `State<T>` out of its row, or run a
+function that calls it inside that handler.
 
 Where the program writes nothing to standard output, `vera run` prints the
 function's result: a number, the text of a `String`, and nothing for `Unit`.
@@ -323,8 +334,9 @@ wrong, but *runs* wrong), the WAT is the ground truth of what was emitted.
 the browser runtime; it refuses to write the bundle when `main` was dropped,
 since the generated `index.html` calls `main()` on load. A compile that declares
 a public non-generic function and then exports nothing at all exits nonzero, since
-the module has no entry point. A file of private helpers, or a cross-module
-generic library, still compiles successfully with no exports.
+the module has no entry point. A file of private helpers, a cross-module generic
+library, or a library whose public functions all name `State<T>` in their rows
+still compiles successfully with no exports.
 
 ```bash
 vera compile --target wasi-p2 file.vera    # emit a WASI Preview 2 component (IO and Random)
@@ -371,7 +383,7 @@ vera serve --port 8080 examples/http_server.vera  # explicit port
 curl -i http://127.0.0.1:8080/
 ```
 
-Each request runs on a **fresh module instance**, so `State<T>` cannot leak between requests. A runtime contract violation inside the handler answers **500** with the trap diagnostic as JSON (`trap_kind`, message, frames), the same envelope `vera run --json` uses. Handler `IO.print` output goes to the server console. Ctrl-C stops the server (exit 130). See spec §9.5.6 for the `Request` / `Response` types and semantics.
+Each request runs on a **fresh module instance**, so `State<T>` cannot leak between requests, and `handle` handles each cell it uses: one whose row names `State<T>` is refused (`E914`). A runtime contract violation inside the handler answers **500** with the trap diagnostic as JSON (`trap_kind`, message, frames), the same envelope `vera run --json` uses. Handler `IO.print` output goes to the server console. Ctrl-C stops the server (exit 130). See spec §9.5.6 for the `Request` / `Response` types and semantics.
 
 ## Recipe: inspect a program's structure
 

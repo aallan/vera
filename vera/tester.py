@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import partial
 from typing import TYPE_CHECKING
 
@@ -313,6 +313,7 @@ class _TestEngine:
     def run(self) -> TestResult:
         """Execute the full test pipeline."""
         from vera.codegen import compile as codegen_compile
+        from vera.codegen import unhandled_state_refusal
         from vera.verifier import verify
 
         # 1. Classify functions via the verifier
@@ -496,7 +497,12 @@ class _TestEngine:
             if unrunnable is not None:
                 _record_unrun(
                     results, summary, fn_name, unrunnable, proved, distrusted)
-                if proved:
+                refusal = unhandled_state_refusal(compile_result, fn_name)
+                if refusal is not None:
+                    # #2112: the refusal every command gives, a warning here
+                    # because the other functions are still tested.
+                    diagnostics.append(replace(refusal, severity="warning"))
+                elif proved:
                     # A proof --distrust was asked to exercise and could not
                     # run is disclosed where a diagnostics-only consumer
                     # looks, as #1229's skip is.
@@ -866,9 +872,14 @@ def _not_exported_reason(
     visibility explanation, the only other way a classified target can be
     missing from the export list.
     """
+    from vera.codegen import unhandled_state_refusal
+
     if fn_name not in compile_result.dropped_fns:
         return "not exported (private)"
     diag = compile_result.dropped_fns[fn_name]
+    if unhandled_state_refusal(compile_result, fn_name) is not None:
+        return "leaves State<T> unhandled, so no handler gives its cell a " \
+            "first value — see the [E914] warning"
     if diag is None:  # pragma: no cover — every drop records its diagnostic
         return "not exported (dropped by codegen)"
     where = f"line {diag.location.line}, column {diag.location.column}"

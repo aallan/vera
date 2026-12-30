@@ -2304,6 +2304,28 @@ class ControlFlowMixin:
         # The refinements the handled effect's type arguments carry (#861).
         self._check_effect_refinements(expr.effect)
 
+        # #2112: a State cell has no default, so its handler writes the
+        # first value.  No other effect a handler lowers for holds a cell.
+        if (effect_inst.name == "State" and expr.state is None
+                and isinstance(expr.effect, ast.EffectRef)
+                and expr.effect.type_args):
+            cell = ast.format_type(expr.effect.type_args[0])
+            self._error(
+                expr.effect,
+                f"handle[State<{cell}>] gives its cell no first value.",
+                rationale="A State<T> cell has no default value, for any T: "
+                          "the handler writes its first one, before the "
+                          "handled body reads the cell.",
+                fix=f"Give the first value after the effect:\n\n"
+                    f"  {ast.state_handler_head(expr.effect.type_args[0])}"
+                    f" {{ ... }} in {{ ... }}\n\n"
+                    f"The state is then in scope in the clauses as "
+                    f"`@{cell}.0`, so an index of a clause's own parameter, "
+                    f"or of an outer binding, of that type goes up by one.",
+                spec_ref='Chapter 7, Section 7.5.1 "Handler Syntax"',
+                error_code="E343",
+            )
+
         # Check handler state
         state_type: Type | None = None
         # The state's type as the handler writes it, for a fix (#1778).

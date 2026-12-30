@@ -47,6 +47,7 @@ from typing import Any
 import pytest
 
 from tests import pipeline
+from tests.codegen_helpers import under_handler
 from vera import evaluate
 from vera.codegen import CompileResult
 from vera.environment import TypeEnv
@@ -915,7 +916,8 @@ def test_repro_a_program_with_no_known_argument_keeps_its_rows(
 
 def test_repro_two_steps_of_a_state_are_not_proved_equal() -> None:
     source, _ = UNKNOWN["state"]
-    assert pipeline.run(source, "f", []).trap is not None
+    handled = source + under_handler("f(())", cell="Nat", returns="Bool")
+    assert pipeline.run(handled, "main", []).trap is not None
     assert "verified" not in {
         o.status for o in pipeline.verify(source).obligations
         if o.fn_name == "f" and o.kind == "ensures"}

@@ -408,9 +408,10 @@ _CHECK = frozenset({"ok", "file", "diagnostics", "warnings"})
 _RUN = frozenset({"ok", "file", "diagnostics"})
 
 _NO_EXPORTS_RUN = (
-    "No exported functions to call.\n\nDeclared functions:\n  private fn main\n\n"
+    "No exported functions to call: 'main' is declared private.\n\n"
+    "Declared functions:\n  private fn main: only the program can call it\n\n"
     "Only public functions are exported as WASM entry points.\n"
-    "To make a function callable, declare it as public:\n\n"
+    "To make a private function callable, declare it as public:\n\n"
     "  public fn main(-> @Int)\n    requires(true)\n    ensures(true)\n"
     "    effects(pure)\n  {{\n    0\n  }}\n\n"
     "Alternatively, use 'vera check' or 'vera verify' to validate without running.")
@@ -878,9 +879,10 @@ _PINS: list[tuple[Any, dict[str, Any]]] = [
          'rationale': "A module's entry points are the public functions code "
                       'generation compiled. With none, the compiled module has nothing '
                       'a host can call.',
-         'fix': 'Declare the function to call public, and where code generation '
+         'fix': 'Declare the function to call public. Where code generation '
                 'dropped a public function, fix the construct its [E602] warning '
-                'names:\n'
+                'names, and where one leaves a `State<T>` cell unhandled, handle '
+                'the cell in its body:\n'
                 '\n'
                 '  public fn main(-> @Int)\n'
                 '    requires(true)\n'

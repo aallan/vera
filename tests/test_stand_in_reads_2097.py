@@ -41,6 +41,7 @@ import pytest
 import z3
 
 from tests import pipeline
+from tests.codegen_helpers import under_handler
 from vera import ast, fold
 from vera.smt import SlotEnv, SmtContext
 
@@ -259,6 +260,10 @@ CALL_CELLS = [
 ]
 
 
+#: `same` may leave its cell to a handler, which no host has (E914).
+_RUNS_SAME = under_handler("same(())", cell="Nat", returns="Bool")
+
+
 def _write(root: Path, form: str, place: str, reader: str,
            a: int, b: int) -> Path:
     kind, read, helper = READERS[reader]
@@ -269,9 +274,10 @@ def _write(root: Path, form: str, place: str, reader: str,
             "lib.vera": "module lib;\n\n" + probe.replace(
                 "private fn probe", "public fn probe"),
             "main.vera": "import lib(probe);\n\n" + helper
-            + _caller(calls(a, b) + read, ens)})
+            + _caller(calls(a, b) + read, ens) + _RUNS_SAME})
     return pipeline.write_tree(
-        root, {"main.vera": helper + PLACES[place](probe, a, b, read, ens)})
+        root, {"main.vera": helper + PLACES[place](probe, a, b, read, ens)
+               + _RUNS_SAME})
 
 
 def _rows(program: Path | str, kind: str,
@@ -294,14 +300,14 @@ def test_no_proof_over_two_calls_is_broken_by_a_run(
 ) -> None:
     kind = READERS[reader][0]
     apart = _write(tmp_path / "apart", form, place, reader, 5, 6)
-    ran = pipeline.run(apart, "same", [])
+    ran = pipeline.run(apart, "main", [])
     assert ran.trap is not None, "the two readings must differ in the run"
     rows = _rows(apart, kind, CALLERS)
     assert rows, f"no {kind} row reads the two results"
     assert all(status != "verified" for status, _ in rows), rows
 
     equal = _write(tmp_path / "equal", form, place, reader, 5, 5)
-    completed = pipeline.run(equal, "same", [])
+    completed = pipeline.run(equal, "main", [])
     assert completed.ok, completed.trap or completed.diagnostics
     refused = [d.error_code for d in pipeline.verify(equal).errors]
     assert not refused, "a claim the run keeps was refused"
@@ -410,8 +416,10 @@ public fn same(@Nat, @Nat -> @Bool)
   set(@Nat.1);
   @Nat.0 == @Nat.1
 }
-"""
-    assert pipeline.run(program, "same", [1, 2]).trap is not None
+""" + under_handler(
+        "same(@Nat.1, @Nat.0)", cell="Nat", params="@Nat, @Nat", returns="Bool")
+    trap = pipeline.run(program, "main", [1, 2]).trap
+    assert trap is not None and trap.kind == "contract_violation", trap
     assert _statuses(program, "same", "ensures") == ["violated"]
 
 
@@ -455,8 +463,9 @@ def test_a_contradiction_inside_a_branch_proves_nothing() -> None:
         "same(@Bool -> @Nat)",
         "  if @Bool.0 then {\n    set(1);\n    set(2);\n    3\n"
         "  } else {\n    7\n  }",
-        ensures="@Nat.result == 7", visibility="public")
-    assert pipeline.run(program, "same", [1]).trap is not None
+        ensures="@Nat.result == 7", visibility="public") + under_handler(
+        "same(@Bool.0)", cell="Nat", params="@Bool", returns="Nat")
+    assert pipeline.run(program, "main", [1]).trap is not None
     assert _statuses(program, "same", "ensures") == ["tier3"]
 
 
@@ -480,8 +489,8 @@ def test_a_true_claim_about_the_state_is_tier_3(body: str) -> None:
     claim nor refuses it: no refutation rests on a result whose callee's
     `ensures` holds a stand-in."""
     program = READ + fn("same(@Unit -> @Bool)", body, ensures="@Bool.result",
-                        visibility="public")
-    assert pipeline.run(program, "same", []).ok
+                        visibility="public") + _RUNS_SAME
+    assert pipeline.run(program, "main", []).ok
     verified = pipeline.verify(program)
     assert not verified.errors
     assert _statuses(program, "same", "ensures") == ["tier3"]
@@ -562,8 +571,8 @@ def test_a_tainted_argument_keeps_what_it_owes(owed: str) -> None:
         "same(@Unit -> @Int)",
         "  put(0 - 5);\n  let @Int = read(());\n  up(@Int.0)",
         ensures="@Int.result > 0", effects="effects(<State<Int>>)",
-        visibility="public")
-    assert pipeline.run(program, "same", []).trap is not None
+        visibility="public") + under_handler("same(())", returns="Int")
+    assert pipeline.run(program, "main", []).trap is not None
     assert _statuses(program, "same", "ensures") == ["tier3"]
 
 
@@ -578,8 +587,8 @@ def test_a_value_built_on_a_tainted_result_keeps_what_it_owes() -> None:
         "same(@Unit -> @Int)",
         "  put(0 - 5);\n  let @Int = on(read(()));\n  up(@Int.0)",
         ensures="@Int.result > 0", effects="effects(<State<Int>>)",
-        visibility="public")
-    assert pipeline.run(program, "same", []).trap is not None
+        visibility="public") + under_handler("same(())", returns="Int")
+    assert pipeline.run(program, "main", []).trap is not None
     assert _statuses(program, "same", "ensures") == ["tier3"]
 
 

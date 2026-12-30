@@ -14,12 +14,12 @@
 //   node vera/browser/harness.mjs module.wasm --env "KEY=val,FOO=bar"
 //
 // Output: JSON on stdout:
-//   { "stdout": "...", "stderr": "...", "state": { "Int": 0 },
+//   { "stdout": "...", "stderr": "...",
 //     "exitCode": null, "error": null, "trapKind": null, "fix": null,
 //     "value": null, "exports": [...] }
 
 import { readFileSync } from 'fs';
-import { initFromBytes, call, getStdout, getStderr, getState, getExitCode, getExports } from './runtime.mjs';
+import { initFromBytes, call, getStdout, getStderr, getExitCode, getExports } from './runtime.mjs';
 
 // What each option does with its operand, the token after it.  Every option
 // takes one, so `parseArgs` asks for it in one place.
@@ -146,7 +146,6 @@ async function main() {
   const output = {
     stdout: getStdout(),
     stderr: getStderr(),
-    state: getState(),
     exitCode: getExitCode(),
     error,
     trapKind,

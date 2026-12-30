@@ -69,6 +69,7 @@ from typing import Any
 
 import pytest
 
+from tests.codegen_helpers import under_handler
 from tests.module_fixture_helpers import fake_resolved_module
 from vera import ast
 from vera.callgraph import CallGraph
@@ -284,13 +285,19 @@ def test_diverge_cell_compiles_and_runs(shape: str, row: str, flavour: str,
                                         placement: str) -> None:
     """A Diverge cell compiles with nothing skipped, and runs its cycle."""
     source, module_text = _program(shape, row, "diverge", flavour, placement)
+    entry = "entry"
+    if row == "state":
+        # `entry` leaves its cell to a handler, which no host has (E914).
+        entry = "main"
+        source += under_handler("entry(@Nat.0)", params="@Nat",
+                                returns="Nat", row="<Diverge>")
     result = _compile(source, module_text)
     codes = [d.error_code for d in result.diagnostics]
     assert "E603" not in codes, (source, result.diagnostics)
     assert not [d for d in result.diagnostics if d.severity == "error"]
     # Three hops of `callee(@Nat.0 - 1) + 2` from 3 down to 0: 6, a value
     # no skipped or stubbed function could return by accident.
-    assert execute(result, fn_name="entry", args=[3]).value == 6
+    assert execute(result, fn_name=entry, args=[3]).value == 6
 
 
 def test_diverge_chain_to_main_runs() -> None:

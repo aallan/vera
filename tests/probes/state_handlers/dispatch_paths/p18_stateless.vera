@@ -3,7 +3,7 @@ public fn main(@Unit -> @Int)
   ensures(true)
   effects(pure)
 {
-  handle[State<Int>] {
+  handle[State<Int>](@Int = 3) {
     put(@Int) -> { resume(()) }
   } in {
     put(0 - 7);

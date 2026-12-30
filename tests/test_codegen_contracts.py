@@ -7,14 +7,19 @@ contract failure messages, and old()/new() state contracts.
 from __future__ import annotations
 
 import pytest
-import wasmtime
 
 from vera.codegen import (
     execute,
 )
 
 from tests.verifier_helpers import _verify
-from tests.codegen_helpers import _compile, _compile_ok, _run, _run_trap
+from tests.codegen_helpers import (
+    _compile,
+    _compile_ok,
+    _run,
+    _run_trap,
+    under_handler,
+)
 from tests.pipeline import checks
 
 
@@ -366,10 +371,9 @@ public fn bad_put(@Int -> @Unit)
   ()
 }
 """
-        result = _compile_ok(source)
+        result = _compile_ok(source + under_handler("bad_put(0)", first="5"))
         with pytest.raises(RuntimeError, match="Postcondition violation"):
-            execute(result, fn_name="bad_put", args=[0],
-                    initial_state={"Int": 5})
+            execute(result, fn_name="main")
 
 
 # =====================================================================
@@ -394,7 +398,7 @@ public fn increment(@Unit -> @Unit)
 }
 """
         result = _compile_ok(src)
-        assert "increment" in result.exports
+        assert "(func $:increment\n" in result.wat
 
     def test_old_new_postcondition_passes(self) -> None:
         """Postcondition holds — no trap when new == old + 1."""
@@ -409,13 +413,10 @@ public fn increment(@Unit -> @Unit)
   ()
 }
 """
-        result = _compile_ok(src)
-        exec_result = execute(
-            result, fn_name="increment",
-            initial_state={"Int": 10},
-        )
+        result = _compile_ok(src + under_handler(
+            "increment(()); get(())", first="10", returns="Int"))
         # Should complete without trap
-        assert exec_result.value is None  # Unit return
+        assert execute(result, fn_name="main").value == 11
 
     def test_old_new_postcondition_traps(self) -> None:
         """Postcondition violated — traps when increment is wrong."""
@@ -430,12 +431,10 @@ public fn bad_increment(@Unit -> @Unit)
   ()
 }
 """
-        result = _compile_ok(src)
-        with pytest.raises((wasmtime.WasmtimeError, wasmtime.Trap, RuntimeError)):
-            execute(
-                result, fn_name="bad_increment",
-                initial_state={"Int": 5},
-            )
+        result = _compile_ok(
+            src + under_handler("bad_increment(())", first="5"))
+        with pytest.raises(RuntimeError, match="Postcondition violation"):
+            execute(result, fn_name="main")
 
     def test_trivial_ensures_no_snapshot(self) -> None:
         """ensures(true) with State effect does NOT emit a snapshot."""
@@ -451,7 +450,7 @@ public fn inc(@Unit -> @Unit)
 """
         result = _compile_ok(src)
         wat = result.wat
-        assert "inc" in result.exports
+        assert "(func $:inc\n" in result.wat
         # Body should read the cell for the let binding,
         # but no snapshot local.set before the body
         lines = wat.split("\n")
@@ -499,12 +498,9 @@ public fn add_five(@Unit -> @Unit)
   ()
 }
 """
-        result = _compile_ok(src)
-        exec_result = execute(
-            result, fn_name="add_five",
-            initial_state={"Int": 100},
-        )
-        assert exec_result.value is None  # Unit, no trap
+        result = _compile_ok(src + under_handler(
+            "add_five(()); get(())", first="100", returns="Int"))
+        assert execute(result, fn_name="main").value == 105  # no trap
 
 
 def test_tier1_proved_contract_still_emits_its_guard_958() -> None:

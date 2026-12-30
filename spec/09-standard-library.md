@@ -470,7 +470,7 @@ private fn increment(-> @Unit)
 }
 ```
 
-State is handled by providing an initial value and a handler that manages the mutable cell:
+A handler gives the cell its initial value and manages it. No cell has a default value, so a `handle[State<T>]` without one is refused (`E343`), and a function that leaves `State<T>` unhandled is not run from outside the program (Chapter 7, Section 7.5.1):
 
 ```
 private fn run_increment(@Unit -> @Int)
@@ -729,7 +729,7 @@ Section 13.7 states where a WASI component's host answers otherwise.
 ![The vera serve request lifecycle: the host owns the accept loop, marshals each request into a Request value, calls the contract-checked handler on a fresh module instance, and turns the returned Response into the HTTP response; traps answer 500 with the diagnostic.](../assets/diagrams/httpserver-lifecycle.svg)
 
 - Routing is ordinary pattern matching on the request fields.
-- Per-request effects compose in the row: `effects(<HttpServer, State<Int>>)`.
+- `State<T>` is per request: a `handle` that uses a cell handles it in its own body (`handle[State<Int>](@Int = 0) { ... }`). `vera serve` refuses one whose row names `State<T>`, whose cell nothing has given a value (`E914`).
 - Request handling is sequential.
 - Native-only: the serve driver is part of the reference (wasmtime) runtime; the browser runtime does not serve HTTP (documented divergence, §12).
 

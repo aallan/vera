@@ -19,12 +19,14 @@ command line made before any file is read has none.
 
 from __future__ import annotations
 
+import textwrap
 from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING
 
-from vera.errors import Diagnostic, SourceLocation, locate
+from vera.errors import Diagnostic, Placed, SourceLocation, locate
 
 if TYPE_CHECKING:
+    from vera.ast import EffectRefNode, FnDecl, TypeExpr
     from vera.runtime.traps import TrapFrame
 
 
@@ -230,9 +232,10 @@ def no_exports(path: str | None, description: str) -> Diagnostic:
             "a host can call."
         ),
         fix=(
-            "Declare the function to call public, and where code generation "
+            "Declare the function to call public. Where code generation "
             "dropped a public function, fix the construct its [E602] "
-            "warning names:\n\n"
+            "warning names, and where one leaves a `State<T>` cell "
+            "unhandled, handle the cell in its body:\n\n"
             "  public fn main(-> @Int)\n"
             "    requires(true)\n"
             "    ensures(true)\n"
@@ -288,6 +291,141 @@ def entry_dropped(path: str | None, description: str) -> Diagnostic:
         severity="error",
         error_code="E907",
     )
+
+
+def unhandled_state(decl: FnDecl, placed: Placed) -> Diagnostic | None:
+    """E914: *decl*'s row leaves a ``State<T>`` cell to its caller's handler,
+    so nothing outside the program runs it (spec §7.5.1, #2112).  ``None``
+    where the row names no ``State``.
+
+    A row is what says which effects a function leaves unhandled, so the
+    row alone is read.  The fix is `_handled_inside`, which is right whoever
+    calls the function, a host that calls it by a fixed name included.  An
+    instance of a generic function takes `_handled_outside`: its body is
+    the generic's, which has no first value to write for every type.
+    """
+    from vera.ast import EffectRef, EffectSet
+
+    if not isinstance(decl.effect, EffectSet):
+        return None
+    cells = [
+        eff.type_args[0] for eff in decl.effect.effects
+        if isinstance(eff, EffectRef) and eff.name == "State"
+        and eff.type_args and len(eff.type_args) == 1]
+    if not cells:
+        return None
+    # A clone is named for the instance it is; the source names the generic.
+    name, _, instance = decl.name.partition("$")
+    named = _named(cells)
+    return Diagnostic(
+        description=(
+            f"Function '{name}' leaves {named} unhandled, so it cannot be "
+            "run from outside the program."
+        ),
+        **placed,
+        rationale=(
+            "A `State<T>` cell has no default value: a handler writes its "
+            "first one. A function whose effect row names `State<T>` reads "
+            "and writes the cell of a handler around its call, and a call "
+            "from outside the program has none, so the compiled module does "
+            "not export the function."
+        ),
+        fix=(
+            _handled_outside(decl, name, cells) if instance
+            else _handled_inside(decl, name, decl.effect.effects, cells)),
+        spec_ref='Chapter 12, Section 12.3.3 "Entry Point Resolution"',
+        severity="error",
+        error_code="E914",
+    )
+
+
+#: The functions a host calls by a fixed name (spec §12.3.3): `main`, and
+#: the `handle` of an HTTP server, which nothing in a program can call.
+_CALLED_BY_NAME = ("main", "handle")
+
+
+def _named(cells: Sequence[TypeExpr]) -> str:
+    from vera.ast import format_type
+
+    return " and ".join(f"`State<{format_type(cell)}>`" for cell in cells)
+
+
+def _in_handlers(cells: Sequence[TypeExpr], body: str) -> tuple[str, str]:
+    """The declarations and the expression that run *body* with each of
+    *cells* handled.  The first is innermost, so that a bare `get` or `put`
+    in *body* is still the first one's (spec §7.4).  A handler keys its cell
+    by a type name (E340), so a refinement written in place is named."""
+    from vera.ast import (
+        NamedType, RefinementType, format_type, state_handler_head)
+
+    types = ""
+    lines = [body]
+    for index, cell in enumerate(cells):
+        if isinstance(cell, RefinementType):
+            alias = "Cell" + (str(index) if index else "")
+            types += f"type {alias} = {format_type(cell)};\n\n"
+            cell = NamedType(name=alias, type_args=None)
+        text = format_type(cell)
+        lines = [
+            f"{state_handler_head(cell)} {{",
+            f"  get(@Unit) -> {{ resume(@{text}.0) }},",
+            f"  put(@{text}) -> {{ resume(()) }}",
+            "} in {",
+            *(f"  {line}" for line in lines),
+            "}"]
+    return types, "\n".join(lines)
+
+
+def _handled_inside(
+    decl: FnDecl, name: str, row: Sequence[EffectRefNode],
+    cells: Sequence[TypeExpr],
+) -> str:
+    """The function itself with its cells handled in its body and out of
+    its row."""
+    from vera.ast import EffectRef, NewExpr, OldExpr
+    from vera.fold import walk
+    from vera.formatter import format_effect_ref_structural
+
+    kept = [
+        format_effect_ref_structural(eff) for eff in row
+        if not (isinstance(eff, EffectRef) and eff.name == "State")]
+    left = f"<{', '.join(kept)}>" if kept else "pure"
+    types, handled = _in_handlers(cells, "<the body as it is>")
+    code = (f"{types}public fn {name}(...)\n  ...\n  effects({left})\n{{\n"
+            + textwrap.indent(handled, "  ") + "\n}")
+    fix = (
+        f"Give the cell its first value inside '{name}': put the body in a "
+        f"handler, and take {_named(cells)} out of the effect row:\n\n"
+        + textwrap.indent(code, "  "))
+    if any(isinstance(node, (OldExpr, NewExpr))
+           for node in walk(tuple(decl.contracts))):
+        fix += (
+            "\n\nThe function's contract reads the cell with `old` or `new`, "
+            "and has no cell to read once the body handles it: say what the "
+            "clause says of the result instead, or take the clause out.")
+    if name not in _CALLED_BY_NAME:
+        fix += (
+            "\n\nWhere another function calls this one under a handler, or "
+            "it calls itself, each call would then start a cell of its own. "
+            "Leave it as it is there, and run a public function that calls "
+            "it inside the handler.")
+    return fix
+
+
+def _handled_outside(
+    decl: FnDecl, name: str, cells: Sequence[TypeExpr],
+) -> str:
+    """A call of the function inside a handler of its cells."""
+    from vera.ast import format_type
+
+    shown = [format_type(p) for p in decl.params]
+    args = "" if not shown else "()" if shown == ["Unit"] else "..."
+    types, handled = _in_handlers(cells, f"{name}({args})")
+    return (
+        "Call it inside a handler that gives the cell its first value, "
+        "in a public function that is not generic and whose row does not "
+        "name `State`, and run that function:\n\n"
+        + textwrap.indent(types + handled, "  "))
 
 
 def target_requirement(path: str | None, description: str) -> Diagnostic:

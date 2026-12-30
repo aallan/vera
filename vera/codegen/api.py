@@ -22,9 +22,10 @@ from typing import TYPE_CHECKING, Any
 
 import wasmtime
 
+from vera import command_errors
 from vera import evaluate
 from vera.builtins import HOST_FAMILIES, host_import
-from vera.runtime import STATE_EXPORT, runtime_export
+from vera.runtime import runtime_export
 from vera.runtime.async_http import register_async
 from vera.wasm.helpers import WORK_COUNTERS
 from vera.runtime.heap import (
@@ -151,8 +152,8 @@ class CompileResult:
     # the name it is declared under, so a trap frame shows the user's
     # spelling (`vera.binding.display_names`).
     fn_display_names: dict[str, str] = field(default_factory=dict)
-    # #1183: user-declared top-level functions that were DROPPED from the
-    # emitted module by the #1100 skip propagation, mapped to the
+    # #1183: PUBLIC user-declared top-level functions that were DROPPED from
+    # the emitted module by the #1100 skip propagation, mapped to the
     # diagnostic explaining the drop (the function's own `[E602]`-class
     # root skip, or the `[E620]` it earned as a dangling caller).  The
     # distinction this field exists to make is "declared and dropped" vs
@@ -160,7 +161,15 @@ class CompileResult:
     # REFUSED, never silently replaced by whichever export survived.
     # Names are the emitted WASM symbol names, so they compare directly
     # against `exports` and against a `--fn` request.
+    #
+    # #2112: and each public function that leaves a ``State<T>`` cell
+    # unhandled, mapped to its [E914].  The module holds that function and
+    # does not export it, so this record is every public function a host
+    # cannot call, an instance of a generic one included, with the reason.
+    # A private function is in `private_fns` alone, dropped or not.
     dropped_fns: dict[str, "Diagnostic | None"] = field(default_factory=dict)
+    # #2112: the program's own private top-level functions.
+    private_fns: set[str] = field(default_factory=set)
     # #1479 — the per-module record of runtime checks: one
     # `vera.trap_registry.EmittedCheck` per check the module contains, with
     # the trap kind it reports, the verifier obligation kinds it is the
@@ -195,12 +204,8 @@ class ExecuteResult:
     # What IO.print wrote: the captured bytes, read as UTF-8 by the one
     # function that does so (`vera.runtime.text.safe_utf8_decode`).
     stdout: str
-    state: dict[str, int | float] = field(default_factory=dict)
     exit_code: int | None = None  # Set by IO.exit
-    # stderr is last so the positional constructor shape pre-#463
-    # (value, stdout, state, exit_code) still works for external
-    # callers.  Default "" preserves backward compatibility — only
-    # populated when execute(capture_stderr=True).
+    # Populated only when execute(capture_stderr=True).
     stderr: str = ""
     # #573: post-execution snapshot of host-side store sizes so
     # tests can verify GC reclamation actually happened.  Populated
@@ -276,6 +281,83 @@ class HttpRequestData:
     body: bytes
 
 
+def unhandled_state_refusal(
+    result: CompileResult, fn_name: str,
+) -> Diagnostic | None:
+    """The E914 `CompileResult.dropped_fns` holds for *fn_name*, a public
+    function that leaves a ``State<T>`` cell unhandled (#2112), or ``None``."""
+    diag = result.dropped_fns.get(fn_name)
+    return diag if diag is not None and diag.error_code == "E914" else None
+
+
+def refused_entry(result: CompileResult, fn_name: str | None) -> str | None:
+    """The function a run of *fn_name* must refuse, a public one the module
+    does not export (`CompileResult.dropped_fns` holds why), or ``None``.
+
+    With no *fn_name* that is ``main`` where the program declares it.  A
+    program with no ``main`` runs its first export, so one that exports
+    nothing is refused for the first function that leaves a ``State<T>``
+    cell unhandled (#2112).  Where ``main`` is private, that it is private
+    is the answer (`no_entry`), not what another function is.
+    """
+    if fn_name is None:
+        if "main" in result.exports or "main" in result.dropped_fns:
+            fn_name = "main"
+        elif result.exports or "main" in result.private_fns:
+            return None
+        else:
+            return next(
+                (name for name in result.dropped_fns
+                 if unhandled_state_refusal(result, name) is not None), None)
+    if fn_name in result.exports or fn_name not in result.dropped_fns:
+        return None
+    return fn_name
+
+
+def private_entry(result: CompileResult, fn_name: str) -> str | None:
+    """That *fn_name* is a private function of the program, the reason no
+    host calls it, or ``None`` where it is not one."""
+    if fn_name not in result.private_fns:
+        return None
+    return f"'{fn_name}' is declared private"
+
+
+def why_not_exported(result: CompileResult, fn_name: str) -> str:
+    """Why no host can call *fn_name*, a function the program declares and
+    the module does not export, in a few words for a list."""
+    if fn_name in result.private_fns:
+        return "only the program can call it"
+    if fn_name not in result.dropped_fns:
+        return "generic, and no instance of it is exported"
+    if unhandled_state_refusal(result, fn_name) is not None:
+        return "leaves a `State<T>` cell unhandled (E914)"
+    diag = result.dropped_fns[fn_name]
+    code = f" ({diag.error_code})" if diag is not None else ""
+    return f"dropped by code generation{code}"
+
+
+def no_entry(result: CompileResult) -> str:
+    """What a run says of a module that exports nothing to call, naming
+    ``main`` where the program's is private."""
+    private = private_entry(result, "main")
+    return "No exported functions to call" + (
+        f": {private}." if private else ".")
+
+
+def entry_refusal(
+    path: str | None, fn_name: str, result: CompileResult,
+    *, suggest_fn: bool = True,
+) -> Diagnostic:
+    """The diagnostic a command refuses to run *fn_name* with, a function
+    `CompileResult.dropped_fns` holds: E914 as it was recorded, or E907
+    quoting the drop's own diagnostic."""
+    unhandled = unhandled_state_refusal(result, fn_name)
+    if unhandled is not None:
+        return unhandled
+    return command_errors.entry_dropped(
+        path, dropped_entry_message(fn_name, result, suggest_fn=suggest_fn))
+
+
 def dropped_entry_message(
     fn_name: str, result: CompileResult, *, suggest_fn: bool = True,
 ) -> str:
@@ -292,6 +374,9 @@ def dropped_entry_message(
     *suggest_fn* controls the "or pick another function" advice: ``--fn``
     is a ``vera run`` flag, so callers on a compile path pass ``False``.
     """
+    unhandled = unhandled_state_refusal(result, fn_name)
+    if unhandled is not None:
+        return unhandled.format()  # the refusal itself: nothing was dropped
     diag = result.dropped_fns.get(fn_name)
     lines = [
         f"Function '{fn_name}' was declared but dropped from the "
@@ -680,7 +765,6 @@ def execute(
     fn_name: str | None = None,
     args: Sequence[int | float | str] | None = None,
     raw_args: list[str] | None = None,
-    initial_state: dict[str, int | float] | None = None,
     stdin: str | bytes | None = None,
     cli_args: list[str] | None = None,
     env_vars: dict[str, str] | None = None,
@@ -694,7 +778,7 @@ def execute(
 
     Uses wasmtime to instantiate the module with host bindings
     for IO and State effects.  Returns the function's return value,
-    any captured stdout output, and final state values.
+    and any captured stdout output.
 
     Parameters
     ----------
@@ -705,11 +789,6 @@ def execute(
         The arguments as text, one for each parameter that holds a value,
         read by the parameter's declared type (spec §12.6.2).  Takes
         precedence over ``args`` when provided.
-    initial_state : dict[str, int | float] | None
-        The value each named ``State<T>`` cell starts at, by the name
-        ``ExecuteResult.state`` reports it under (spec §12.4.2).  A key that
-        names no cell raises ``ValueError``, and a value that is not of the
-        cell's type ``TypeError``, both before the program runs.
     stdin : str | bytes | None
         The standard input ``IO.read_stdin_byte`` and ``IO.read_key_byte``
         read, a ``str`` as its UTF-8 bytes (one holding a lone surrogate,
@@ -1252,34 +1331,6 @@ def execute(
     _async_executor = env.executor
     instance = linker.instantiate(store, module)
 
-    # The module's State cells: each exported global whose name says it is
-    # one, by the cell's type, which the rest of the name spells (#2105).
-    # The globals are the only store, so the final state is read from them.
-    cell_prefix = runtime_export(STATE_EXPORT)
-    cells: dict[str, wasmtime.Global] = {
-        name.removeprefix(cell_prefix): export
-        for name, export in instance.exports(store).items()
-        if name is not None and name.startswith(cell_prefix)
-        and isinstance(export, wasmtime.Global)
-    }
-    for key, initial in (initial_state or {}).items():
-        if key not in cells:
-            raise ValueError(
-                f"initial_state names {key!r}, which is no State cell of the "
-                f"module: its cells are {sorted(cells)}")
-        try:
-            cells[key].set_value(store, initial)
-        except TypeError as exc:
-            holds = type(cells[key].value(store)).__name__
-            raise TypeError(
-                f"initial_state sets the State cell {key!r} to {initial!r}, "
-                f"which is {type(initial).__name__}: the cell holds {holds}"
-            ) from exc
-
-    def _final_state() -> dict[str, int | float]:
-        """Each State cell's value, by the cell's type."""
-        return {key: cell.value(store) for key, cell in cells.items()}
-
     def _peak_heap_bytes() -> int:
         """Read the exported ``$heap_ptr`` global (bump high-water mark).
 
@@ -1316,23 +1367,26 @@ def execute(
     # skip propagation, running a sibling would print that sibling's answer
     # under exit 0 with nothing on stderr: a silent wrong result, which is
     # the one outcome the loud-skip design exists to prevent.  Refuse.
+    refused = refused_entry(result, fn_name)
+    if refused is not None:
+        raise RuntimeError(dropped_entry_message(refused, result))
     auto_selected = False
     if fn_name is None:
         # Try "main" first, then first export
         if "main" in result.exports:
             fn_name = "main"
-        elif "main" in result.dropped_fns:
-            raise RuntimeError(dropped_entry_message("main", result))
         elif result.exports:
             fn_name = result.exports[0]
             auto_selected = True
         else:
-            raise RuntimeError("No exported functions to call")
-    elif fn_name not in result.exports and fn_name in result.dropped_fns:
-        raise RuntimeError(dropped_entry_message(fn_name, result))
+            raise RuntimeError(no_entry(result))
 
     func = instance.exports(store).get(fn_name)
     if func is None or not isinstance(func, wasmtime.Func):
+        private = private_entry(result, fn_name)
+        if private is not None:
+            raise RuntimeError(
+                f"Function {private} and cannot be called directly.")
         exports_str = ", ".join(result.exports) if result.exports else "(none)"
         raise RuntimeError(
             f"Function '{fn_name}' not found in exports. "
@@ -1371,14 +1425,13 @@ def execute(
 
     def _ended(*, exit_code: int) -> ExecuteResult:
         """The result of a program that ended without returning and without
-        failing: everything it wrote, its state, and its exit code.  The
+        failing: everything it wrote and its exit code.  The
         host stores' sizes are read here too (#573), so a test can see what
         was reclaimed before the program ended."""
         return ExecuteResult(
             value=None,
             stdout=_stdout_text(),
             stderr=_stderr_text(),
-            state=_final_state(),
             exit_code=exit_code,
             host_store_sizes={
                 k: len(v) for k, v in _host_store_refs.items()
@@ -1439,7 +1492,7 @@ def execute(
         # lands as a bare ``KeyboardInterrupt`` at this call site
         # rather than escaping the process or arriving wrapped in a
         # ``Trap``.  Map it to the conventional SIGINT exit code (130
-        # = 128 + signal-2), preserving captured stdout/stderr/state
+        # = 128 + signal-2), preserving captured stdout/stderr
         # exactly as an ``IO.exit`` does.
         #
         # #599: this single handler replaces four per-host-import
@@ -1592,7 +1645,6 @@ def execute(
         value=value,
         stdout=_stdout_text(),
         stderr=_stderr_text(),
-        state=_final_state(),
         host_store_sizes={k: len(v) for k, v in _host_store_refs.items()},
         peak_heap_bytes=_peak_heap_bytes(),
         work=_work_counts(),

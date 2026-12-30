@@ -962,6 +962,17 @@ def format_type_expr(te: TypeExpr) -> str:
     return "@" + format_type(te)
 
 
+def state_handler_head(cell: TypeExpr) -> str:
+    """The head of a handler that gives a ``State`` cell of type *cell* its
+    first value, for a fix to show: ``handle[State<Int>](@Int = 0)``.  A type
+    with no literal takes a placeholder for the value."""
+    first = {"Int": "0", "Nat": "0", "Byte": "0", "Bool": "false",
+             "Float64": "0.0"}
+    text = format_type(cell)
+    return (f"handle[State<{text}>](@{text} = "
+            f"{first.get(text, '<its first value>')})")
+
+
 def predicate_binder_ref(predicate: "Expr") -> "SlotRef | None":
     """A refinement predicate's binder REFERENCE — the first ``SlotRef`` the
     traversal below reaches, whole: head name and type arguments both.
