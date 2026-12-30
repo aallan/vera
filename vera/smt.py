@@ -438,8 +438,8 @@ class CallSolver(z3.Solver):  # type: ignore[misc]
         self._found = None
         calls = self._read(assumptions)
         if not calls:
-            return self._stage("whole", assumptions)
-        answer = self._stage("without", assumptions)
+            return self._in_its_share("whole", assumptions)
+        answer = self._in_its_share("without", assumptions)
         if answer == z3.unsat:
             return answer
         inputs = self._inputs_of(calls) if answer == z3.sat else []
@@ -453,7 +453,7 @@ class CallSolver(z3.Solver):  # type: ignore[misc]
                 return z3.sat
         return self._ask("whole", calls, [], assumptions)
 
-    def _stage(
+    def _in_its_share(
         self, stage: str, assumptions: Sequence[z3.ExprRef],
     ) -> z3.CheckSatResult:
         """The solver's answer in the time *stage* has: until the shares of
@@ -481,7 +481,7 @@ class CallSolver(z3.Solver):  # type: ignore[misc]
         try:
             self.add(*(result == applied for result, applied in calls),
                      *point)
-            answer = self._stage(stage, assumptions)
+            answer = self._in_its_share(stage, assumptions)
             if answer == z3.sat:
                 self._found = super().model()
             return answer
@@ -591,7 +591,7 @@ class CallSolver(z3.Solver):  # type: ignore[misc]
                 alike = [c for c in inputs if c.sort_kind() == kind]
                 if len(alike) > 1:
                     self.add(z3.Distinct(*alike))
-            if self._stage("apart", assumptions) != z3.sat:
+            if self._in_its_share("apart", assumptions) != z3.sat:
                 return []
             return self._point(inputs)
         finally:

@@ -1182,7 +1182,7 @@ class Stub:
         self.solver = CallSolver()
         first, second = _two_calls(self.solver)
         self.solver.add(first != second)
-        named = CallSolver._stage
+        named = CallSolver._in_its_share
 
         def staged(solver: CallSolver, stage: str,
                    assumptions: list[z3.ExprRef]) -> z3.CheckSatResult:
@@ -1201,7 +1201,7 @@ class Stub:
         def limited(_: z3.Solver, *args: object, **keys: object) -> None:
             self.limit = int(args[1])  # type: ignore[call-overload]
 
-        monkeypatch.setattr(CallSolver, "_stage", staged)
+        monkeypatch.setattr(CallSolver, "_in_its_share", staged)
         monkeypatch.setattr(CallSolver, "_point",
                             lambda *_: [z3.BoolVal(True)])
         monkeypatch.setattr(z3.Solver, "check", answered)
