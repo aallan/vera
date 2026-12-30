@@ -355,7 +355,7 @@ def diagnostic_markers(path: Path) -> tuple[dict[int, Annotation], list[str]]:
                 f"would be held to no code — name the code"
             )
             continue
-        implied[ex.line + 1] = Annotation(
+        implied[ex.program_line] = Annotation(
             ex.line,
             ex.stage,
             "WRONG",
@@ -1019,7 +1019,7 @@ def documented_invocations(
     found: list[Invocation] = []
     problems: list[str] = []
     for lineno, line in enumerate(
-        path.read_text(encoding="utf-8").splitlines(), start=1
+        path.read_text(encoding="utf-8").split("\n"), start=1
     ):
         for m in _INVOCATION_RE.finditer(line):
             where = f"{doc} line {lineno}"

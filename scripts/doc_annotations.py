@@ -2,7 +2,7 @@
 r"""Inline fence markers for the documentation example gate (#538, #1481).
 
 A documentation code block carries its gate instructions as HTML comments on
-the lines immediately before its opening fence (or its ``<pre>`` tag)::
+the lines before its opening fence (or its ``<pre>`` tag)::
 
     <!-- vera:skip-parse category="FRAGMENT" reason="bare type expression" -->
     ```vera
@@ -88,22 +88,32 @@ attributes is a problem rather than something to ignore.
   the document.  The gate infers nothing: a fragment with no ``vera:in`` is
   read as the whole program it is not, and fails.
 
-A fence is a line that opens, after any indentation, with a run of three or
-more backticks or tildes; its language is the first word of its info string;
-and a run of the same character at least as long closes it.
-:func:`read_document` is the one reader of fences, and every script and test
-that reads a document's fences uses it.  It is not a CommonMark parser.  The
-forms that are read are these and no others:
+``markdown-it-py``, a CommonMark parser with GitHub's tables turned on, says
+which lines of a Markdown document are code, and Python's ``html.parser`` which
+elements of its HTML and of an HTML page are.  No rule here reads a line to
+find out: every script and test that reads a document's fences uses
+:func:`read_document`, and the gate walks the same tokens.  What is code is
+read or refused:
 
-- in Markdown, a fence whose opening run stands on a line of its own after
-  indentation alone, that is closed, by a run less than four columns to its
-  right, and that holds no line to its left;
-- in HTML, a ``<pre>`` that is closed, holds no second ``<pre>`` and no
-  ``language-`` class, and names its language once, in its ``class``.
+- a fence is read, wherever the parser finds one, and refused when it never
+  closes, or when it holds the opening of another as long as itself;
+- an indented code block states no language, and is refused;
+- a ``<pre>`` is read when it closes inside its own HTML, holds text and
+  styling alone, and names its language once, in its ``class``; the other
+  elements of :data:`CODE_TAGS`, an element with a ``language-`` class, and one
+  styled as code are refused;
+- inline code is no block: a backtick span, or a ``<code>`` of one line with
+  no ``language-`` class.
 
-Inline code is no block: a backtick span, or a ``<code>`` with no
-``language-`` class, that opens and closes on one line.  Any other line that
-could begin a code block fails the document, by :func:`could_begin_code`.
+GitHub reads some Markdown otherwise than CommonMark does.  A document whose
+code could depend on the difference is refused (:func:`_readings_differ` and
+:func:`_refused_text`), so the gate may see more code than the page shows and
+never less.
+
+A marker is an HTML comment that stands by itself, and belongs to the block
+that is the next thing in the same container: the same quote or list item, or
+the top level.  Blank lines between them change nothing; anything else leaves
+the marker dangling.
 
 The markers travel with their fence through document edits, so there are no
 line numbers to maintain.  This replaced the line-number-keyed ``ALLOWLIST``
@@ -140,9 +150,17 @@ import re
 import shlex
 import sys
 from collections import Counter
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
+from functools import lru_cache
+from html.parser import HTMLParser
+from itertools import zip_longest
 from pathlib import Path
-from typing import NamedTuple
+from typing import Any, NamedTuple
+
+from markdown_it import MarkdownIt
+from markdown_it.common.utils import unescapeAll
+from markdown_it.rules_core import StateCore
+from markdown_it.token import Token
 
 # `replay_diagnostic_examples` below, and `scripts/check_doc_examples.py`,
 # which imports this module, both import from `vera` — pin that to the
@@ -219,9 +237,8 @@ MARKER_RE = re.compile(
 _ATTR_RE = re.compile(r'\s*([A-Za-z_]+)="((?:[^"\\]|\\.)*)"')
 _ESCAPES = {"n": "\n", "t": "\t", '"': '"', "\\": "\\"}
 _ESCAPE_RE = re.compile(r"\\(.)")
-# The line that opens a template's comment, and the line that closes it.
+# The line that opens a template's comment.
 _TEMPLATE_OPEN_RE = re.compile(r"^\s*<!--\s*vera:template(?![\w-])(?P<body>.*)$")
-_TEMPLATE_CLOSE_RE = re.compile(r"^\s*-->\s*$")
 _TEMPLATE_NAME_RE = re.compile(r"^[a-z][a-z0-9-]*$")
 _FN_NAME_RE = re.compile(r"^[a-z_][A-Za-z0-9_]*$")
 _CODE_RE = re.compile(r"^(?:[EW]\d{3}|none)$")
@@ -248,331 +265,483 @@ ANNOTATION_HINT_RE = re.compile(
 )
 
 # scripts/render_lists.py's block markers, which are repo tooling too.
-_RENDER_LISTS_LINE_RE = re.compile(
-    r"^[ \t]*<!--\s*render_lists:(?:begin|end)\b.*-->[ \t]*$"
-)
-
-
-class Fence(NamedTuple):
-    """An opening code fence, as CommonMark reads one."""
-
-    indent: str  # the whitespace before the fence characters
-    char: str  # "`" or "~"
-    length: int  # how many of them
-    lang: str  # the first word of the info string, "" when there is none
-
-
-_FENCE_LINE_RE = re.compile(r"^(?P<indent>[ \t]*)(?P<run>`{3,}|~{3,})(?P<info>.*)$")
-_FENCE_CLOSE_RE = re.compile(r"^[ \t]*(?P<run>`{3,}|~{3,})[ \t]*$")
-
-
-def fence_opener(line: str) -> Fence | None:
-    """The fence *line* opens, or None when it opens none.
-
-    CommonMark's rule: three or more backticks or tildes, and an info string
-    whose first word is the language.  A backtick fence's info string cannot
-    itself contain a backtick — such a line is inline code, not a fence.
-    Indentation is accepted at any depth: in these documents an indented
-    fence is one inside a list item, where GitHub renders it as a fence.
-    """
-    m = _FENCE_LINE_RE.match(line)
-    if m is None:
-        return None
-    run, info = m.group("run"), m.group("info")
-    if run[0] == "`" and "`" in info:
-        return None
-    words = info.split()
-    return Fence(m.group("indent"), run[0], len(run), words[0] if words else "")
-
-
-def fence_closes(fence: Fence, line: str) -> bool:
-    """Whether *line* closes *fence*: the same character, at least as many,
-    and nothing after them but whitespace."""
-    m = _FENCE_CLOSE_RE.match(line)
-    return (
-        m is not None
-        and m.group("run")[0] == fence.char
-        and len(m.group("run")) >= fence.length
-    )
-
-
-def _dedent(line: str, fence: Fence) -> str:
-    """Remove up to the fence's own indentation from a content line, as
-    CommonMark does."""
-    width = len(fence.indent)
-    i = 0
-    while i < width and i < len(line) and line[i] in " \t":
-        i += 1
-    return line[i:]
+_RENDER_LISTS_RE = re.compile(r"^<!--\s*render_lists:(?:begin|end)\b.*-->$")
 
 
 class TextLine(NamedTuple):
-    """A line of a document outside every fence."""
+    """A line of a document outside every code block."""
 
     line: int  # 1-based
     text: str
 
 
 class FencedBlock(NamedTuple):
-    """A fence and what it holds, as :func:`read_document` reads one."""
+    """A code block: a Markdown fence or an HTML ``<pre>``."""
 
-    line: int  # 1-based line of the opening fence
-    fence: Fence
-    opener: str  # the opening line, as written
-    body: tuple[str, ...]  # the lines between the fences, as written
-    closer: str | None  # the closing line, None when the document ends first
-
-    @property
-    def content(self) -> str:
-        """The body with the fence's own indentation removed."""
-        return "\n".join(_dedent(line, self.fence) for line in self.body)
-
-    @property
-    def source(self) -> tuple[str, ...]:
-        """Every line of the block as written, its fences included."""
-        closer = () if self.closer is None else (self.closer,)
-        return (self.opener, *self.body, *closer)
+    line: int  # 1-based line it opens on
+    lang: str  # the language it states, "" when it states none
+    content: str  # what it holds, its container's marks and indentation removed
+    content_line: int  # 1-based line of the content's first line
+    source: tuple[str, ...] = ()  # a fence's lines as written, its runs included
+    closed: bool = True  # whether a fence's closing run was found
 
 
-def read_document(lines: Sequence[str]) -> Iterator[TextLine | FencedBlock]:
-    """Split a Markdown document into its fences and the lines outside them.
+class Comment(NamedTuple):
+    """An HTML comment that stands outside every paragraph."""
 
-    The one reader of fences: every script that selects, skips or strips by
-    fence reads through it, so no two of them can disagree about where a
-    fence starts or ends.  Every line is accounted for, in order.
+    line: int  # 1-based line it opens on
+    source: str  # as written, "<!--" and "-->" included
+
+
+class Break(NamedTuple):
+    """Anything else: what stands between a marker and a later block."""
+
+    line: int
+
+
+Event = FencedBlock | Comment | Break
+
+
+class Document(NamedTuple):
+    """A document as the gate reads it."""
+
+    events: tuple[Event, ...]
+    refused: tuple[str, ...]  # what it holds that the gate does not read
+
+
+# Each rule of the parser and the tokens it makes.  A token of any other type
+# fails the document, so a rule the parser gains cannot make code that nothing
+# here has an answer for.
+_TEXT = frozenset({"inline"})
+HANDLED: dict[str, frozenset[str]] = {
+    "table": _TEXT | {
+        f"{part}_{end}" for part in ("table", "thead", "tbody", "tr", "th", "td")
+        for end in ("open", "close")
+    },
+    "code": frozenset({"code_block"}),
+    "fence": frozenset({"fence"}),
+    "blockquote": frozenset({"blockquote_open", "blockquote_close"}),
+    "hr": frozenset({"hr"}),
+    "list": frozenset({
+        f"{part}_{end}" for part in ("bullet_list", "ordered_list", "list_item")
+        for end in ("open", "close")
+    }),
+    "reference": frozenset({"definition"}),
+    "html_block": frozenset({"html_block"}),
+    "heading": _TEXT | {"heading_open", "heading_close"},
+    "lheading": _TEXT | {"heading_open", "heading_close"},
+    "paragraph": _TEXT | {"paragraph_open", "paragraph_close"},
+    "text": frozenset({"text"}),
+    "newline": frozenset({"softbreak", "hardbreak"}),
+    "escape": frozenset({"text"}),
+    "backticks": frozenset({"code_inline"}),
+    "emphasis": frozenset({"em_open", "em_close", "strong_open", "strong_close"}),
+    "link": frozenset({"link_open", "link_close"}),
+    "image": frozenset({"image"}),
+    "autolink": frozenset({"link_open", "link_close"}),
+    "html_inline": frozenset({"html_inline"}),
+    "entity": frozenset({"text"}),
+}
+_HANDLED_TYPES = frozenset().union(*HANDLED.values())
+
+
+def _markdown_parser(**options: Any) -> MarkdownIt:
+    """The parser: CommonMark with GitHub's tables.  Its nesting limit is
+    lifted, because it drops what is deeper without a word."""
+    return MarkdownIt(
+        "commonmark",
+        {"maxNesting": sys.maxsize, "inline_definitions": True, **options},
+    ).enable("table")
+
+
+_PARSER = _markdown_parser()
+_ALERTS_PARSER = _markdown_parser(alerts=True)
+_NO_HTML_PARSER = _markdown_parser().disable(["html_block", "html_inline"])
+
+
+@lru_cache(maxsize=256)
+def _parsed(text: str, parser: MarkdownIt = _PARSER) -> tuple[tuple[str, ...], tuple[Token, ...]]:
+    """The lines and the tokens *parser* finds in *text*, less the byte-order
+    mark GitHub drops.  The lines are the parser's own: what its first rule
+    leaves of the line endings, so a token's ``map`` counts them."""
+    state = StateCore(text.removeprefix("\ufeff"), parser, {})
+    parser.core.process(state)
+    lines = state.src.split("\n")
+    return tuple(lines[:-1] if lines[-1] == "" else lines), tuple(state.tokens)
+
+
+def _fence(token: Token, lines: Sequence[str]) -> FencedBlock:
+    """The block a ``fence`` token is.  Its content holds one line for each
+    source line between its runs, so a fence with no closing run is the one
+    whose map leaves no line for it."""
+    first, end = token.map or (0, 0)
+    content = token.content.removesuffix("\n")
+    held = token.content.count("\n") + (token.content[-1:] not in ("", "\n"))
+    words = unescapeAll(token.info).split()
+    return FencedBlock(
+        first + 1, words[0] if words else "", content, first + 2,
+        tuple(lines[first:end]), end - first == held + 2,
+    )
+
+
+def read_document(text: str) -> Iterator[TextLine | FencedBlock]:
+    """Split a Markdown document into its code blocks and the lines outside
+    them, every line in order.
+
+    The parser decides which is which, so every script that selects, skips or
+    strips by code block agrees with the gate.  An indented block is a block
+    that states no language.
     """
-    i = 0
-    while i < len(lines):
-        fence = fence_opener(lines[i])
-        if fence is None:
-            yield TextLine(i + 1, lines[i])
-            i += 1
+    lines, tokens = _parsed(text)
+    at = 0
+    for token in tokens:
+        if token.type not in ("fence", "code_block") or token.map is None:
             continue
-        start = i
-        i += 1
-        while i < len(lines) and not fence_closes(fence, lines[i]):
-            i += 1
-        yield FencedBlock(
-            start + 1, fence, lines[start], tuple(lines[start + 1:i]),
-            lines[i] if i < len(lines) else None,
-        )
-        i += 1
+        first, end = token.map
+        yield from (TextLine(n + 1, lines[n]) for n in range(at, first))
+        if token.type == "fence":
+            yield _fence(token, lines)
+        else:
+            yield FencedBlock(
+                first + 1, "", token.content.removesuffix("\n"), first + 1,
+                tuple(lines[first:end]))
+        at = end
+    yield from (TextLine(n + 1, lines[n]) for n in range(at, len(lines)))
 
 
 def fenced_lines(text: str, lang: str) -> list[tuple[int, str]]:
     """The ``(1-based line, text)`` of every line inside *text*'s fences
     tagged *lang*, the fences themselves excluded."""
     return [
-        (part.line + offset, line)
-        for part in read_document(text.splitlines())
-        if isinstance(part, FencedBlock) and part.fence.lang.lower() == lang
-        for offset, line in enumerate(part.body, start=1)
+        (part.content_line + offset, line)
+        for part in read_document(text)
+        if isinstance(part, FencedBlock) and part.lang.lower() == lang
+        for offset, line in enumerate(part.content.split("\n") if part.content else ())
     ]
 
 
-_PRE_OPEN_RE = re.compile(r"<pre(?=[\s>/])[^>]*>", re.IGNORECASE)
-_PRE_CLOSE_RE = re.compile(r"</pre\s*>", re.IGNORECASE)
-_PRE_BLOCK_RE = re.compile(
-    f"{_PRE_OPEN_RE.pattern}(?P<inner>.*?){_PRE_CLOSE_RE.pattern}",
-    re.IGNORECASE | re.DOTALL,
+# The elements of the HTML standard whose content a page shows as code or as
+# it is written, the obsolete ones included.  `pre` is read, `code` is inline
+# code where it stands on one line, and the others are refused.
+CODE_TAGS = frozenset({
+    "pre", "code", "samp", "kbd", "tt", "textarea", "xmp", "listing", "plaintext",
+})
+# The elements a `pre` may hold: they style its text and leave its lines alone.
+_STYLING_TAGS = frozenset({"a", "b", "code", "em", "i", "span", "strong"})
+# The elements a browser takes no tag inside of.  GitHub escapes their own tags
+# and reads what they hold as markup.
+_RAW_TEXT_TAGS = (
+    "script", "style", "title", "textarea", "xmp", "iframe", "noembed",
+    "noframes", "noscript",
 )
-_PRE_RE = re.compile(r"<pre(?![\w-])", re.IGNORECASE)
-_INNER_BLOCK_RE = re.compile(r"<pre(?![\w-])|<[^>]*language-", re.IGNORECASE)
-_ATTRIBUTE_RE = re.compile(
-    r"""([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'<>=]+)))?"""
-)
-
-# What `could_begin_code` looks for.  A mark is what a line may open with
-# before the text of a quote, a list item or a footnote.
-_MARK = r"(?:>|[-*+](?=\s|$)|\d+[.)](?=\s|$)|\[\^[^\]]*\]:)"
-_MARKS_RE = re.compile(rf"^(?:\s*{_MARK})*")
-_FENCE_RUN_RE = re.compile(r"^(?:[\s>*+-]|\d+[.)]|\[\^[^\]]*\]:)*(?:`{3,}|~{3,})")
-_DEEP_RE = re.compile(rf"^(?:\s*{_MARK})*?\s*{_MARK} {{5,}}\S")
-_CODE_TAG_RE = re.compile(
-    r"<(?:pre|code|samp|xmp|listing|plaintext)(?![\w-])", re.IGNORECASE
-)
-_LANGUAGE_CLASS_RE = re.compile(
-    r"""["'=]language-|\bclass\s*=[^<>]*language-""", re.IGNORECASE
-)
-_CODE_SPAN_RE = re.compile(r"(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)")
-_CODE_ELEMENT_RE = re.compile(
-    r"<code(?![^>]*language-)(?:\s[^<>]*)?>(?:(?!<(?:pre|code)\b)[^`])*?</code\s*>",
-    re.IGNORECASE,
-)
+_CODE_STYLE_RE = re.compile(r"monospace|white-space", re.IGNORECASE)
+_COMMENT_RE = re.compile(r"<!--(?:-?>|.*?--!?>)", re.DOTALL)
+_OPEN_COMMENT_RE = re.compile(r"<!--\s*vera:template(?![\w-])")
 
 
-def _html_language(tag: str) -> str | None:
-    """The language the ``language-`` class of an HTML *tag* names, or None
-    where it names none, or where ``language-`` stands in it twice."""
-    if len(re.findall("language-", tag, re.IGNORECASE)) > 1:
-        return None
-    for m in _ATTRIBUTE_RE.finditer(tag):
-        if m.group(1).lower() == "class":
-            for name in "".join(m.groups(default="")[1:]).split():
-                if name.lower().startswith("language-"):
-                    return name[len("language-"):]
-            return None
-    return None
+class _HtmlReader(HTMLParser):
+    """The code elements and comments of some HTML, by tag."""
+
+    def __init__(self, markup: str, line: int, raw_text: Sequence[str]) -> None:
+        super().__init__()
+        # Set here, so what is raw text is not the interpreter's to decide.
+        self.CDATA_CONTENT_ELEMENTS = tuple(raw_text)
+        self.RCDATA_CONTENT_ELEMENTS = ()
+        self.events: list[Event] = []
+        self.refused: list[str] = []
+        self._first = line
+        self._open: tuple[str, int, str, int] | None = None
+        self._text: list[str] = []
+        self.feed(markup + "\n")
+        if self._open is not None:
+            tag, at, _lang, _line = self._open
+            self._refuse(
+                f"unterminated <{tag}> block (no closing </{tag}> where its "
+                f"HTML ends)", at)
+        elif self.rawdata.strip():
+            self._refuse(
+                "the vera:template comment is not closed with --> on a line of "
+                "its own" if _OPEN_COMMENT_RE.match(self.rawdata) else
+                f"markup that is not closed where its HTML ends "
+                f"({self.rawdata.split(chr(10))[0][:40]!r})")
+
+    def _line(self) -> int:
+        return self._first + self.getpos()[0] - 1
+
+    def _refuse(self, why: str, line: int | None = None) -> None:
+        self.refused.append(f"line {self._line() if line is None else line}: {why}")
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if self._open is None and tag != "pre":
+            self.events.append(Break(self._line()))
+        classes = [v or "" for name, v in attrs if name == "class"]
+        langs = [
+            word[len("language-"):] for value in classes for word in value.split()
+            if word.lower().startswith("language-")
+        ]
+        if len(langs) > 1:
+            self._refuse(f"a <{tag}> that names two languages")
+        elif any(name == "style" and _CODE_STYLE_RE.search(v or "") for name, v in attrs):
+            self._refuse(f"a <{tag}> styled as code — write a <pre>")
+        elif self._open is not None:
+            if tag == "br":
+                self._text.append("\n")
+            elif langs or tag not in _STYLING_TAGS:
+                self._refuse(
+                    f"a <{tag}>{' with a language- class' if langs else ''} "
+                    f"inside a <{self._open[0]}> — state the language on the "
+                    f"outer <pre>, and hold nothing in it but text and styling")
+        elif tag in ("pre", "code") and not (tag == "code" and langs):
+            opened = self.get_starttag_text() or ""
+            self._open = (
+                tag, self._line(), langs[0] if langs else "",
+                self._line() + opened.count("\n"))
+            self._text = []
+        elif tag in CODE_TAGS or langs:
+            self._refuse(
+                f"a <{tag}>{' with a language- class' if langs else ''} is a "
+                f"form of code the gate does not read — write a fence, or a "
+                f"<pre>")
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self.handle_starttag(tag, attrs)  # HTML takes no notice of the slash
+
+    def handle_endtag(self, tag: str) -> None:
+        if self._open is None:
+            self.events.append(Break(self._line()))
+            return
+        opened, line, lang, content_line = self._open
+        if tag != opened:
+            if tag not in _STYLING_TAGS:
+                self._refuse(f"a </{tag}> inside a <{opened}>")
+            return
+        self._open = None
+        text = "".join(self._text)
+        if opened == "pre":
+            blank = text[:len(text) - len(text.lstrip())]
+            self.events.append(FencedBlock(
+                line, lang, text.strip(), content_line + blank.count("\n")))
+        elif "\n" in text:
+            self._refuse(
+                "a <code> of more than one line — write a fence, or a <pre>", line)
+
+    def handle_data(self, data: str) -> None:
+        if self._open is not None:
+            self._text.append(data)
+        elif data.strip():
+            self.events.append(Break(self._line()))
+
+    # Comments end where the HTML standard ends them, on every interpreter.
+
+    def parse_comment(self, i: int, report: bool = True) -> int:
+        m = _COMMENT_RE.match(self.rawdata, i)
+        if m is None:
+            return -1
+        if self._open is not None:
+            self._refuse(f"a comment inside a <{self._open[0]}>")
+        self.events.append(Comment(self._line(), m.group()))
+        return m.end()
+
+    def parse_html_declaration(self, i: int) -> int:
+        return self.parse_bogus_comment(i)
+
+    def handle_comment(self, data: str) -> None:
+        """What the standard calls a bogus comment: ``<!...>``, ``</ ...>``."""
+        self.events.append(Break(self._line()))
 
 
-def _less_code_spans(line: str) -> str:
-    """*line* without its backtick spans, read once as a line of prose and
-    once as a table row, whose cells hold their own: what either leaves."""
-    cells = "|".join(_CODE_SPAN_RE.sub("", cell) for cell in line.split("|"))
-    return f"{_CODE_SPAN_RE.sub('', line)}\n{cells}"
+def _read_html(markup: str, line: int, *, page: bool) -> Document:
+    """The code of some HTML that starts at *line*: a whole *page*, as a
+    browser reads it, or a Markdown document's, as GitHub does.  Where the
+    two find different code, the HTML is refused."""
+    browser = _HtmlReader(markup, line, _RAW_TEXT_TAGS)
+    github = _HtmlReader(markup, line, ())
+    reader, other = (browser, github) if page else (github, browser)
+    refused = list(reader.refused)
+
+    def code(r: _HtmlReader) -> list[Event]:
+        return [e for e in r.events if isinstance(e, FencedBlock)]
+
+    if (code(reader), reader.refused) != (code(other), other.refused):
+        refused.append(
+            f"line {line}: HTML whose code depends on whether what a <script>, "
+            f"<style> or <title> holds is read as markup")
+    return Document(tuple(reader.events), tuple(refused))
 
 
-def _less_inline_code(line: str, above: Sequence[str]) -> str:
-    """*line* without its inline code, or whole when it is in doubt what is
-    a span: a backtick left unpaired in the paragraph so far may open one, an
-    escaped one opens none, and a tag may hold one."""
-    bare = _CODE_ELEMENT_RE.sub("", line)
-    if "\\`" in bare or any("`" in _less_code_spans(text) for text in above):
-        return bare
-    rest = _less_code_spans(bare)
-    return bare if "<" in rest else rest
+# What GitHub adds to CommonMark that can move a block, and the parser has no
+# rule for.  Both are looked for in text the parser found, never in code.
+_FOOTNOTE_RE = re.compile(r"^\s*\[\^[^\]\s]+\]:", re.MULTILINE)
 
 
-def _continues(above: Sequence[str]) -> bool:
-    """Whether the line below *above*, the lines since the last blank one,
-    can only continue a paragraph: the last is plain text, and none is a table
-    row or holds a tag."""
-    texts = [_MARKS_RE.sub("", line).strip() for line in above]
-    return (
-        bool(texts)
-        and texts[-1].strip("-=_* ") != ""
-        and not texts[-1].startswith("#")
-        and not any(re.search(r"[|<>]", text) for text in texts)
-    )
+def _refused_text(token: Token) -> Iterator[str]:
+    """Why a paragraph, heading or table cell is refused."""
+    if _FOOTNOTE_RE.search(token.content):
+        yield _FOOTNOTE
+    children = token.children or []
+    for child, after in zip_longest(children, children[1:]):
+        if child.type not in _HANDLED_TYPES:
+            yield _no_handler(child)
+        if child.type == "html_inline" and re.match(r"<[!?].*<", child.content, re.DOTALL):
+            yield (
+                "markup inside a comment in a paragraph, where readers of "
+                "Markdown end the comment differently — write the comment on "
+                "a line of its own")
+        if child.type == "text" and (
+            "$$" in child.content
+            or (child.content.endswith("$") and after is not None
+                and after.type == "code_inline")
+        ):
+            yield (
+                "a formula, which GitHub reads before the Markdown in it — "
+                "write a fence, or put a dollar sign in backticks")
 
 
-def could_begin_code(line: str, above: Sequence[str] | None) -> str | None:
-    """How *line*, which no reader here has read, could begin a code block,
-    or None when it could not.
-
-    The one decision about a line outside the forms that are read.  It is a
-    crude test over the raw line, wider than Markdown's own rules, and it keeps
-    no list, quote or comment open from one line to the next: a document
-    cannot put it in a state where a block passes.  *above* holds the lines
-    directly above, back to a blank line or a fence, and is None in an HTML
-    page, where indentation, backticks and comments mean nothing to the
-    reader.
-    """
-    if _FENCE_RUN_RE.match(line):
-        return "a run of fence characters that opens no fence on a line of its own"
-    rest = (
-        _CODE_ELEMENT_RE.sub("", line) if above is None
-        else _less_inline_code(line, above)
-    )
-    if _CODE_TAG_RE.search(rest) or _LANGUAGE_CLASS_RE.search(rest):
-        return "an HTML code element, or a language- class,"
-    if above is None or not line.strip():
-        return None
-    if any(text.rfind("<!--") > text.rfind("-->") for text in rest.split("\n")):
-        return "a comment that does not close on its line"
-    wide = line.expandtabs(4)
-    if _DEEP_RE.match(wide) or (_column(line) >= 4 and not _continues(above)):
-        return "an indented code block"
-    return None
+_FOOTNOTE = (
+    "a footnote definition, whose indented lines GitHub reads as blocks and "
+    "the parser does not — write the note in the text")
 
 
-def _column(line: str) -> int:
-    """The column *line*'s text starts at."""
-    expanded = line.expandtabs(4)
-    return len(expanded) - len(expanded.lstrip())
+def _no_handler(token: Token) -> str:
+    return f"the parser made a {token.type!r} token, which the gate has no handler for"
 
 
-def _template_end(parts: Sequence[TextLine | FencedBlock], at: int) -> int | None:
-    """The index of the line that closes the ``vera:template`` comment opened
-    at *at*, or None when no such comment opens there or it closes otherwise."""
-    opener = parts[at]
-    if (
-        not isinstance(opener, TextLine)
-        or not _TEMPLATE_OPEN_RE.match(opener.text) or "-->" in opener.text
-    ):
-        return None
-    for i in range(at + 1, len(parts)):
-        part = parts[i]
-        if not isinstance(part, TextLine):
-            return None
-        if "-->" in part.text:
-            return i if _TEMPLATE_CLOSE_RE.match(part.text) else None
-    return None
+def _inline_html(token: Token) -> str:
+    """The HTML of a paragraph that holds some: its tags as written, and the
+    text between them as text."""
+    parts = []
+    for child in token.children or []:
+        if child.type == "html_inline":
+            parts.append(child.content)
+        elif child.type in ("text", "code_inline"):
+            parts.append(html.escape(child.content))
+        elif child.type == "softbreak":
+            parts.append("\n")
+        elif child.type == "hardbreak":
+            parts.append("<br>")
+    return "".join(parts)
+
+
+def _code_tokens(tokens: Iterable[Token]) -> list[tuple[Any, ...]]:
+    return [
+        (t.type, t.map, t.info, t.content) for t in tokens
+        if t.type in ("fence", "code_block", "html_block")
+    ]
+
+
+def _readings_differ(text: str) -> Iterator[str]:
+    """Why GitHub may find other code in *text* than the parser does."""
+    lines, tokens = _parsed(text)
+    lone = re.search(r"\r(?!\n)", text)
+    if lone is not None:
+        yield (
+            f"line {text.count(chr(10), 0, lone.start()) + 1}: a carriage return with no line feed, which not "
+            f"every reader of Markdown takes for the end of a line")
+    for n, line in enumerate(lines, start=1):
+        if any(c.isspace() and c not in " \t" for c in line):
+            yield (
+                f"line {n}: a white-space character other than a space or a tab, "
+                f"which not every reader of Markdown takes for one")
+            break
+    code = _code_tokens(tokens)
+    if code != _code_tokens(_parsed(text, _ALERTS_PARSER)[1]):
+        yield (
+            "line 1: a block directly under the first line of an alert — leave "
+            "a line with a quote mark alone between them")
+    if lines and lines[0].rstrip() == "---":
+        ends = [n for n, line in enumerate(lines[1:], start=1) if line.rstrip() == "---"]
+        ends += [n for n, line in enumerate(lines[1:], start=1) if line.rstrip() == "..."]
+        if ends:
+            rest = "\n" * (ends[0] + 1) + "\n".join(lines[ends[0] + 1:]) + "\n"
+            if code != _code_tokens(_parsed(rest)[1]):
+                yield (
+                    "line 1: front matter that holds or opens a code block, "
+                    "which GitHub takes out before it reads the Markdown")
+
+
+@lru_cache(maxsize=256)
+def _read_markdown(text: str) -> Document:
+    """The one walk over the parser's tokens."""
+    try:
+        lines, tokens = _parsed(text)
+        refused = list(_readings_differ(text))
+    except RecursionError:
+        return Document((), ("line 1: blocks nested too deep to read",))
+    events: list[Event] = []
+    line = 1
+    for token in tokens:
+        if token.map is not None:
+            line = token.map[0] + 1
+        found: list[Event] = [Break(line)]
+        why: list[str] = []
+        if token.type not in _HANDLED_TYPES:
+            why.append(_no_handler(token))
+        elif token.type == "fence":
+            block = _fence(token, lines)
+            found = [block]
+            if not block.closed:
+                why.append(
+                    f"unterminated code fence (no closing {token.markup} before "
+                    f"end of file, or of the list item or quote it is in)")
+            elif any(
+                inner.type == "fence" and inner.markup.startswith(token.markup)
+                for inner in _parsed(token.content)[1]
+            ):
+                why.append(
+                    "a fence that holds the opening of another as long as "
+                    "itself — close it above that, or write it longer")
+        elif token.type == "code_block":
+            why.append(
+                "an indented code block, which states no language — write a "
+                "fence, or put prose at the margin")
+        elif token.type == "html_block":
+            held = _read_html(token.content, line, page=False)
+            found = list(held.events)
+            refused += held.refused
+            if not token.content.lstrip().startswith("<!--") and any(
+                t.type == "fence" for t in _parsed(token.content, _NO_HTML_PARSER)[1]
+            ):
+                why.append(
+                    "a fence inside an HTML block, which GitHub shows as text — "
+                    "leave a blank line above the fence")
+        elif token.type == "definition":
+            if str(token.meta["label"]).startswith("^"):
+                why.append(_FOOTNOTE)
+        elif token.type == "inline":
+            why += _refused_text(token)
+            if any(c.type == "html_inline" for c in token.children or []):
+                held = _read_html(_inline_html(token), line, page=False)
+                why += [text.split(": ", 1)[1] for text in held.refused]
+                for event in held.events:
+                    if isinstance(event, FencedBlock):
+                        why.append("a <pre> inside a paragraph — write a fence")
+                    elif isinstance(event, Comment) and (
+                        ANNOTATION_HINT_RE.search(event.source)
+                        or _DIAGNOSTIC_HINT_RE.search(event.source)
+                    ):
+                        why.append(
+                            "a vera marker inside a paragraph — write it on a "
+                            "line of its own")
+        events += found
+        refused += [f"line {line}: {text}" for text in why]
+    return Document(tuple(events), tuple(refused))
+
+
+def read_path(path: Path) -> Document:
+    """The document at *path*, HTML or Markdown."""
+    with path.open(encoding="utf-8", newline="") as file:
+        text = file.read()  # its line endings as they are
+    if path.suffix == ".html":
+        # HTML ends a line at each of the three, as the Markdown parser does.
+        text = text.removeprefix("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
+        return _read_html(text, 1, page=True)
+    return _read_markdown(text)
 
 
 def refused_blocks(path: Path) -> list[str]:
-    """Each line of the document at *path* that could begin a code block no
-    reader here reads whole, so that it is written in a form one does and not
-    passed over."""
-    text = path.read_text(encoding="utf-8")
-    refused: list[str] = []
-
-    def hold(lineno: int, line: str, above: Sequence[str] | None) -> None:
-        form = could_begin_code(line, above)
-        if form is not None:
-            refused.append(
-                f"line {lineno}: {form} is a form the gate does not read — "
-                f"write a code block as a fence on lines of its own, "
-                f"a comment on one line, and prose at the margin"
-            )
-
-    if path.suffix == ".html":
-        for m in _PRE_BLOCK_RE.finditer(text):
-            inner = _INNER_BLOCK_RE.search(text, m.start("inner"), m.end("inner"))
-            if inner is not None:
-                refused.append(
-                    f"line {text.count(chr(10), 0, inner.start()) + 1}: a second "
-                    f"<pre>, or a language- class, inside a <pre> is a form the "
-                    f"gate does not read — state the language on the outer <pre>"
-                )
-        outside = _PRE_BLOCK_RE.sub(lambda m: "\n" * m.group().count("\n"), text)
-        for lineno, line in enumerate(outside.split("\n"), start=1):
-            if _PRE_RE.search(line):
-                refused.append(
-                    f"line {lineno}: unterminated <pre> block "
-                    f"(no closing </pre> before end of file)"
-                )
-            else:
-                hold(lineno, line, None)
-        return refused
-    parts = list(read_document(text.splitlines()))
-    above: list[str] = []
-    i = 0
-    while i < len(parts):
-        part = parts[i]
-        end = _template_end(parts, i)
-        i = (i if end is None else end) + 1
-        if end is not None:
-            above = []
-        elif isinstance(part, FencedBlock):
-            above = []
-            refused += _broken_fence(part)
-        else:
-            hold(part.line, part.text, above)
-            above = [*above, part.text] if part.text.strip() else []
-    return refused
-
-
-def _broken_fence(block: FencedBlock) -> list[str]:
-    """How a renderer could end *block* somewhere else than its reader did."""
-    if block.closer is None:
-        # Malformed markdown must fail loudly, not be read as if well-formed.
-        return [
-            f"line {block.line}: unterminated code fence (no closing "
-            f"{block.fence.char * block.fence.length} before end of file)"
-        ]
-    at = _column(block.fence.indent)
-    if _column(block.closer) >= at + 4:
-        return [
-            f"line {block.line}: a fence whose closing line is indented four "
-            f"columns past it, which closes nothing"
-        ]
-    return [
-        f"line {block.line + offset}: a line of a fence that stands left of "
-        f"the fence, which ends a fence in a list item"
-        for offset, line in enumerate(block.source[1:], start=1)
-        if line.strip() and _column(line) < at
-    ][:1]
+    """What the document at *path* holds that could be code and the gate does
+    not read, so that it is written in a form it does and not passed over."""
+    return list(read_path(path).refused)
 
 
 # `vera:diagnostic` — rendered-diagnostic replay (#1291).  A ```text fence
@@ -635,6 +804,7 @@ class DiagnosticExample(NamedTuple):
     program: str  # the inline Vera source between the two comments
     fence_line: int  # 1-based line of the opening ``` of the ```text fence
     fence_content: str
+    program_line: int  # 1-based line of the opening ``` of the program's fence
 
 
 def scan_diagnostic_examples(path: Path) -> tuple[list[DiagnosticExample], list[str]]:
@@ -649,47 +819,41 @@ def scan_diagnostic_examples(path: Path) -> tuple[list[DiagnosticExample], list[
     marker lines are stripped, not just skipped over) so it can be
     handed to the parser exactly as the example gate hands a fence body.
     """
-    parts = list(read_document(path.read_text(encoding="utf-8").splitlines()))
+    events = read_path(path).events
     examples: list[DiagnosticExample] = []
     problems: list[str] = []
 
-    def text_at(k: int) -> str | None:
-        part = parts[k] if k < len(parts) else None
-        return part.text if isinstance(part, TextLine) else None
+    def comment(k: int) -> str:
+        """The comment event *k* is, or "" when it is none."""
+        event = events[k] if k < len(events) else None
+        return event.source if isinstance(event, Comment) else ""
 
     i = 0
-    while i < len(parts):
-        line = text_at(i)
+    while i < len(events):
+        start_line, text = events[i].line, comment(i)
         i += 1
-        if line is None:
-            continue
-        start_line = parts[i - 1].line
-        open_match = _DIAGNOSTIC_OPEN_RE.match(line)
+        open_match = _DIAGNOSTIC_OPEN_RE.match(text)
         if open_match:
             file_attr, stage_attr, code_attr = open_match.groups()
             first = i
-            while i < len(parts):
-                inner = text_at(i)
-                if inner is not None and (
-                    _DIAGNOSTIC_CLOSE_RE.match(inner)
-                    or _DIAGNOSTIC_OPEN_RE.match(inner)
-                ):
-                    break
+            while i < len(events) and not (
+                _DIAGNOSTIC_CLOSE_RE.match(comment(i))
+                or _DIAGNOSTIC_OPEN_RE.match(comment(i))
+            ):
                 i += 1
-            closer = text_at(i)
-            if closer is None or not _DIAGNOSTIC_CLOSE_RE.match(closer):
+            if not _DIAGNOSTIC_CLOSE_RE.match(comment(i)):
                 problems.append(
                     f"line {start_line}: vera:diagnostic annotation has no "
                     f"matching <!-- /vera:diagnostic --> before the next "
                     f"annotation or end of file"
                 )
                 continue
-            enclosed = parts[first:i]
+            enclosed = events[first:i]
             i += 1
             program = enclosed[0] if len(enclosed) == 1 else None
             if (
                 not isinstance(program, FencedBlock)
-                or program.fence.lang.lower() != "vera"
+                or program.lang.lower() != "vera"
             ):
                 problems.append(
                     f"line {start_line}: vera:diagnostic annotation body "
@@ -698,23 +862,21 @@ def scan_diagnostic_examples(path: Path) -> tuple[list[DiagnosticExample], list[
                     f"between the two annotation comments"
                 )
                 continue
-            while (blank := text_at(i)) is not None and blank.strip() == "":
-                i += 1
-            rendered = parts[i] if i < len(parts) else None
+            rendered = events[i] if i < len(events) else None
             if not isinstance(rendered, FencedBlock):
                 problems.append(
                     f"line {start_line}: vera:diagnostic annotation is not "
                     f"immediately followed by a code fence"
                 )
                 continue
-            if rendered.fence.lang.lower() != "text":
+            if rendered.lang.lower() != "text":
                 problems.append(
                     f"line {start_line}: vera:diagnostic annotation is "
-                    f"followed by a ```{rendered.fence.lang} fence, not ```text"
+                    f"followed by a ```{rendered.lang} fence, not ```text"
                 )
                 continue
             i += 1
-            if rendered.closer is None:
+            if not rendered.closed:
                 problems.append(
                     f"line {rendered.line}: unterminated code fence "
                     f"(no closing ``` before end of file)"
@@ -722,18 +884,18 @@ def scan_diagnostic_examples(path: Path) -> tuple[list[DiagnosticExample], list[
                 continue
             examples.append(DiagnosticExample(
                 start_line, file_attr, stage_attr or "check", code_attr,
-                program.content, rendered.line, rendered.content,
+                program.content, rendered.line, rendered.content, program.line,
             ))
             continue
-        if _DIAGNOSTIC_CLOSE_RE.match(line):
+        if _DIAGNOSTIC_CLOSE_RE.match(text):
             problems.append(
                 f"line {start_line}: <!-- /vera:diagnostic --> with no "
                 f"preceding <!-- vera:diagnostic ... -->"
             )
-        elif _DIAGNOSTIC_HINT_RE.search(line):
+        elif _DIAGNOSTIC_HINT_RE.search(text):
             problems.append(
                 f"line {start_line}: malformed vera:diagnostic annotation: "
-                f"{line.strip()!r} (expected "
+                f"{text!r} (expected "
                 '<!-- vera:diagnostic file="..." [stage="..."] '
                 '[error_code="..."] -->)'
             )
@@ -1233,36 +1395,28 @@ class _MarkerReader:
         self.pending = _Pending()
         self.problems: list[str] = []
         self.templates: dict[str, Template | None] = {}
-        self._open: tuple[int, str, list[str]] | None = None
 
-    def take(self, line: str, lineno: int) -> bool:
-        """Consume *line* when it is a marker or part of a template."""
-        if self._open is not None:
-            start, opener, body = self._open
-            if _TEMPLATE_CLOSE_RE.match(line):
-                self._open = None
-                self._define(start, *_read_template(opener, start, body, self.problems))
-            elif "-->" in line:
-                self._open = None
-                self.problems.append(
-                    f"line {lineno}: '-->' ends the vera:template comment of "
-                    f"line {start} inside its program — close the comment with "
-                    f"--> on a line of its own"
-                )
-            else:
-                body.append(line)
-            return True
-        m = _TEMPLATE_OPEN_RE.match(line)
-        if m is not None:
-            if "-->" in line:
-                self.problems.append(
-                    f"line {lineno}: malformed vera:template marker: "
-                    f"{line.strip()!r} (expected {_EXPECTED['template']})"
-                )
-            else:
-                self._open = (lineno, line, [])
-            return True
-        return _take_annotation(line, lineno, self.pending, self.problems)
+    def take(self, comment: Comment) -> bool:
+        """Consume *comment* when it is a marker or a template."""
+        opener, *body = comment.source.split("\n")
+        if not _TEMPLATE_OPEN_RE.match(opener):
+            return _take_annotation(
+                comment.source, comment.line, self.pending, self.problems)
+        if not body:
+            self.problems.append(
+                f"line {comment.line}: malformed vera:template marker: "
+                f"{opener!r} (expected {_EXPECTED['template']})"
+            )
+        elif body[-1].strip() != "-->":
+            self.problems.append(
+                f"line {comment.line + len(body)}: '-->' ends the vera:template "
+                f"comment of line {comment.line} inside its program — close the "
+                f"comment with --> on a line of its own"
+            )
+        else:
+            self._define(comment.line, *_read_template(
+                opener, comment.line, body[:-1], self.problems))
+        return True
 
     def _define(
         self, line: int, name: str | None, template: Template | None,
@@ -1277,19 +1431,8 @@ class _MarkerReader:
             return
         self.templates[name] = template
 
-    def interrupt(self) -> None:
-        """A block starts here: a template comment still open never closed."""
-        if self._open is not None:
-            self.problems.append(
-                f"line {self._open[0]}: vera:template comment is not closed "
-                f"with --> on a line of its own before the next block or end "
-                f"of file"
-            )
-            self._open = None
-
     def finish(self, blocks: list[CodeBlock], what: str) -> list[CodeBlock]:
         """Give each block the template it names, at the end of the document."""
-        self.interrupt()
         _flush_pending(self.pending, self.problems, what)
         used = {block.within for block in blocks}
         for name, template in self.templates.items():
@@ -1322,80 +1465,41 @@ class _MarkerReader:
         return block._replace(template=template)
 
 
-def scan_markdown(path: Path) -> tuple[list[CodeBlock], list[str]]:
-    """Extract fenced code blocks (with markers) from a Markdown file.
+def _scan(path: Path, what: str) -> tuple[list[CodeBlock], list[str]]:
+    """The code blocks of the document at *path*, each with the markers that
+    stand before it.
 
-    Fences are read by :func:`read_document`.  Returns ``(blocks,
-    problems)``.  ``problems`` lists malformed, dangling, and duplicate
-    markers, unusable templates, unterminated fences, and the code blocks in
-    a form :func:`read_document` does not read — the gate treats a
-    non-empty list as failure.
+    A marker is a comment of its own, and belongs to the block that is the
+    next thing in the same container.  ``problems`` lists the malformed,
+    dangling and duplicate markers, the unusable templates, and everything
+    :func:`refused_blocks` does; the gate treats a non-empty list as failure.
     """
     blocks: list[CodeBlock] = []
     reader = _MarkerReader()
-    reader.problems += refused_blocks(path)
-    for part in read_document(path.read_text(encoding="utf-8").splitlines()):
-        if isinstance(part, TextLine):
-            if not reader.take(part.text, part.line):
-                _flush_pending(reader.pending, reader.problems, "a code fence")
-            continue
-        reader.interrupt()
-        if part.closer is None:
-            reader.pending.clear()  # `refused_blocks` reported it
-            continue
-        blocks.append(reader.pending.attach(
-            CodeBlock(part.line, part.fence.lang, part.content, ())
-        ))
-    return reader.finish(blocks, "a code fence"), reader.problems
+    document = read_path(path)
+    reader.problems += document.refused
+    for event in document.events:
+        if isinstance(event, FencedBlock):
+            block = reader.pending.attach(CodeBlock(
+                event.line, event.lang, event.content, (),
+                content_line=event.content_line))
+            if event.closed:  # one that is not is refused
+                blocks.append(block)
+        elif not (isinstance(event, Comment) and reader.take(event)):
+            _flush_pending(reader.pending, reader.problems, what)
+    return reader.finish(blocks, what), reader.problems
+
+
+def scan_markdown(path: Path) -> tuple[list[CodeBlock], list[str]]:
+    """The code blocks of a Markdown file, and its problems (:func:`_scan`)."""
+    return _scan(path, "a code fence")
 
 
 def scan_html(path: Path) -> tuple[list[CodeBlock], list[str]]:
-    """Extract ``<pre>`` code blocks (with markers) from an HTML file.
-
-    Strips HTML tags and decodes entities to recover plain text content.  A
-    block's language is the ``language-`` class of its ``<pre>``, as a
-    Markdown fence's is its tag.  A marker applies to the ``<pre>`` block
-    opening on the line immediately after it.  Returns ``(blocks, problems)``
-    like :func:`scan_markdown`.
-    """
-    text = path.read_text(encoding="utf-8")
-    blocks: list[CodeBlock] = []
-    reader = _MarkerReader()
-    reader.problems += refused_blocks(path)
-    pos = 0
-
-    def between(end: int) -> None:
-        """Read the whole lines from *pos* to *end*: what shares a line with
-        a block's own tags is no marker."""
-        first = text.count("\n", 0, pos) + 1
-        lines = text[pos:end].split("\n")
-        for offset, line in enumerate(lines):
-            shares = (offset == 0 and pos > 0) or (
-                offset == len(lines) - 1 and end < len(text)
-            )
-            if not shares and not reader.take(line, first + offset):
-                _flush_pending(reader.pending, reader.problems, "a <pre> block")
-
-    while (opened := _PRE_OPEN_RE.search(text, pos)) is not None:
-        between(opened.start())
-        reader.interrupt()
-        start_line = text.count("\n", 0, opened.start()) + 1
-        closed = _PRE_CLOSE_RE.search(text, opened.end())
-        if closed is None:
-            reader.pending.clear()  # `refused_blocks` reported it
-            return reader.finish(blocks, "a <pre> block"), reader.problems
-        content = html.unescape(
-            re.sub(r"<[^>]+>", "", text[opened.end():closed.start()])
-        )
-        leading = content[:len(content) - len(content.lstrip())]
-        blocks.append(reader.pending.attach(CodeBlock(
-            start_line, _html_language(opened.group()) or "", content.strip(), (),
-            content_line=text.count("\n", 0, opened.end()) + 1
-            + leading.count("\n"),
-        )))
-        pos = closed.end()
-    between(len(text))
-    return reader.finish(blocks, "a <pre> block"), reader.problems
+    """The ``<pre>`` blocks of an HTML file, and its problems (:func:`_scan`).
+    A block's language is the ``language-`` class of its ``<pre>``, as a
+    Markdown fence's is its tag."""
+    return _scan(path, "a <pre> block")
 
 
 def _as_failure(result: str | StageFailure | None) -> StageFailure | None:
@@ -1462,22 +1566,20 @@ def evaluate_block(
 
 
 def strip_annotations(text: str) -> str:
-    """Remove the vera:skip, vera:run, vera:no-run and vera:in marker lines,
-    the vera:template comments, and the render_lists block markers (used by
-    build_site.py so the markers never leak into generated site assets).
-    What a fence holds is left as it is."""
-    kept: list[str] = []
-    in_template = False
-    for part in read_document(text.splitlines(keepends=True)):
-        if isinstance(part, FencedBlock):
-            in_template = False
-            kept.extend(part.source)
-            continue
-        line = part.text.rstrip("\n")
-        if in_template:
-            in_template = "-->" not in line
-        elif _TEMPLATE_OPEN_RE.match(line):
-            in_template = "-->" not in line
-        elif not (MARKER_RE.match(line) or _RENDER_LISTS_LINE_RE.match(line)):
-            kept.append(part.text)
-    return "".join(kept)
+    """Remove the vera:skip, vera:run, vera:no-run and vera:in markers, the
+    vera:template comments, and the render_lists block markers, with the lines
+    they are on (used by build_site.py so the markers never leak into generated
+    site assets).  What a fence holds is left as it is."""
+    lines, tokens = _parsed(text)
+    dropped: set[int] = set()
+    for token in tokens:
+        if token.type == "html_block" and token.map is not None:
+            comment = token.content.strip()
+            whole = _COMMENT_RE.fullmatch(comment)
+            if whole is not None and any(
+                pattern.match(comment.split("\n")[0])
+                for pattern in (MARKER_RE, _TEMPLATE_OPEN_RE, _RENDER_LISTS_RE)
+            ):
+                dropped.update(range(*token.map))
+    kept = "\n".join(line for n, line in enumerate(lines) if n not in dropped)
+    return kept + "\n" if text.endswith("\n") and kept else kept

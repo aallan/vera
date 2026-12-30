@@ -76,9 +76,7 @@ block that is not what ``--write`` would write.  ``check_doc_counts.py
 --release`` runs the check, so a release cannot ship a stale block; between
 releases nothing compares a block with its source.
 
-Everything but the registries is read with the standard library, so
-``check_limitations_sync.py`` can load the data file through this module on
-a bare Python.
+Everything but the registries is read with the standard library.
 """
 
 from __future__ import annotations

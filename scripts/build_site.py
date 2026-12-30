@@ -226,7 +226,7 @@ def _abs_links(text: str) -> str:
         r"(!?)\[([^\]]+)\]\((?!https?://|#)([A-Za-z0-9_./#-][A-Za-z0-9_./#-]*)\)"
     )
     parts_inner: list[str] = []
-    for part in read_document(text.splitlines(keepends=True)):
+    for part in read_document(text):
         if isinstance(part, FencedBlock):
             parts_inner.extend(part.source)
         else:
@@ -238,7 +238,7 @@ def _abs_links(text: str) -> str:
                 ),
                 part.text,
             ))
-    return "".join(parts_inner)
+    return "\n".join(parts_inner) + ("\n" if text.endswith("\n") else "")
 
 
 def build_llms_full_txt() -> str:

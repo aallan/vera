@@ -21,11 +21,9 @@ CI's lint job run that mode.  With ``--check-states`` it also asks the
 tracker about each issue (``gh issue view``), and fails on an issue that
 is closed or whose state cannot be determined.
 
-``.github/workflows/limitations-sync.yml`` runs ``--check-states`` weekly
-on a bare Python, so the script imports nothing beyond the standard
-library, ``render_lists.py``, which reads the data file with the standard
-library alone, and ``doc_annotations.py``, whose reader of fences is the
-standard library's too.
+``.github/workflows/limitations-sync.yml`` runs ``--check-states`` weekly,
+in the locked ``dev`` environment: ``doc_annotations.py``, which says which
+of a document's lines are code, reads Markdown with ``markdown-it-py``.
 """
 
 import argparse
@@ -104,7 +102,7 @@ def _section_body_lines(
     """
     body: list[str] = []
     started = False
-    for part in read_document(text.splitlines()):
+    for part in read_document(text):
         if isinstance(part, FencedBlock):
             if fence_breaks and started:
                 body.append("")

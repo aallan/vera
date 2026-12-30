@@ -113,7 +113,7 @@ class TestScanMarkdown:
         path = _md(
             tmp_path,
             '<!-- vera:skip-parse category="FRAGMENT" reason="orphan" -->\n'
-            "\n"
+            "text\n\n"
             "```vera\nx\n```\n",
         )
         blocks, problems = scan_markdown(path)
@@ -122,6 +122,27 @@ class TestScanMarkdown:
         # The fence itself is still extracted, without the annotation.
         assert len(blocks) == 1
         assert blocks[0].annotations == ()
+
+    def test_a_marker_belongs_to_the_next_block_of_its_container(
+        self, tmp_path: Path,
+    ) -> None:
+        """A blank line between them changes nothing; the end of the list
+        item or the quote the marker is in does."""
+        marker = '<!-- vera:skip-parse category="FRAGMENT" reason="r" -->'
+        fence = "```vera\nx\n```\n"
+        inside = "  ```vera\n  x\n  ```\n"
+        for text, attached in (
+            (f"{marker}\n\n\n{fence}", True),
+            (f"- {marker}\n\n{inside}", True),
+            (f"- {marker}\n\n{fence}", False),
+            (f"> {marker}\n\n{fence}", False),
+            (f"{marker}\n\n- item\n\n{inside}", False),
+            (f"{marker}\n\n- {inside.lstrip()}", False),
+            (f"{marker}\n# Title\n{fence}", False),
+        ):
+            ((block,), problems) = scan_markdown(_md(tmp_path, text))
+            assert bool(block.annotations) is attached, text
+            assert bool(problems) is not attached, text
 
     def test_dangling_annotation_at_eof_is_problem(self, tmp_path: Path) -> None:
         path = _md(
@@ -749,15 +770,12 @@ class TestCommonMarkFences:
         assert problems == []
         assert [(b.lang, b.content) for b in blocks] == [("vera", "a"), ("vera", "b")]
 
-    def test_backtick_in_a_backtick_info_string_is_not_a_fence(self) -> None:
-        assert doc_annotations.fence_opener("```vera `x`") is None
-        assert doc_annotations.fence_opener("~~~vera `x`") is not None
+    def test_backtick_in_a_backtick_info_string_is_not_a_fence(self, tmp_path: Path) -> None:
+        assert scan_markdown(_md(tmp_path, "```vera `x`\n")) == ([], [])
+        assert self._one(tmp_path, "~~~vera `x`\ny\n~~~\n").lang == "vera"
 
-    def test_closer_is_at_least_as_long(self) -> None:
-        opener = doc_annotations.fence_opener("````vera")
-        assert opener is not None
-        assert not doc_annotations.fence_closes(opener, "```")
-        assert doc_annotations.fence_closes(opener, "`````")
+    def test_closer_is_at_least_as_long(self, tmp_path: Path) -> None:
+        assert self._one(tmp_path, "````vera\nx\n```\n`````\n").content == "x\n```"
 
 
 class TestStripAnnotations:

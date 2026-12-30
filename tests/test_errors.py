@@ -287,13 +287,13 @@ def _fence_under(path: Path, heading: str) -> str:
     level or above."""
     level = heading.split(" ")[0]
     under = False
-    for part in READER.read_document(path.read_text(encoding="utf-8").splitlines()):
+    for part in READER.read_document(path.read_text(encoding="utf-8")):
         if isinstance(part, READER.TextLine):
             if part.text.startswith(heading):
                 under = True
             elif under and re.match(rf"#{{1,{len(level)}}} ", part.text):
                 break
-        elif under and part.fence.lang == "text":
+        elif under and part.lang == "text":
             return part.content
     raise AssertionError(f"no text fence under {heading!r} in {path.name}")
 
@@ -336,7 +336,7 @@ def _extract_build_site_error_block() -> str:
     build_site = _load_build_site()
     rendered = build_site.build_index_md()
     (block,) = [
-        part.content for part in READER.read_document(rendered.splitlines())
+        part.content for part in READER.read_document(rendered)
         if isinstance(part, READER.FencedBlock)
         and part.content.startswith("[E001] Error at")
     ]
@@ -346,8 +346,8 @@ def _extract_build_site_error_block() -> str:
 def _extract_agents_diagnostic() -> dict[str, object]:
     """Extract the E001 diagnostic dict from AGENTS.md's example --json block."""
     text = AGENTS.read_text(encoding="utf-8")
-    for part in READER.read_document(text.splitlines()):
-        if not isinstance(part, READER.FencedBlock) or part.fence.lang != "json":
+    for part in READER.read_document(text):
+        if not isinstance(part, READER.FencedBlock) or part.lang != "json":
             continue
         try:
             payload = json.loads(part.content)

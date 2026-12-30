@@ -738,7 +738,7 @@ def parse_testing_table(text: str) -> dict[str, str] | None:
     (heading present, no rows), because the two need different messages
     and neither may be reported as a pass.
     """
-    lines = text.splitlines()
+    lines = text.split("\n")
 
     # A `#` at column 0 inside a fenced block is a shell comment or a
     # heading in sample Markdown, not a heading of this document — and
@@ -746,7 +746,7 @@ def parse_testing_table(text: str) -> dict[str, str] | None:
     # ending the subsection early, which would empty the table and fail
     # the gate on a document that is perfectly well formed.
     headings = {
-        part.line - 1 for part in read_document(lines)
+        part.line - 1 for part in read_document(text)
         if isinstance(part, TextLine) and part.text.startswith("#")
     }
     is_heading = [i in headings for i in range(len(lines))]

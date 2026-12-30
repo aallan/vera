@@ -727,17 +727,20 @@ def _shell_and_text(path: Path) -> list[tuple[int, str, bool]]:
     fences: ``(line, text, whether in a shell fence)``."""
     text = path.read_text(encoding="utf-8")
     lines: list[tuple[int, str, bool]] = []
-    for part in READER.read_document(text.splitlines()):
-        if isinstance(part, READER.TextLine):
-            lines.append((part.line, part.text, False))
-        elif part.fence.lang == _SHELL:
-            lines += [(part.line + n, line, True)
-                      for n, line in enumerate(part.body, start=1)]
     if path.suffix == ".html":
+        lines += [(n, line, False)
+                  for n, line in enumerate(text.split("\n"), start=1)]
         for block in READER.scan_html(path)[0]:
             if block.lang == _SHELL:
                 lines += [(block.content_line + n, line, True)
                           for n, line in enumerate(block.content.split("\n"))]
+        return lines
+    for part in READER.read_document(text):
+        if isinstance(part, READER.TextLine):
+            lines.append((part.line, part.text, False))
+        elif part.lang == _SHELL:
+            lines += [(part.content_line + n, line, True)
+                      for n, line in enumerate(part.content.split("\n"))]
     return lines
 
 

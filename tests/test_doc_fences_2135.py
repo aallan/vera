@@ -319,8 +319,9 @@ def test_one_module_reads_fences() -> None:
         for top in ("scripts", "tests") for path in (ROOT / top).rglob("*.py")
         if _reads_fences(path.read_text(encoding="utf-8"))
     }
-    # This file holds the pattern the search above uses.
-    assert readers == {"scripts/doc_annotations.py", "tests/test_doc_fences_2135.py"}
+    # This file holds the pattern the search above uses.  The reader itself
+    # asks its parsers, so it looks for no fence either.
+    assert readers == {"tests/test_doc_fences_2135.py"}
 
 
 @pytest.mark.parametrize("line", [
@@ -594,15 +595,33 @@ def test_a_tag_is_read_in_any_case_by_every_reader() -> None:
     assert _load("doc_annotations").fenced_lines("```Vera\nx\n```\n", "vera") == [(2, "x")]
 
 
-@pytest.mark.parametrize("opened", [
-    '<!-- vera:template name="t" sample="x" -->\n',
-    '<!-- vera:template name="t" sample="x"\nprogram\n',
-], ids=["closed-on-its-line", "never-closed"])
-def test_a_template_written_wrong_takes_no_text_after_it(opened: str) -> None:
-    """The gate refuses either comment; the site's text is whole all the same."""
-    text = f"before\n{opened}```vera\nx\n```\nafter\n"
-    assert _load("doc_annotations").strip_annotations(text) == (
-        "before\n```vera\nx\n```\nafter\n")
+def test_a_template_written_wrong_takes_no_text_after_it() -> None:
+    """The gate refuses either comment, and neither takes text a reader sees
+    out of the site: what follows a comment that never closes is the comment's,
+    and stays as it is written."""
+    strip = _load("doc_annotations").strip_annotations
+    opened = '<!-- vera:template name="t" sample="x"'
+    rest = "```vera\nx\n```\nafter\n"
+    assert strip(f"before\n{opened} -->\n{rest}") == f"before\n{rest}"
+    assert strip(f"before\n{opened}\n{rest}") == f"before\n{opened}\n{rest}"
+
+
+def test_a_diagnostic_pair_marks_the_block_the_reader_gives_it(tmp_path: Path) -> None:
+    """By the line of its fence, wherever between the two comments that is."""
+    path = tmp_path / "doc.md"
+    for gap in ("", "\n", "\n\n"):
+        path.write_text(
+            f'<!-- vera:diagnostic file="f.vera" error_code="E170" -->\n{gap}```vera\nx\n```\n'
+            "<!-- /vera:diagnostic -->\n```text\ny\n```\n", encoding="utf-8")
+        ((block, _output), problems) = GATE.scan_markdown(path)
+        assert problems == []
+        assert set(GATE.diagnostic_markers(path)[0]) == {block.line}, gap
+
+
+def test_a_diagnostic_comment_inside_a_paragraph_is_refused(tmp_path: Path) -> None:
+    path = tmp_path / "doc.md"
+    path.write_text('text <!-- vera:diagnostic file="f.vera" -->\n', encoding="utf-8")
+    assert GATE.refused_blocks(path) != []
 
 
 def test_a_template_closed_on_its_line_takes_that_line_alone() -> None:

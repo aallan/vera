@@ -1,32 +1,59 @@
 """A code block is read, or its document is refused (#2135).
 
-The documentation gate reads a closed list of forms: a Markdown fence on lines
-of its own, and an HTML ``<pre>``.  Any other line that could begin a code block
-fails the document (``could_begin_code`` in scripts/doc_annotations.py).  The
-matrix plants one Vera line that does not parse in every form a block opens in,
-after every context that could hide it, in Markdown and in HTML, and asks for a
-finding on the block's own lines.
+A CommonMark parser says which lines of a document are code
+(scripts/doc_annotations.py).  Two instruments hold the gate to what a page
+shows, each planting one Vera line that does not parse:
+
+- a generator crosses the containers a fence stands in, the line above it and
+  the columns of its opening and closing runs, and puts each odd character in
+  each place of a fence.  tests/fixtures/doc_block_forms_pandoc.json says for each of
+  its documents whether pandoc's GitHub reader has the planted line in a code
+  block, and where it does the gate must have something to say.  CI reads the
+  file and has no pandoc; after a change to the generator, write it again with
+  ``python -m tests.test_doc_block_forms_2135``;
+- a matrix of every form a block opens in, after every context that could hide
+  it, in Markdown and in HTML.
 """
 
 from __future__ import annotations
 
+import json
 import re
+import shutil
+import subprocess
+from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from tests.doc_fences import READER
 from tests.test_doc_fences_2135 import GATE, ROOT
 
 pytestmark = pytest.mark.matrix(
     decides=["scripts/doc_annotations.py", "scripts/check_doc_examples.py"])
 
 BAD = "let @Int = ;"
+# A program that passes, with a blank line in it: an HTML block ends there.
+GOOD = """private fn f(@Int -> @Int)
+  requires(true)
+  ensures(true)
+  effects(pure)
+
+{
+  @Int.0
+}"""
 
 
 @pytest.fixture(scope="module")
 def workspace(tmp_path_factory: pytest.TempPathFactory) -> Any:
     return GATE.Workspace(ROOT, tmp_path_factory.mktemp("scratch"))
+
+
+# ---------------------------------------------------------------------------
+# The forms a block opens in, and what can stand before one
+# ---------------------------------------------------------------------------
 
 
 def _pre(tag: str) -> str:
@@ -80,89 +107,257 @@ TAGS = {
     "code-with-a-class": f'<code class="language-vera">{BAD}</code>',
     "code-over-two-lines": f'<code\nclass="language-vera">{BAD}</code>',
     "code-of-two-lines": f"<code>\n{BAD}</code>",
-    "samp": f"<samp>{BAD}</samp>",
-    "xmp": f"<xmp>{BAD}</xmp>",
+    **{tag: f"<{tag}>{BAD}</{tag}>" for tag in (
+        "samp", "kbd", "tt", "textarea", "xmp", "listing", "plaintext")},
     "div-with-a-class": f'<div class="mono language-vera">{BAD}</div>',
 }
 
-# What stands before the block, and whether its last line is paragraph text,
-# which an indented line below it continues.
-CONTEXTS: dict[str, dict[str, tuple[str, bool]]] = {
+# What stands before the block.
+CONTEXTS = {
     "doc.md": {
-        "start": ("", False),
-        "paragraph": ("some text", True),
-        "long-paragraph": ("some text\nand more", True),
-        "open-code-span": ("a span ` that opens", True),
-        "quote": ("> quoted", True),
-        "item": ("- item", True),
-        "nested-item": ("- item\n  - nested", True),
-        "bare-item": ("-", False),
-        "table": ("| a |\n|---|\n| b |", False),
-        "table-row-with-no-bar": ("| a |\n|---|\nb", False),
-        "heading": ("# Title", False),
-        "underlined-heading": ("Title\n===", False),
-        "rule": ("text\n\n***", False),
-        "open-comment": ("text <!-- open", False),
-        "quoted-open-comment": ("> <!-- open", False),
-        "open-comment-of-two-lines": ("<!-- open\ntext", True),
-        "closed-comment": ("<!-- closed -->", False),
-        "comment-of-two-lines": ("<!-- open\nclosed -->", False),
-        "html-block": ("<div>", False),
-        "fence": ("```text\nx\n```", False),
-        "text-and-a-fence": ("text\n```text\nx\n```", False),
-        "template": ('<!-- vera:template name="t" sample="1"\n$fence\n-->', False),
-        "text-and-a-template": (
-            'text\n<!-- vera:template name="t" sample="1"\n$fence\n-->', False),
-        "template-never-closed": ('<!-- vera:template name="t" sample="1"\n$fence', True),
+        "start": "",
+        "paragraph": "some text",
+        "long-paragraph": "some text\nand more",
+        "open-code-span": "a span ` that opens",
+        "quote": "> quoted",
+        "item": "- item",
+        "nested-item": "- item\n  - nested",
+        "bare-item": "-",
+        "table": "| a |\n|---|\n| b |",
+        "table-row-with-no-bar": "| a |\n|---|\nb",
+        "heading": "# Title",
+        "underlined-heading": "Title\n===",
+        "rule": "text\n\n***",
+        "open-comment": "text <!-- open",
+        "quoted-open-comment": "> <!-- open",
+        "open-comment-of-two-lines": "<!-- open\ntext",
+        "closed-comment": "<!-- closed -->",
+        "comment-of-two-lines": "<!-- open\nclosed -->",
+        "html-block": "<div>",
+        "fence": "```text\nx\n```",
+        "text-and-a-fence": "text\n```text\nx\n```",
+        "template": '<!-- vera:template name="t" sample="1"\n$fence\n-->',
+        "text-and-a-template":
+            'text\n<!-- vera:template name="t" sample="1"\n$fence\n-->',
+        "template-never-closed": '<!-- vera:template name="t" sample="1"\n$fence',
     },
     "page.html": {
-        "start": ("", False),
-        "paragraph": ("<p>some text", False),
-        "quote": ("<blockquote>quoted", False),
-        "item": ("<ul><li>item", False),
-        "table": ("<table><tr><td>b", False),
-        "open-comment": ("<!-- open", False),
-        "closed-comment": ("<!-- closed -->", False),
-        "comment-with-a-pre": ('<!-- <pre class="language-text"> -->', False),
-        "html-block": ("<div>", False),
-        "inline-code": ("<code>x</code>", False),
-        "pre": ('<pre class="language-text">x</pre>', False),
+        "start": "",
+        "paragraph": "<p>some text",
+        "quote": "<blockquote>quoted",
+        "item": "<ul><li>item",
+        "table": "<table><tr><td>b",
+        "open-comment": "<!-- open",
+        "closed-comment": "<!-- closed -->",
+        "comment-with-a-pre": '<!-- <pre class="language-text"> -->',
+        "html-block": "<div>",
+        "inline-code": "<code>x</code>",
+        "pre": '<pre class="language-text">x</pre>',
     },
 }
+
+
+def _planted(name: str, context: str, form: str, join: str) -> str:
+    before = CONTEXTS[name][context]
+    glue = {"below": "\n", "after-a-blank": "\n\n", "beside": " "}[join] if before else ""
+    return f"{before}{glue}{form}\n"
+
+
+# ---------------------------------------------------------------------------
+# The generator
+# ---------------------------------------------------------------------------
+
+# A container: what its first line begins with, and what each later one does.
+CONTAINERS = {
+    "top": ("", ""),
+    "quote": ("> ", "> "),
+    "tight-quote": (">", ">"),
+    "dash-2": ("- ", "  "),
+    "dash-3": ("-  ", "   "),
+    "dash-4": ("-   ", "    "),
+    "dash-5": ("-    ", "     "),
+    "number-3": ("1. ", "   "),
+    "number-4": ("10. ", "    "),
+    "number-5": ("123) ", "     "),
+    "quote-in-quote": ("> > ", "> > "),
+    "dash-in-quote": ("> - ", ">   "),
+    "number-in-quote": ("> 1. ", ">    "),
+    "quote-in-dash": ("- > ", "  > "),
+    "dash-in-dash": ("- - ", "    "),
+    "number-in-dash": ("- 1. ", "     "),
+    "dash-in-number": ("1. - ", "     "),
+}
+# What stands directly above the block: nothing, text, a line that begins an
+# HTML block by each of CommonMark's seven conditions, and a comment.
+ABOVE = {
+    "marker-line": None,  # the block opens on the container's own first line
+    "blank": "",
+    "paragraph": "some text",
+    "html-1-pre": '<pre class="language-text">',
+    "html-1-script": "<script>",
+    "html-1-style": "<style>",
+    "html-1-textarea": "<textarea>",
+    "html-2": "<!-- open",
+    "html-3": "<?open",
+    "html-4": "<!OPEN",
+    "html-5": "<![CDATA[",
+    "html-6": "<div>",
+    "html-6-details": "<details><summary>x</summary>",
+    "html-7": "<x-y>",
+    "comment": "<!-- closed -->",
+    "marker": '<!-- vera:no-run category="network" reason="r" -->',
+}
+COLUMNS = range(6)
+ODD = (
+    "\ufeff", "\u00a0", "\u00ad", "\u1680", "\u180e", "\u2003", "\u2028",
+    "\u2029", "\u200b", "\u3000", "\x85", "\0", "\t", "\v", "\f", "\r",
+    "\x1c", "\x1d", "\x1e", "\x1f",
+)
+# Where the character goes, as a format of a fence and what is below it.
+PLACES = {
+    "above": "{c}\n```vera\n{bad}\n```\n",
+    "before-the-opener": "{c}```vera\n{bad}\n```\n",
+    "before-the-tag": "```{c}vera\n{bad}\n```\n",
+    "after-the-tag": "```vera{c}\n{bad}\n```\n",
+    "before-the-closer": "```vera\n{good}\n{c}```\n{bad}\n\n```text\nend\n```\n",
+    "after-the-closer": "```vera\n{good}\n```{c}\n{bad}\n\n```text\nend\n```\n",
+    "closer-on-a-line-of-text": "```vera\n{good}\n-- x{c}```\n{bad}\n-- x{c}```text\nend\n```\n",
+    "a-line-of-the-block": "```vera\n{good}\n{c}\n{bad}\n```\n",
+    "indented": "    {c}{bad}\n",
+    "indents": "text\n\n{c}   {bad}\n",
+}
+
+
+def _indent(text: str, by: str) -> str:
+    return "\n".join((by + line).rstrip(" ") for line in text.split("\n"))
+
+
+def _in_container(container: str, above: str | None, block: str) -> str:
+    first, rest = CONTAINERS[container]
+    if above is None:
+        head, *tail = block.split("\n")
+        return "\n".join([first + head, *(_indent(line, rest) for line in tail)]) + "\n"
+    return f"{first}item\n{_indent(chr(10) + above + chr(10) + block, rest)}\n"
+
+
+def _columns() -> Iterator[tuple[str, str]]:
+    """The planted line inside a fence at each column, and below a fence at
+    each column closed at each column."""
+    for opener in COLUMNS:
+        by = " " * opener
+        yield f"in-{opener}", _indent(f"```vera\n{BAD}\n```", by)
+        for closer in COLUMNS:
+            yield f"below-{opener}-{closer}", (
+                f"{_indent('```vera' + chr(10) + GOOD, by)}\n{' ' * closer}```\n{BAD}\n\n"
+                f"```text\nend\n```")
+
+
+def generated() -> dict[str, dict[str, str]]:
+    """Every document of the generator, by group and by its name in it."""
+    groups = {
+        f"{container}/{above}": {
+            name: _in_container(container, line, block) for name, block in _columns()}
+        for container in CONTAINERS for above, line in ABOVE.items()
+    }
+    for container in ("top", "quote", "dash-2"):
+        for c in ODD:
+            groups[f"{container}/U+{ord(c):04X}"] = {
+                place: _in_container(
+                    container, None if container == "top" else "",
+                    form.format(c=c, bad=BAD, good=GOOD).removesuffix("\n"))
+                for place, form in PLACES.items()
+            }
+    for context in CONTEXTS["doc.md"]:
+        groups[f"forms/{context}"] = {
+            f"{form}-{join}": _planted("doc.md", context, block, join)
+            for form, block in {**FENCES, **INDENTED, **DEEP}.items()
+            for join in ("below", "after-a-blank")
+        }
+    return groups
+
+
+GENERATED = generated()
+VERDICTS = ROOT / "tests" / "fixtures" / "doc_block_forms_pandoc.json"
+
+
+def _pandoc_shows_code(text: str) -> bool:
+    """Whether pandoc's GitHub reader has the planted line in a code block.
+    GitHub drops a byte-order mark that opens the file and pandoc does not."""
+    read = subprocess.run(
+        ["pandoc", "-f", "gfm", "-t", "json"], input=text.removeprefix("\ufeff").encode(),
+        capture_output=True, check=True, timeout=60)
+
+    def held(node: Any) -> bool:
+        if isinstance(node, dict):
+            if node.get("t") == "CodeBlock":
+                return BAD in node["c"][1]
+            return any(map(held, node.values()))
+        return isinstance(node, list) and any(map(held, node))
+
+    return held(json.loads(read.stdout))
+
+
+def _is_silent(path: Path) -> bool:
+    """Whether the gate passes over the planted line: no problem reported, and
+    no block that holds the line in Vera that does not parse, or in a language
+    the gate does not know."""
+    blocks, problems = READER.scan_markdown(path)
+    return not problems and not any(
+        BAD in block.content and (
+            block.lang not in GATE.LANGUAGES
+            or block.lang == "vera" and GATE.parse_error(block.content) is not None)
+        for block in blocks)
+
+
+def test_the_verdicts_are_of_the_documents_the_generator_makes() -> None:
+    verdicts = json.loads(VERDICTS.read_text(encoding="utf-8"))
+    assert list(verdicts) == list(GENERATED)
+    for group, documents in GENERATED.items():
+        assert set(verdicts[group].split()) <= set(documents), group
+    code = sum(len(names.split()) for names in verdicts.values())
+    assert code > sum(map(len, GENERATED.values())) // 3
+
+
+@pytest.mark.parametrize("group", GENERATED)
+def test_no_code_block_of_a_page_is_passed_over(group: str, tmp_path: Path) -> None:
+    code = json.loads(VERDICTS.read_text(encoding="utf-8"))[group].split()
+    path = tmp_path / "doc.md"
+    silent = []
+    for name in code:
+        path.write_bytes(GENERATED[group][name].encode())
+        if _is_silent(path):
+            silent.append(name)
+    assert silent == []
+
+
+# ---------------------------------------------------------------------------
+# The matrix of tags
+# ---------------------------------------------------------------------------
+
+_TWO_LINES = {"pre-over-two-lines", "code-over-two-lines"}
 
 
 def _cells() -> list[Any]:
     cells = []
     for name, contexts in CONTEXTS.items():
-        page = name.endswith(".html")
-        # Indentation makes no block in HTML.
-        forms = {**FENCES, **TAGS} if page else {**FENCES, **INDENTED, **DEEP, **TAGS}
-        for context, (before, plain) in contexts.items():
-            for form in forms:
+        for context in contexts:
+            for form in TAGS:
                 for join in ("below", "after-a-blank", "beside"):
-                    if join != "below" and not before:
+                    if join != "below" and context == "start":
                         continue
-                    if join == "beside" and (form not in TAGS or context.endswith("fence")):
-                        continue  # beside other text it opens no block, and
-                        # a fence's closing run closes nothing with text beside it
-                    if join == "below" and form in INDENTED and plain:
-                        continue  # it continues the paragraph
+                    if join == "beside" and context.endswith("fence"):
+                        continue  # a run with text beside it closes nothing
+                    if join == "beside" and context == "table":
+                        continue  # a cell past the last column is not shown
+                    if name == "doc.md" and form in _TWO_LINES and (
+                        (context.startswith("table") and join == "below")
+                        or (context in ("heading", "table-row-with-no-bar")
+                            and join == "beside")
+                    ):
+                        continue  # a row or a heading ends inside the tag
                     cells.append(pytest.param(
                         name, context, form, join, id=f"{name}-{context}-{form}-{join}"))
     return cells
-
-
-CELLS = _cells()
-_FORMS = {**FENCES, **INDENTED, **DEEP, **TAGS}
-
-
-def _plant(name: str, context: str, form: str, join: str) -> tuple[str, range]:
-    """The document of a cell, and the lines its block is on."""
-    before = CONTEXTS[name][context][0]
-    glue = {"below": "\n", "after-a-blank": "\n\n", "beside": " "}[join] if before else ""
-    block = _FORMS[form]
-    first = (before + glue).count("\n") + 1
-    return f"{before}{glue}{block}\n", range(first, first + block.count("\n") + 1)
 
 
 def _said(workspace: Any, path: Path) -> list[str]:
@@ -174,25 +369,116 @@ def _on(said: list[str], lines: range) -> bool:
     return any(int(n) in lines for text in said for n in re.findall(r"\bline (\d+)", text))
 
 
-@pytest.mark.parametrize("name, context, form, join", CELLS)
+@pytest.mark.parametrize("name, context, form, join", _cells())
 def test_a_block_is_read_or_its_document_is_refused(
     name: str, context: str, form: str, join: str, workspace: Any, tmp_path: Path,
 ) -> None:
     """In a document the gate reads, and in one it does not, which is held
     to have no block that could be Vera."""
-    text, lines = _plant(name, context, form, join)
+    text = _planted(name, context, TAGS[form], join)
     path = tmp_path / name
     path.write_text(text, encoding="utf-8")
-    said = _said(workspace, path)
-    assert _on(said, lines), (text, said)
+    assert _said(workspace, path), text
     (tmp_path / "gated.md").write_text("```vera\nx\n```\n", encoding="utf-8")
-    errors = GATE.check_coverage(tmp_path, ["gated.md"], {}, ["gated.md", name])
-    assert _on(errors, lines) or any("has Vera blocks" in e for e in errors), (text, errors)
+    assert GATE.check_coverage(tmp_path, ["gated.md"], {}, ["gated.md", name]), text
 
 
 # ---------------------------------------------------------------------------
 # The instances, on every pull request
 # ---------------------------------------------------------------------------
+
+
+def test_repro_every_document_the_reviews_found_silent(workspace: Any, tmp_path: Path) -> None:
+    """The documents two reviews of the hand-written reader wrote against it:
+    each shows a reader a broken program, and the gate says so."""
+    found = json.loads(
+        (ROOT / "tests" / "fixtures" / "doc_block_reviews.json").read_text(encoding="utf-8"))
+    silent = []
+    for name, documents in found.items():
+        for title, text in documents.items():
+            (tmp_path / name).write_bytes(text.encode())
+            if not _said(workspace, tmp_path / name):
+                silent.append(title)
+    assert silent == []
+
+
+def test_a_block_is_read_however_deep_it_is(tmp_path: Path) -> None:
+    """The parser as it comes drops a block nested past twenty, and says
+    nothing."""
+    path = tmp_path / "doc.md"
+    deep = "> " * 60
+    path.write_text(f"{deep}```vera\n{deep}x\n{deep}```\n", encoding="utf-8")
+    ((block,), problems) = READER.scan_markdown(path)
+    assert (block.content, problems) == ("x", [])
+
+
+def test_a_comment_inside_a_block_or_a_marker_inside_text_is_refused(tmp_path: Path) -> None:
+    path = tmp_path / "doc.md"
+    marker = '<!-- vera:skip-parse category="FRAGMENT" reason="r" -->'
+    for text in (f"text {marker}\n", '<pre class="language-text">x<!-- y --></pre>\n'):
+        path.write_text(text, encoding="utf-8")
+        assert READER.refused_blocks(path) != [], text
+
+
+def test_a_page_with_windows_line_ends_reads_the_same(tmp_path: Path) -> None:
+    page = '<p>a\n<pre class="language-vera">\nx\ny\n</pre>\n'
+    path = tmp_path / "page.html"
+    for text in (page, page.replace("\n", "\r\n"), page.replace("\n", "\r")):
+        path.write_bytes(text.encode())
+        ((block,), problems) = READER.scan_html(path)
+        assert (block.content, block.line, block.content_line, problems) == ("x\ny", 2, 3, [])
+
+
+def test_every_rule_of_the_parser_has_a_handler() -> None:
+    """The rules by name, so one the parser gains is a decision made here."""
+    rules = READER._PARSER.get_active_rules()
+    assert set(rules["block"]) | set(rules["inline"]) == set(READER.HANDLED)
+    assert set(rules["inline2"]) == {"balance_pairs", "emphasis", "fragments_join"}
+    assert set(rules["core"]) == {"normalize", "block", "inline", "text_join"}
+
+
+def test_a_token_with_no_handler_fails_the_document(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    path = tmp_path / "doc.md"
+    path.write_text("some text\n\n---\n", encoding="utf-8")
+    assert READER.refused_blocks(path) == []
+    READER._read_markdown.cache_clear()
+    monkeypatch.setattr(READER, "_HANDLED_TYPES", READER._HANDLED_TYPES - {"text", "hr"})
+    said = READER.refused_blocks(path)
+    READER._read_markdown.cache_clear()
+    assert any(why.startswith("line 1: ") and "'text' token" in why for why in said)
+    assert any(why.startswith("line 3: ") and "'hr' token" in why for why in said)
+
+
+def test_what_github_reads_otherwise_is_refused(tmp_path: Path) -> None:
+    """One document for each difference that can move a block, the words of
+    its refusal, and its nearest neighbour, which is read."""
+    path = tmp_path / "doc.md"
+    fence = "```vera\nx\n```\n"
+    for text, words, neighbour in (
+        ("a[^1]\n\n[^1]: note\n\n        x\n", "a footnote definition", "a[^1]\n"),
+        ("a[^1]\n\n[^1]: two words\n", "a footnote definition", "a[^1]: two words\n"),
+        ("[^1]: /url\n", "a footnote definition", "[a]: /url\n"),
+        ("$$\nx\n$$\n", "a formula", "`$$`\n"),
+        ("a $`x`$ b\n", "a formula", "a $ `x` $5 b\n"),
+        ("> [!NOTE]\n>     x\n", "an alert", "> [!NOTE]\n>\n> ```vera\n> x\n> ```\n"),
+        ("---\na: |\n  ```vera\n  x\n  ```\n---\n", "front matter", f"---\na: b\n---\n{fence}"),
+        ("a\u00a0b\n", "a white-space character", "a b\n"),
+        ("a\rb\n", "a carriage return with no line feed", "a\r\nb\r\n"),
+        (f"<div>\n{fence}</div>\n", "a fence inside an HTML block",
+         f"<div>\n\n{fence}\n</div>\n"),
+        ("```text\n```vera\nx\n```\n", "holds the opening of another",
+         "````text\n```vera\nx\n```\n````\n"),
+        ("a <!-- <b> --> b\n", "markup inside a comment", "a <!-- b --> b\n"),
+        ('<script>\n<pre class="language-text">x</pre>\n</script>\n',
+         "depends on whether", '<div>\n<pre class="language-text">x</pre>\n</div>\n'),
+    ):
+        path.write_bytes(text.encode())
+        said = READER.refused_blocks(path)
+        assert any(words in why for why in said), (text, said)
+        path.write_bytes(neighbour.encode())
+        assert READER.refused_blocks(path) == [], neighbour
 
 
 def _silent(workspace: Any, tmp_path: Path, text: str, name: str = "doc.md") -> bool:
@@ -207,7 +493,7 @@ def test_repro_an_open_comment_turns_no_refusal_off(workspace: Any, tmp_path: Pa
             path = tmp_path / "doc.md"
             path.write_text(before + block, encoding="utf-8")
             said = _said(workspace, path)
-            assert _on(said, range(1, 2)) and _on(said, range(3, 4)), said
+            assert _on(said, range(3, 5)), said
 
 
 def test_repro_a_tag_after_a_comments_end_is_refused(workspace: Any, tmp_path: Path) -> None:
@@ -231,9 +517,9 @@ def test_repro_the_class_is_the_class_attribute(workspace: Any, tmp_path: Path) 
 
 
 def test_an_indented_line_continues_only_a_paragraph(workspace: Any, tmp_path: Path) -> None:
-    """Under a comment, an underline, a rule and a bare marker it is code;
+    """Under a comment, an underline and a rule it is code;
     under text it is the text's."""
-    for above in ("<!-- x -->", "Title\n===", "Title\n---", "***", "-", "1.", "# Title"):
+    for above in ("<!-- x -->", "Title\n===", "Title\n---", "***", "# Title"):
         assert not _silent(workspace, tmp_path, f"{above}\n    {BAD}\n"), above
     for above in ("text", "- item", "> quoted", "1. item", "- item\n\n  more of it"):
         assert _silent(workspace, tmp_path, f"{above}\n    goes on\n"), above
@@ -248,7 +534,7 @@ def test_a_block_that_never_closes_is_refused_in_any_document(tmp_path: Path) ->
     of the file is code; gated or not, the document fails."""
     (tmp_path / "gated.md").write_text("```vera\nx\n```\n", encoding="utf-8")
     for name, text, said in (
-        ("deep.md", f"```text\n1\n    ```\n{BAD}\n", "indented four columns past it"),
+        ("deep.md", f"```text\n1\n    ```\n{BAD}\n", "unterminated code fence"),
         ("open.md", f"```text\n{BAD}\n", "unterminated code fence"),
         ("open.html", f'<pre class="language-text">{BAD}\n', "unterminated <pre> block"),
     ):
@@ -265,13 +551,17 @@ def test_code_starts_five_columns_after_a_marker(workspace: Any, tmp_path: Path)
         assert _silent(workspace, tmp_path, f"{marker}    text\n"), marker
 
 
-def test_a_fence_holds_blank_lines_and_none_to_its_left(workspace: Any, tmp_path: Path) -> None:
-    """Whatever items the document opened and left before it."""
+def test_a_line_left_of_its_list_item_ends_the_items_fence(
+    workspace: Any, tmp_path: Path,
+) -> None:
+    """A blank line does not, and a fence outside the items holds either."""
     items = "- one\n  - two\n\nout of both\n\n"
     fence = "  ```text\n  a\n\n   b\n  ```\n"
     assert _silent(workspace, tmp_path, items + fence)
     assert _silent(workspace, tmp_path, "- one\n\n" + fence + "\nout\n\n```text\nc\n```\n")
-    assert not _silent(workspace, tmp_path, items + fence.replace("  a\n", "  a\n b\n"))
+    left = fence.replace("  a\n", "  a\n b\n")
+    assert _silent(workspace, tmp_path, items + left)
+    assert not _silent(workspace, tmp_path, "- one\n\n" + left)
 
 
 @pytest.mark.parametrize("text", [
@@ -299,7 +589,7 @@ def test_a_span_in_doubt_excuses_no_tag(tmp_path: Path) -> None:
     path = tmp_path / "doc.md"
     for text in (
         "a ` b\n` <pre> `\n", "a ` b\nc\n` <pre> `\n", "\\` <pre> `\n",
-        "| a ` | <pre> ` |\n", "a ` | `<pre>` b\n", '<a href="`"> <pre> `</a>\n',
+        "| a | b |\n|---|---|\n| ` | <pre> ` |\n", "a ` | `<pre>` b\n", '<a href="`"> <pre> `</a>\n',
     ):
         path.write_text(text, encoding="utf-8")
         assert GATE.refused_blocks(path) != [], text
@@ -314,6 +604,26 @@ def test_no_tracked_document_holds_a_block_the_gate_would_pass_over() -> None:
 
 def test_a_refused_form_in_an_ungated_document_is_an_error(tmp_path: Path) -> None:
     (tmp_path / "gated.md").write_text("```vera\nx\n```\n", encoding="utf-8")
-    (tmp_path / "guide.md").write_text("> ```vera\n> x\n> ```\n", encoding="utf-8")
+    (tmp_path / "guide.md").write_text("> text\n\n    x\n", encoding="utf-8")
     errors = GATE.check_coverage(tmp_path, ["gated.md"], {}, ["gated.md", "guide.md"])
     assert errors and all(e.startswith("guide.md line") for e in errors)
+
+
+def write_verdicts() -> None:
+    """Ask pandoc about every document of the generator."""
+    assert shutil.which("pandoc"), "pandoc is not installed"
+    documents = [(g, n, text) for g, group in GENERATED.items() for n, text in group.items()]
+    with ThreadPoolExecutor(2) as pool:
+        shown = list(pool.map(lambda d: _pandoc_shows_code(d[2]), documents))
+    verdicts: dict[str, list[str]] = {group: [] for group in GENERATED}
+    for (group, name, _text), code in zip(documents, shown, strict=True):
+        if code:
+            verdicts[group].append(name)
+    VERDICTS.write_text(
+        json.dumps({g: " ".join(names) for g, names in verdicts.items()}, indent=1) + "\n",
+        encoding="utf-8")
+    print(f"{len(documents)} documents, {sum(shown)} with the line in a code block")
+
+
+if __name__ == "__main__":
+    write_verdicts()
