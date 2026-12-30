@@ -19,17 +19,24 @@ whether the process is cold or warm.
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
+from itertools import accumulate
 from pathlib import Path
+from types import SimpleNamespace
+from typing import NamedTuple
 
 import pytest
 
 from vera.verifier import _PREMISE_CHECK_TIMEOUT_MS
 import z3
 
+from vera import smt as smt_module
 from vera.obligations.session import VerificationSession
 from vera.smt import (
     DEFAULT_Z3_TIMEOUT_MS,
+    STAGE_SHARES,
     Z3_TIMEOUT_ENV,
+    CallSolver,
     Z3BudgetError,
     resolve_timeout_ms,
 )
@@ -183,6 +190,87 @@ class TestCliFlag:
         assert r.returncode == 0, r.stderr
 
 
+class Question(NamedTuple):
+    """One question put to a `CallSolver`: the budget in force when it was
+    asked, and the numbers its stages gave the solver, in order."""
+
+    budget: int
+    given: list[int]
+
+
+class Timeouts:
+    """Every timeout the solvers are given while `during` runs a function, on
+    a clock of the test's own.  It stands still; or, where *spends*, every
+    check takes all the time it was given and every reading of the clock a
+    millisecond."""
+
+    def __init__(self, *, spends: bool = False) -> None:
+        self.seen: list[int] = []
+        self.questions: list[Question] = []
+        self._spends = spends
+        self._now = 0
+        #: What each solver was last given, by its id, and the solvers, held
+        #: so that no id is another's.
+        self._limit: dict[int, int] = {}
+        self._solvers: list[z3.Solver] = []
+        self._asking: Question | None = None
+
+    def during(self, fn: Callable[[], object]) -> Timeouts:
+        put, check, ask = z3.Solver.set, z3.Solver.check, CallSolver.check
+
+        def given(solver: z3.Solver, *args: object, **keys: object) -> None:
+            named = {**dict(zip(args[::2], args[1::2], strict=True)), **keys}
+            if "timeout" in named:
+                limit = named["timeout"]
+                assert isinstance(limit, int)
+                self.seen.append(limit)
+                self._limit[id(solver)] = limit
+                self._solvers.append(solver)
+                if self._asking is not None:
+                    self._asking.given.append(limit)
+            put(solver, *args, **keys)
+
+        def checked(
+            solver: z3.Solver, *extra: z3.ExprRef,
+        ) -> z3.CheckSatResult:
+            if self._spends:
+                self._now += self._limit[id(solver)]
+            return check(solver, *extra)
+
+        def asked(
+            solver: CallSolver, *extra: z3.ExprRef,
+        ) -> z3.CheckSatResult:
+            question = Question(self._limit[id(solver)], [])
+            self._asking = question
+            try:
+                return ask(solver, *extra)
+            finally:
+                self._asking = None
+                assert question.given.pop() == question.budget, (
+                    "a question left its solver a budget that is not the one "
+                    "it was asked under")
+                self.questions.append(question)
+
+        def monotonic() -> float:
+            self._now += self._spends
+            return self._now / 1000
+
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(z3.Solver, "set", given)
+            patch.setattr(z3.Solver, "check", checked)
+            patch.setattr(CallSolver, "check", asked)
+            patch.setattr(
+                smt_module, "time", SimpleNamespace(monotonic=monotonic))
+            fn()
+        return self
+
+
+def _limits(budget: int) -> list[int]:
+    """What the stages of a question are given where no time passes: each its
+    own share of *budget* and all that the stages before it left."""
+    return [int(budget * share) for share in accumulate(STAGE_SHARES.values())]
+
+
 class TestBudgetReachesTheSolver:
     """PLUMBING: the resolved budget arrives at the Z3 solver's parameters.
 
@@ -191,101 +279,94 @@ class TestBudgetReachesTheSolver:
     defect this knob exists to remove — it would fail on a loaded CI worker
     for the same reason the hardcoded budget did.  Spying on
     ``z3.Solver.set`` instead answers the only question the knob owns: does
-    the number a caller chose reach the solver?
+    the number a caller chose reach the solver?  What a stage of a question
+    is given is what its share of that number has left (`STAGE_SHARES`), so
+    the clock it is read from is the test's own (:class:`Timeouts`).
     """
 
-    def _timeouts_set(self, fn) -> list[int]:
-        """Every ``("timeout", n)`` the solver received while *fn* ran."""
-        seen: list[int] = []
-        original = z3.Solver.set
-
-        def spy(self_, *args, **kwargs):
-            if len(args) >= 2 and args[0] == "timeout":
-                seen.append(args[1])
-            kwargs_timeout = kwargs.get("timeout")
-            if kwargs_timeout is not None:
-                seen.append(kwargs_timeout)
-            return original(self_, *args, **kwargs)
-
-        z3.Solver.set = spy  # type: ignore[method-assign]
-        try:
-            fn()
-        finally:
-            z3.Solver.set = original  # type: ignore[method-assign]
-        return seen
-
-    def _assert_budget(self, seen: list[int], budget: int) -> None:
-        """*budget* is the only number the solver is ever given.
+    def _assert_budget(self, timeouts: Timeouts, budget: int) -> None:
+        """*budget* is where every number the solver is given comes from.
 
         #1451 added a two-stage premise-consistency screen.  Stage 1 runs
-        under its own short budget, so a second number is expected here;
-        stage 2 runs on a SCRATCH solver, so it never reaches this spy at all.
-        Three properties rather than the `set(seen) == {budget}` this asserted
-        before: the caller's budget is applied, the ONLY other value the
-        solver ever sees is stage 1's documented budget (a third number is a
-        leak, which is what the old equality was really guarding), and the
-        LAST value set is the caller's, so every obligation still to be
-        discharged runs under the budget the caller chose.
+        under its own short budget, so a second budget is expected here.
+        With the clock still, the numbers are those two and, exactly, each
+        stage's share of the one in force: any other is a leak.  The LAST
+        value set is the caller's, so every obligation still to be discharged
+        runs under the budget the caller chose.
         """
+        seen = timeouts.seen
         assert seen, "the solver was never given a timeout"
         screening = min(_PREMISE_CHECK_TIMEOUT_MS, budget)
-        assert budget in seen, (budget, seen)
-        assert set(seen) <= {budget, screening}, (budget, screening, seen)
+        assert set(seen) == {
+            budget, screening, *_limits(budget), *_limits(screening)[:2]}, (
+                budget, screening, seen)
         assert seen[-1] == budget, (
             f"the run's budget was not restored after the #1451 screening "
             f"query: {seen}"
         )
+        assert {q.budget for q in timeouts.questions} == {budget, screening}
+        for question in timeouts.questions:
+            limits = _limits(question.budget)
+            assert question.given in (
+                [question.budget], *(limits[:n + 1] for n in range(5))), (
+                    question)
+        assert _limits(budget) in [q.given for q in timeouts.questions], (
+            "no question went through every stage")
 
     # A tiny program: this asks where the budget went, not what was proved.
+    # Its claim reads two results of one function, so it goes through every
+    # stage a question has, and the premises screened after it hold both.
     SOURCE = (
-        "public fn f(@Int -> @Int)\n"
+        "private fn g(@Int -> @Int)\n"
         "  requires(true)\n"
         "  ensures(true)\n"
         "  effects(pure)\n"
         "{\n"
         "  @Int.0\n"
+        "}\n\n"
+        "public fn f(@Int, @Int -> @Bool)\n"
+        "  requires(true)\n"
+        "  ensures(@Bool.result)\n"
+        "  effects(pure)\n"
+        "{\n"
+        "  g(@Int.0 + @Int.1) == g(@Int.1 + @Int.0)\n"
         "}\n"
     )
 
     def _cold(self, **kwargs) -> None:
         pipeline.verify(self.SOURCE, **kwargs)
 
+    def _warm(self, **kwargs) -> None:
+        VerificationSession(**kwargs).verify_source(
+            self.SOURCE, file="budget_warm.vera")
+
     def test_explicit_argument_reaches_the_solver_cold(self) -> None:
-        seen = self._timeouts_set(lambda: self._cold(timeout_ms=33_000))
+        seen = Timeouts().during(lambda: self._cold(timeout_ms=33_000))
         self._assert_budget(seen, 33_000)
 
     def test_environment_reaches_the_solver_cold(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setenv(Z3_TIMEOUT_ENV, "27000")
-        seen = self._timeouts_set(lambda: self._cold())
-        self._assert_budget(seen, 27_000)
+        self._assert_budget(Timeouts().during(self._cold), 27_000)
 
     def test_default_reaches_the_solver_cold(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.delenv(Z3_TIMEOUT_ENV, raising=False)
-        seen = self._timeouts_set(lambda: self._cold())
-        self._assert_budget(seen, DEFAULT_Z3_TIMEOUT_MS)
+        self._assert_budget(
+            Timeouts().during(self._cold), DEFAULT_Z3_TIMEOUT_MS)
 
     def test_explicit_argument_reaches_the_solver_warm(self) -> None:
         """The warm session builds its own context — same budget, same place."""
-        def run() -> None:
-            session = VerificationSession(timeout_ms=41_000)
-            session.verify_source(self.SOURCE, file="budget_warm.vera")
-        seen = self._timeouts_set(run)
+        seen = Timeouts().during(lambda: self._warm(timeout_ms=41_000))
         self._assert_budget(seen, 41_000)
 
     def test_environment_reaches_the_solver_warm(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setenv(Z3_TIMEOUT_ENV, "23000")
-
-        def run() -> None:
-            session = VerificationSession()
-            session.verify_source(self.SOURCE, file="budget_warm.vera")
-        seen = self._timeouts_set(run)
-        self._assert_budget(seen, 23_000)
+        self._assert_budget(Timeouts().during(self._warm), 23_000)
 
     def test_warm_and_cold_agree_on_the_budget_they_apply(self) -> None:
         """The oracle's property, at the plumbing level.
@@ -294,13 +375,28 @@ class TestBudgetReachesTheSolver:
         solver the same number — if they diverged here, warm/cold tier
         equality would be luck rather than a property.
         """
-        cold_seen = self._timeouts_set(lambda: self._cold(timeout_ms=17_000))
+        cold = Timeouts().during(lambda: self._cold(timeout_ms=17_000))
+        warm = Timeouts().during(lambda: self._warm(timeout_ms=17_000))
+        self._assert_budget(cold, 17_000)
+        self._assert_budget(warm, 17_000)
+        assert set(cold.seen) == set(warm.seen), (cold.seen, warm.seen)
 
-        def run_warm() -> None:
-            VerificationSession(timeout_ms=17_000).verify_source(
-                self.SOURCE, file="budget_warm.vera"
-            )
-        warm_seen = self._timeouts_set(run_warm)
-        self._assert_budget(cold_seen, 17_000)
-        self._assert_budget(warm_seen, 17_000)
-        assert set(cold_seen) == set(warm_seen), (cold_seen, warm_seen)
+    @pytest.mark.parametrize("road", ["cold", "warm"])
+    @pytest.mark.parametrize("budget", [17_000, 200])
+    def test_no_question_is_given_more_than_its_budget(
+        self, budget: int, road: str,
+    ) -> None:
+        """Where every check takes all it is given: the stages of a question
+        are given no more than the budget in force between them, and the run
+        ends on the caller's."""
+        run = getattr(self, f"_{road}")
+        timeouts = Timeouts(spends=True).during(
+            lambda: run(timeout_ms=budget))
+        screening = min(_PREMISE_CHECK_TIMEOUT_MS, budget)
+        assert {q.budget for q in timeouts.questions} == {budget, screening}
+        for question in timeouts.questions:
+            assert all(0 < n <= question.budget for n in question.given)
+            assert sum(question.given) <= question.budget, question
+        assert max(len(q.given) for q in timeouts.questions) == len(
+            STAGE_SHARES), "no question went through every stage"
+        assert timeouts.seen[-1] == budget
