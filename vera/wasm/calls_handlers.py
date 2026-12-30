@@ -699,7 +699,8 @@ class CallsHandlersMixin:
                 return None
             body_allocates = self.needs_alloc
             gc_prologue, gc_epilogue = self._show_hash_gc_frame(kind)
-            local_decls = self.extra_locals_wat()
+            finished = self.finish_function(
+                [*gc_prologue, *inner, *gc_epilogue])
         finally:
             self._locals = saved_locals
             self._next_local = saved_next
@@ -707,13 +708,9 @@ class CallsHandlersMixin:
             # prologue too (the call site sees the returned pointer as a root).
             self.needs_alloc = saved_needs_alloc or body_allocates
 
-        lines = [f"  (func {fn_name} (param $p i32) {result_part}"]
-        lines.extend(f"    {d}" for d in local_decls)
-        lines.extend(f"    {i}" for i in gc_prologue)
-        lines.extend(f"    {i}" for i in inner)
-        lines.extend(f"    {i}" for i in gc_epilogue)
-        lines.append("  )")
-        return "\n".join(lines)
+        return "\n".join([
+            f"  (func {fn_name} (param $p i32) {result_part}",
+            *finished, "  )"])
 
     def _show_hash_gc_frame(
         self, kind: str,
