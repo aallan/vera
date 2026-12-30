@@ -581,41 +581,21 @@ class CallsMathMixin:
         instructions.append("f64.eq")
         return instructions
 
-    def _translate_nan(self) -> list[str]:
-        """Translate nan() → @Float64.
+    def _translate_constant(self, value: float) -> list[str]:
+        """Translate a built-in that is a constant (``pi()``, ``e()``,
+        ``nan()``, ``infinity()``) → @Float64.
 
-        WASM: ``f64.const nan`` pushes a quiet NaN onto the stack.
+        WASM: ``f64.const`` of the value the built-in's record holds
+        (``Inline.constant``), inlined rather than host-imported.  Python's
+        shortest representation of it, 17 digits at most, is read back as
+        the same 64 bits; ``nan`` is the quiet NaN and ``inf`` positive
+        infinity.
         """
-        return ["f64.const nan"]
-
-    def _translate_infinity(self) -> list[str]:
-        """Translate infinity() → @Float64.
-
-        WASM: ``f64.const inf`` pushes positive infinity onto the stack.
-        """
-        return ["f64.const inf"]
+        return [f"f64.const {value!r}"]
 
     # -----------------------------------------------------------------
     # Math built-ins — #467: log, trig, constants, numeric utilities.
     # -----------------------------------------------------------------
-
-    def _translate_pi(self) -> list[str]:
-        """Translate ``pi() → Float64`` as ``f64.const 3.14…``.
-
-        Inlined rather than host-imported — a host call round trip
-        just to return a constant would waste a dozen nanoseconds
-        per call.  Uses the same 17-digit representation as
-        ``math.pi`` / ``Math.PI`` so the value round-trips exactly
-        across Python / browser runtimes.
-        """
-        return ["f64.const 3.141592653589793"]
-
-    def _translate_e(self) -> list[str]:
-        """Translate ``e() → Float64`` as ``f64.const 2.71…``.
-
-        Same rationale as ``_translate_pi``.
-        """
-        return ["f64.const 2.718281828459045"]
 
     def _translate_sign(
         self, arg: ast.Expr, env: WasmSlotEnv,

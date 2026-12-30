@@ -4380,7 +4380,8 @@ def test_e522_a_generic_helper_family(tmp_path: Path) -> None:
           'source_line': '    ensures(@Int.result == 42007)',
           'rationale': 'An expression outside the decidable fragment (an '
                        "effect operation's result, a closure applied, a "
-                       'generic call) is modelled as a stand-in that carries '
+                       'generic call), or a Byte, whose range the verifier '
+                       'does not state, is modelled as a stand-in that carries '
                        "only its type's facts, so a postcondition that depends "
                        'on it can be neither proven nor refuted statically.',
           'spec_ref': 'Chapter 6, Section 6.8 "Summary of Verification Tiers"',
@@ -4399,7 +4400,8 @@ def test_e522_a_generic_helper_family(tmp_path: Path) -> None:
           'source_line': '  ensures(@Int.result == 42007)',
           'rationale': 'An expression outside the decidable fragment (an '
                        "effect operation's result, a closure applied, a "
-                       'generic call) is modelled as a stand-in that carries '
+                       'generic call), or a Byte, whose range the verifier '
+                       'does not state, is modelled as a stand-in that carries '
                        "only its type's facts, so a postcondition that depends "
                        'on it can be neither proven nor refuted statically.',
           'spec_ref': 'Chapter 6, Section 6.8 "Summary of Verification Tiers"',

@@ -259,7 +259,7 @@ Refinement predicates MUST be drawn from the following decidable logic fragment:
   - `array_length`, `map_size` and `set_size`: a size, known to be non-negative and nothing more
   - `abs`, `min` and `max` over `Int`, and `nat_to_int` and `byte_to_int`, each the identity
   - `string_contains`, `string_starts_with` and `string_ends_with`
-  - `float_is_nan`, `float_is_infinite`, `float_clamp`, `nan()` and `infinity()`
+  - `float_is_nan`, `float_is_infinite` and `float_clamp`, and the constants `nan()`, `infinity()`, `pi()` and `e()`, each the `Float64` the call returns
   - `eq` and `compare`, as `==` and the `Ordering` comparison (§9.8)
   - `int_to_float` and `float_to_int`, with a constant argument only
 - A call to a function the program declares, modelled by its contract alone: its result is a value its `ensures` describes (§6.4.2)
