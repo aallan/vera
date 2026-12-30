@@ -43,19 +43,11 @@ dropped cells and every job that needs them, ``matrix-gate`` and
 ``matrix-issue`` among them, as a new attempt of the same run.  Its
 completion brings this workflow back, with the attempt's number one higher.
 
-GitHub's API sometimes fails for a reason that passes: on 29 December 2026
-it answered most reads of one attempt's job listing with HTTP 502 (#2148).
-Every read goes through :class:`Reads`, the one place that says which
-failures pass (:func:`passes`), and tries such a read again, up to
-:data:`TRIES` times, :data:`WAIT` seconds apart.  A read that fails for a
-reason that stays, or on its last try, leaves the run alone.
-
-What sorts a failure is the status line `gh api --include` prints before an
-answer's body (:func:`split`), never the text of the message, which GitHub's
-answer writes.  A failure with no status line had no answer, and is taken to
-pass.  That is the safe way for both kinds of call: a read changes nothing on
-GitHub and its tries are bounded, and a request for the re-run without an
-answer may have started it, so it must not be taken for a refusal.
+GitHub's API sometimes fails for a reason that passes, and the job listing
+of a run's later attempts is slow to read (#2148).  Every read goes through
+scripts/run_jobs.py, which says how a listing is read, which failures pass,
+and how often such a read is made again.  A read that fails there leaves the
+run alone.
 
 The request for the re-run is not a read, and is made once.  One that fails
 for a reason that stays (a refusal) started nothing.  One that fails for a
@@ -64,12 +56,12 @@ and asking again could start a second, so the script reads the run's latest
 attempt instead: a later attempt than the one that completed is the re-run,
 and without one the script fails and leaves the run to a person.
 
-The script ends whatever GitHub does.  No read before the request starts
-later than :data:`BUDGET` seconds after the first, so they end within
-``BUDGET + TIMEOUT``; the request takes at most ``TIMEOUT``; and the read
-after a failed request starts ``WAIT`` later and takes at most
-``TRIES * TIMEOUT + (TRIES - 1) * WAIT``.  That is :data:`WORST_CASE`, 3,160
-seconds, inside the 360 minutes GitHub gives a job that sets no limit.
+The script ends whatever GitHub does.  The reads before the request end
+within ``LONGEST`` (scripts/run_jobs.py); the request takes at most
+``TIMEOUT``; and the read after a failed request starts ``WAIT`` later and
+takes at most ``TRIES * TIMEOUT + (TRIES - 1) * WAIT``.  That is
+:data:`WORST_CASE`, 3,160 seconds, inside the 360 minutes GitHub gives a job
+that sets no limit.
 
 Everything read from the run is compared, and none of it is put into a
 command line, a shell or an expression: the job names and annotation text
@@ -80,15 +72,21 @@ they go into an API path.
 
 from __future__ import annotations
 
-import itertools
 import json
 import os
 import re
-import subprocess
 import sys
 import time
 from collections.abc import Callable, Mapping, Sequence
-from typing import Any, NamedTuple, TypeVar
+from pathlib import Path
+from typing import Any, NamedTuple
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from run_jobs import (
+    LONGEST, TIMEOUT, TRIES, WAIT, ApiError, Reads, gh, job_listing, number, passes, pause, say,
+)
+from run_jobs import Job as Listed
 
 #: The annotation GitHub puts on the check run of a job it dropped unrun.
 DROPPED = "The job was not acquired by Runner of type hosted even after multiple attempts"
@@ -118,39 +116,9 @@ CELL = re.compile(r"test \([^,()]+, [^,()]+, part [1-9][0-9]*/[1-9][0-9]*\)")
 #: called workflow's jobs (``CI / ``); matrix_gate.py's ``_CALLER``.
 _CALLER = re.compile(r"[^/]+ / ")
 
-#: A run's id and an attempt's number: a positive decimal number.
-_NUMBER = re.compile(r"[1-9][0-9]*")
-
-#: How long one `gh` call has to answer, in seconds.
-TIMEOUT = 120
-
-#: How many times one read is made before its failure stands.  On 29 December
-#: 2026, 9 of 15 reads of the listings of attempts 2 and 3 of run 52488201741,
-#: made as this script makes them, answered HTTP 502, up to four in a row.
-TRIES = 8
-
-#: The seconds between two tries of a read.  Each of those 502s took 10 or 11
-#: seconds to come, and reads 20 seconds apart failed and succeeded by turns.
-WAIT = 20
-
-#: The seconds after the first read in which another may start, over all the
-#: reads before the request: a run has one read of annotations for each job
-#: that may have been dropped, so the tries of one read do not bound them all.
-#: The read after a failed request starts a budget of its own.
-BUDGET = 1800
-
 #: The longest the script's calls and waits can take, in seconds: the reads,
 #: the request, and the read after a request that failed.
-WORST_CASE = (BUDGET + TIMEOUT) + TIMEOUT + WAIT + (TRIES * TIMEOUT + (TRIES - 1) * WAIT)
-
-#: The line `gh api --include` begins an answer's headers with:
-#: ``HTTP/2.0 502 Bad Gateway``.
-_STATUS = re.compile(r"HTTP/[0-9.]+ ([1-5][0-9]{2})\b")
-
-#: `gh`'s exit status when it has no token to send.
-_NO_TOKEN = 4
-
-_T = TypeVar("_T")
+WORST_CASE = LONGEST + TIMEOUT + WAIT + (TRIES * TIMEOUT + (TRIES - 1) * WAIT)
 
 
 class Job(NamedTuple):
@@ -185,19 +153,6 @@ class Decision(NamedTuple):
     rerun: bool
     why: str
     dropped: tuple[str, ...] = ()
-
-
-class ApiError(Exception):
-    """A GitHub API call failed or answered with something unreadable.  Its
-    status is the failed answer's, or None where no status line came."""
-
-    def __init__(self, text: str, status: int | None = None) -> None:
-        super().__init__(text)
-        self.status = status
-
-
-class NotSent(ApiError):
-    """`gh` could not make the call: it did not start, or has no token."""
 
 
 def bare(name: str) -> str:
@@ -256,13 +211,6 @@ def decide(run: Run, jobs: Sequence[Job]) -> Decision:
 # ---------------------------------------------------------------------------
 
 
-def _number(value: object, what: str) -> int:
-    text = str(value)
-    if isinstance(value, bool) or not _NUMBER.fullmatch(text):
-        raise ApiError(f"{what} {value!r} is not a positive number")
-    return int(text)
-
-
 def _text(value: object) -> str:
     return value if isinstance(value, str) else ""
 
@@ -279,22 +227,10 @@ def run_of(payload: Mapping[str, Any], repository: str, latest: int) -> Run:
         event=_text(run.get("event")),
         branch=_text(run.get("head_branch")),
         conclusion=_text(run.get("conclusion")),
-        attempt=_number(run.get("run_attempt"), "the run's attempt"),
+        attempt=number(run.get("run_attempt"), "the run's attempt"),
         latest=latest,
         own=head_name == repository,
     )
-
-
-def parse_job(data: object) -> tuple[int, str, str, int]:
-    """A job of the API's listing as (id, name, conclusion, steps), or
-    ApiError."""
-    if not isinstance(data, dict) or not isinstance(data.get("name"), str):
-        raise ApiError(f"a job in the listing has no name: {data!r:.200}")
-    conclusion = data.get("conclusion")
-    steps = data.get("steps")
-    if not isinstance(conclusion, (str, type(None))) or not isinstance(steps, (list, type(None))):
-        raise ApiError(f"a job in the listing has no readable conclusion or steps: {data!r:.200}")
-    return _number(data.get("id"), "a job's id"), data["name"], conclusion or "", len(steps or [])
 
 
 def parse_annotations(lines: str) -> tuple[str, ...]:
@@ -313,134 +249,16 @@ def parse_annotations(lines: str) -> tuple[str, ...]:
 
 
 def read_jobs(
-    rows: Sequence[object], annotations_of: Callable[[int], tuple[str, ...]],
+    listed: Sequence[Listed], annotations_of: Callable[[int], tuple[str, ...]],
 ) -> list[Job]:
     """The listing's jobs, with the annotations of each job that could have
     been dropped (cancelled, no steps); no other job's are fetched."""
     jobs = []
-    for row in rows:
-        job_id, name, conclusion, steps = parse_job(row)
-        notes = annotations_of(job_id) if conclusion == "cancelled" and steps == 0 else ()
-        jobs.append(Job(job_id, name, conclusion, steps, notes))
+    for job in listed:
+        steps = job.steps or 0
+        notes = annotations_of(job.id) if job.conclusion == "cancelled" and steps == 0 else ()
+        jobs.append(Job(job.id, job.name, job.conclusion, steps, notes))
     return jobs
-
-
-def _listing(text: str) -> list[object]:
-    """The jobs of a listing, one JSON object a line, each one readable."""
-    rows = _lines(text)
-    for row in rows:
-        parse_job(row)
-    return rows
-
-
-def passes(error: ApiError) -> bool:
-    """Whether a failed call may succeed if it is made again.  A 5xx answer
-    passes, and so does a 2xx one `gh` could not read; no other status does.
-    A failure without a status passes (the call ran out of time, or its
-    connection did not open or broke), unless `gh` never sent the call: the
-    module's docstring says why that is the safe way."""
-    if isinstance(error, NotSent):
-        return False
-    return error.status is None or error.status // 100 in (2, 5)
-
-
-class Reads:
-    """The reads of GitHub's API, each tried again while its failure passes.
-
-    No try starts later than BUDGET seconds after this was made."""
-
-    def __init__(
-        self, api: Callable[..., str], sleep: Callable[[float], None], clock: Callable[[], float],
-    ) -> None:
-        self._api, self._sleep, self._clock = api, sleep, clock
-        self._end = clock() + BUDGET
-
-    def read(self, parse: Callable[[str], _T], *args: str) -> _T:
-        """What *parse* makes of the answer to `gh api` with these arguments,
-        or the ApiError of the last try.  An answer *parse* refuses is not the
-        JSON asked for, which passes."""
-        if self._clock() > self._end:
-            raise ApiError(f"the reads have taken {BUDGET} seconds, and `gh api {' '.join(args)}` is still to make")
-        for tried in itertools.count(1):
-            try:
-                answer = self._api(*args)
-            except ApiError as exc:
-                if not passes(exc):
-                    raise
-                error = exc
-            else:
-                try:
-                    return parse(answer)
-                except ApiError as exc:
-                    error = ApiError(f"`gh api {' '.join(args)}` answered, but {exc}")
-            if tried == TRIES or self._clock() + WAIT > self._end:
-                break
-            say(f"Read {tried} of at most {TRIES} failed, and is made again in {WAIT} seconds: ", str(error))
-            self._sleep(WAIT)
-        raise ApiError(f"{error} (read {tried} times)")
-
-
-def split(output: str) -> tuple[int | None, str]:
-    """The status and the bodies in what `gh api --include` printed: for each
-    page a status line, its headers, a blank line and the body.
-
-    The status is the first that is not 2xx, or else the last.  No body can
-    change it.  Each page before the failed one is there as the JSON `--jq`
-    writes, which begins no line with a status line, and the failed page's
-    own status line comes before its body."""
-    status, bodies, in_headers = None, [], False
-    for line in output.split("\n"):
-        if in_headers:
-            in_headers = line != ""
-        elif found := _STATUS.match(line):
-            in_headers = True
-            if status is None or status // 100 == 2:
-                status = int(found[1])
-        else:
-            bodies.append(line)
-    return status, "\n".join(bodies)
-
-
-def gh(*args: str) -> str:
-    """`gh api` with these arguments, its answer's body, or ApiError.  The
-    arguments go to the process as a list, through no shell."""
-    shown = f"`gh api {' '.join(args)}`"
-    try:
-        # A byte that is no UTF-8 is replaced, so that it cannot hide the status.
-        result = subprocess.run(
-            ["gh", "api", "--include", *args], capture_output=True, text=True, encoding="utf-8",
-            errors="replace", check=False, timeout=TIMEOUT,
-        )
-    except OSError as exc:
-        raise NotSent(f"{shown} did not run: {exc}") from None
-    except subprocess.SubprocessError as exc:
-        raise ApiError(f"{shown} gave no answer: {exc}") from None
-    if result.returncode == _NO_TOKEN:
-        raise NotSent(f"{shown} was not sent: {result.stderr.strip()}")
-    status, body = split(result.stdout)
-    if result.returncode != 0:
-        came = f" with HTTP {status}" if status else ""
-        raise ApiError(f"{shown} failed{came}: {result.stderr.strip() or result.returncode}", status)
-    return body
-
-
-def _lines(text: str) -> list[object]:
-    try:
-        return [json.loads(line) for line in text.splitlines() if line.strip()]
-    except ValueError as exc:
-        raise ApiError(f"the listing is not JSON ({exc})") from None
-
-
-def say(prefix: str, text: str) -> None:
-    """Print one line: *text* holds what GitHub's API said, so a line
-    break in it could start a workflow command of its own; it is folded
-    onto the line *prefix* begins."""
-    print(prefix + re.sub(r"[\r\n]+", " ", text))
-
-
-def pause(seconds: float) -> None:
-    """Wait this long."""
-    time.sleep(seconds)
 
 
 def main(
@@ -453,7 +271,7 @@ def main(
 
     def latest_attempt(reads: Reads) -> int:
         return reads.read(
-            lambda text: _number(text.strip(), "the run's latest attempt"), base, "--jq", ".run_attempt",
+            lambda text: number(text.strip(), "the run's latest attempt"), base, "--jq", ".run_attempt",
         )
 
     try:
@@ -462,14 +280,11 @@ def main(
         workflow_run = payload.get("workflow_run") if isinstance(payload, dict) else None
         if not isinstance(workflow_run, dict):
             raise ApiError("the event holds no workflow_run")
-        run_id = _number(workflow_run.get("id"), "the run's id")
-        attempt = _number(workflow_run.get("run_attempt"), "the run's attempt")
+        run_id = number(workflow_run.get("id"), "the run's id")
+        attempt = number(workflow_run.get("run_attempt"), "the run's attempt")
         base = f"repos/{repository}/actions/runs/{run_id}"
         reads = Reads(api, sleep, clock)
-        rows = reads.read(
-            _listing, "--paginate", f"{base}/attempts/{attempt}/jobs?per_page=100", "--jq", ".jobs[]",
-        )
-        jobs = read_jobs(rows, lambda job_id: reads.read(
+        jobs = read_jobs(job_listing(reads, f"{base}/attempts/{attempt}"), lambda job_id: reads.read(
             parse_annotations, "--paginate", f"repos/{repository}/check-runs/{job_id}/annotations", "--jq", ".[]",
         ))
         # Last, because the reads before it can take minutes, in which someone

@@ -210,7 +210,11 @@ correct: the run's own commit is `main`'s tip when CI's run completed.
   `matrix-rerun.yml` re-runs its failed jobs by itself, up to twice
   (`scripts/matrix_rerun.py`); nothing is needed but to wait for it.
   When it fails any other way, or is still red after the second re-run,
-  fix the cause or re-run its failed jobs by hand. A
+  fix the cause or re-run its failed jobs by hand. matrix-gate fails when it
+  cannot read the run's job listing whole, and its message says so; it makes
+  each read up to eight times first (`scripts/run_jobs.py`), so re-run it
+  when GitHub answers again. A re-run runs the scripts of the run's own
+  commit, so a fix to a script reaches only a run on a later commit. A
   successful re-run completes that run again, and its completion starts the
   release (GitHub's `workflow_run` documentation excludes only the
   `requested` activity from a re-run). A re-run that starts no release, or a

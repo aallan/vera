@@ -29,8 +29,8 @@ the aggregate GitHub computes over the cells that ran in the current attempt
 of the run, so where one of two failed cells is re-run on its own and
 passes, the new attempt's result reads ``success`` while the other cell is
 still failed.  So wherever the matrix ran, the gate also lists the run's
-jobs, ``gh run view $GITHUB_RUN_ID --attempt $GITHUB_RUN_ATTEMPT --json
-jobs`` with the job's ``GH_TOKEN``, and passes only when that listing holds
+jobs in this attempt (``job_listing`` in scripts/run_jobs.py, with the job's
+``GH_TOKEN``), and passes only when that listing holds
 as many cells as the matrix runs, ``MATRIX_CELLS`` (the two jobs' ``cells``
 outputs, each its ``strategy.job-total``, as ``28+24``), and every one of them, the
 advisory cells apart, concluded ``success``.  Each image and Python version
@@ -40,7 +40,8 @@ of each, once each.  A re-run attempt lists every
 job of the run: the ones it ran again, and a copy of each other job with the
 conclusion it had (tests/fixtures/matrix_gate/ holds the two attempts of a
 run whose second re-ran its one failed cell).  A listing the gate cannot
-read, a run id, attempt or size it cannot read, and a listing that holds
+read whole after the reader's tries, which end within 1,920 seconds of the
+360 minutes GitHub gives a job that sets no limit, a run id, attempt or size it cannot read, and a listing that holds
 another number of cells each fail it.
 
 The blocking cells whose conclusion is ``failure`` go to the step's
@@ -77,10 +78,14 @@ from __future__ import annotations
 import json
 import os
 import re
-import subprocess
 import sys
 from collections.abc import Callable, Sequence
+from pathlib import Path
 from typing import NamedTuple
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from run_jobs import ApiError, Job, Reads, job_listing, say
 
 _RESULTS = frozenset({"success", "failure", "cancelled", "skipped", "abandoned"})
 _RELEASES = frozenset({"true", "false", ""})
@@ -115,23 +120,9 @@ _CALLER = re.compile(r"[^/]+ / ")
 #: (README § Supported platforms).  Each is a cell's name without its part.
 ADVISORY = frozenset({"test (ubuntu-24.04-arm, 3.12)"})
 
-#: How long ``gh run view`` has to answer, in seconds.
-TIMEOUT = 120
-
 #: A run's id, its attempt's number and the matrix's size, as Actions writes
 #: them: a positive decimal number.
 _NUMBER = re.compile(r"[1-9][0-9]*")
-
-
-class Job(NamedTuple):
-    """What the gate reads of one job in the run's listing: its name,
-    status, conclusion, and how many steps it ran, ``None`` where the
-    listing does not say."""
-
-    name: str
-    status: str
-    conclusion: str
-    steps: int | None = None
 
 
 class Verdict(NamedTuple):
@@ -197,11 +188,6 @@ def decide(plan: str, release: str, matrix: str) -> tuple[bool, str]:
     return False, f"the full test matrix concluded {matrix}"
 
 
-def gh_command(run_id: str, attempt: str) -> list[str]:
-    """The `gh` invocation that lists a run's jobs in one attempt."""
-    return ["gh", "run", "view", run_id, "--attempt", attempt, "--json", "jobs"]
-
-
 def matrix_size(text: str) -> int:
     """The number of cells the matrix runs, the sum of its jobs' `cells`
     outputs as ci.yml writes them, `28+24`, or ListingError."""
@@ -213,50 +199,18 @@ def matrix_size(text: str) -> int:
     return sum(map(int, sizes))
 
 
-def parse_jobs(text: str) -> list[Job]:
-    """The jobs in `gh run view --json jobs` output, or ListingError.  A job
-    still running has no conclusion, which reads as the empty string."""
-    try:
-        data = json.loads(text)
-    except ValueError as exc:
-        raise ListingError(f"gh's output is not JSON ({exc}): {text[:200]!r}") from None
-    jobs = data.get("jobs") if isinstance(data, dict) else None
-    if not isinstance(jobs, list):
-        raise ListingError(f"gh's output holds no list of jobs: {text[:200]!r}")
-    out = []
-    for job in jobs:
-        if not (
-            isinstance(job, dict)
-            and isinstance(job.get("name"), str)
-            and isinstance(job.get("status"), str)
-            and isinstance(job.get("conclusion"), (str, type(None)))
-            and isinstance(job.get("steps"), (list, type(None)))
-        ):
-            raise ListingError(f"a job in the listing has no name, status and conclusion: {job!r:.200}")
-        steps = job.get("steps")
-        out.append(Job(job["name"], job["status"], job["conclusion"] or "",
-                       None if steps is None else len(steps)))
-    return out
-
-
-def gh_list_jobs(run_id: str, attempt: str) -> list[Job]:
-    """The jobs of the run `run_id`, in its attempt `attempt`, as `gh` lists
-    them, or ListingError."""
+def list_run_jobs(run_id: str, attempt: str, reads: Reads | None = None) -> list[Job]:
+    """The jobs of this repository's run `run_id`, in its attempt `attempt`,
+    or ListingError."""
     if not _NUMBER.fullmatch(run_id):
         raise ListingError(f"GITHUB_RUN_ID {run_id!r} is not a run's id")
     if not _NUMBER.fullmatch(attempt):
         raise ListingError(f"GITHUB_RUN_ATTEMPT {attempt!r} is not an attempt's number")
-    command = gh_command(run_id, attempt)
+    repository = os.environ.get("GITHUB_REPOSITORY", "")
     try:
-        result = subprocess.run(
-            command, capture_output=True, text=True, encoding="utf-8", check=False, timeout=TIMEOUT,
-        )
-    except (OSError, subprocess.SubprocessError) as exc:
-        raise ListingError(f"`{' '.join(command)}` did not run: {exc}") from None
-    if result.returncode != 0:
-        detail = result.stderr.strip() or f"exit status {result.returncode}"
-        raise ListingError(f"`{' '.join(command)}` failed: {detail}")
-    return parse_jobs(result.stdout)
+        return job_listing(reads or Reads(), f"repos/{repository}/actions/runs/{run_id}/attempts/{attempt}")
+    except ApiError as exc:
+        raise ListingError(str(exc)) from None
 
 
 def bare(name: str) -> str:
@@ -419,7 +373,7 @@ def gate(
 
 def main(list_jobs: Callable[[str, str], Sequence[Job]] | None = None) -> int:
     env = os.environ
-    read = gh_list_jobs if list_jobs is None else list_jobs
+    read = list_run_jobs if list_jobs is None else list_jobs
     verdict = gate(
         env.get("PLAN_RESULT", "<unset>"),
         env.get("RELEASE", "<unset>"),
@@ -441,9 +395,9 @@ def main(list_jobs: Callable[[str, str], Sequence[Job]] | None = None) -> int:
                 handle.write(f"watched={json.dumps(list(verdict.watched))}\n")
             if dropped:
                 handle.write(f"dropped={json.dumps(list(dropped))}\n")
-    print(verdict.why if verdict.passed else f"::error::{verdict.why}")
+    say("" if verdict.passed else "::error::", verdict.why)
     if verdict.watched:
-        print(f"::warning::watched cells that failed, which block nothing: {', '.join(verdict.watched)}")
+        say("::warning::watched cells that failed, which block nothing: ", ", ".join(verdict.watched))
     return 0 if verdict.passed else 1
 
 

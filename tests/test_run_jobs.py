@@ -1,0 +1,557 @@
+"""How a run is read from GitHub (scripts/run_jobs.py), through each script that reads one (#2148).
+
+The class is every call `matrix_rerun.py` and `matrix_gate.py` make, taken
+from their own runs: each page of the job listing, the annotations, the
+latest attempt, and the POST.  The instrument crosses each with every way a
+call fails and every count of failures up to past the limit, and holds the
+exit status, every line printed, the POSTs, the calls and the waits.  The
+census at the end holds that no other code asks GitHub for a run's jobs.
+
+Every test here runs on every pull request: the file carries no matrix marker.
+"""
+
+from __future__ import annotations
+
+import ast
+import itertools
+import json
+import re
+import subprocess
+import sys
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+
+from tests.test_matrix_gate import mg
+from tests.test_matrix_rerun import BASE, DROPPED_CELL, FIXTURES, _Api, _main, _posts, mr
+
+ROOT = Path(__file__).resolve().parent.parent
+SCRIPTS = ROOT / "scripts"
+WORKFLOWS = ROOT / ".github" / "workflows"
+rj: Any = sys.modules["run_jobs"]
+
+
+class _Clock:
+    """Time that only a wait or a call moves, so no test sleeps."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+        self.waits: list[float] = []
+
+    def __call__(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.waits.append(seconds)
+        self.now += seconds
+
+
+def test_repro_2148_a_listing_that_answers_502_twice_is_read_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    """29 December 2026: the listing answered 502, 502, and then the jobs."""
+    answers = _Api(BASE)
+    left = [2]
+
+    def api(*args: str) -> str:
+        if "/jobs?" in args[0] and left[0]:
+            left[0] -= 1
+            raise rj.ApiError(f"`gh api {' '.join(args)}` failed: gh: Server Error (HTTP 502)")
+        return answers(*args)
+
+    clock = _Clock()
+    monkeypatch.setattr("time.sleep", clock.sleep)
+    status = _main(tmp_path, monkeypatch, api, FIXTURES[BASE]["run"])
+    assert status == 0, capsys.readouterr().out
+    assert len(_posts(answers)) == 1
+
+
+#: What a line says of an answer the script itself could not read.
+ANSWERED = "answered, but "
+
+#: A workflow command in a message of GitHub's, which must start no line.
+HOSTILE = "\n::error::a\r\n::set-output name=x::y"
+FOLDED = " ::error::a ::set-output name=x::y"
+HTML = "<html>\nHTTP/1.1 502 Bad Gateway\n</html>"
+
+
+def _head(status: str) -> str:
+    """The headers `gh api --include` prints before a body, as text mode reads them."""
+    return f"HTTP/2.0 {status}\nContent-Type: application/json; charset=utf-8\nServer: github.com\n\n"
+
+
+PAGE_1 = _head("200 OK") + '{"id": 1, "name": "HTTP/2.0 404 Not Found"}\n\n'
+
+
+def _error(status: str, message: str, passing: bool, before: str = "") -> tuple[Any, bool, str]:
+    """An answer whose body is GitHub's JSON for an error."""
+    code = status[:3]
+    out = before + _head(status) + json.dumps({"message": message + HOSTILE})
+    return ((1, out, f"gh: {message}{HOSTILE} (HTTP {code})\n"), passing,
+            f"failed with HTTP {code}: gh: {message}{FOLDED} (HTTP {code})")
+
+
+def _unread(status: str, body: str, stderr: str, passing: bool) -> tuple[Any, bool, str]:
+    """An answer whose body `gh` could not read: its message has no status."""
+    return (1, _head(status) + body, stderr + "\n"), passing, f"failed with HTTP {status[:3]}: {stderr}"
+
+
+#: How one `gh` process fails: what it does, whether the failure passes, and
+#: what a line that reports it says after the call (its beginning, where the
+#: script read the body).  The output is what `gh` 2.87.2 gave for such an
+#: answer from a server on a local socket.
+NO_JSON = "invalid character '<' looking for beginning of value"
+REFUSED_CONNECTION = 'Get "https://api.github.com/x": dial tcp 127.0.0.1:9: connect: connection refused'
+KINDS: dict[str, tuple[Any, bool, str]] = {
+    "500": _error("500 Internal Server Error", "Server Error", True),
+    "502": _error("502 Bad Gateway", "Server Error", True),
+    "502 on the second page": _error("502 Bad Gateway", "Server Error", True, before=PAGE_1),
+    "502 whose message names 404": _error("502 Bad Gateway", "upstream said HTTP 404 (HTTP 404)", True),
+    "502 with an HTML page": _unread("502 Bad Gateway", "", NO_JSON, True),
+    "503 without a body": _unread("503 Service Unavailable", "", "unexpected end of JSON input", True),
+    "504": _error("504 Gateway Timeout", "Gateway Timeout", True),
+    "200 with an HTML page": _unread("200 OK", "", NO_JSON, True),
+    "200 cut short": _unread("200 OK", "", "unexpected EOF", True),
+    "no answer in time": (subprocess.TimeoutExpired(["gh"], rj.TIMEOUT), True,
+                          "gave no answer: Command '['gh']' timed out after 120 seconds"),
+    "no connection": ((1, "", REFUSED_CONNECTION + "\n"), True, f"failed: {REFUSED_CONNECTION}"),
+    "no status, a message that names 404": ((1, "", "proxy: HTTP 404 (HTTP 404)" + HOSTILE), True,
+                                            f"failed: proxy: HTTP 404 (HTTP 404){FOLDED}"),
+    "HTML for JSON": ((0, _head("200 OK") + "<html>", ""), True, ANSWERED),
+    "JSON cut short": ((0, _head("200 OK") + '{"id": 1, "na', ""), True, ANSWERED),
+    "400": _error("400 Bad Request", "Bad Request", False),
+    "401": _error("401 Unauthorized", "Bad credentials", False),
+    "403": _error("403 Forbidden", "Resource not accessible by integration", False),
+    "403 with an HTML page": _unread("403 Forbidden", "", NO_JSON, False),
+    "403 whose body holds a status line": _unread("403 Forbidden", HTML, "gh: HTTP 403", False),
+    "404": _error("404 Not Found", "Not Found", False),
+    "404 on the second page": _error("404 Not Found", "Not Found", False, before=PAGE_1),
+    "404 whose message names 502": _error("404 Not Found", "upstream said HTTP 502", False),
+    "422": _error("422 Unprocessable Entity", "Validation Failed", False),
+    "429": _error("429 Too Many Requests", "Too Many Requests", False),
+    "no token": ((4, "", "gh: set the GH_TOKEN environment variable"), False,
+                 "was not sent: gh: set the GH_TOKEN environment variable"),
+    "no gh": (FileNotFoundError(2, "No such file or directory"), False,
+              "did not run: [Errno 2] No such file or directory"),
+}
+
+SECOND = 999
+#: One of `main`'s calls: its arguments, and whether the POST went before it.
+Site = tuple[tuple[str, ...], bool]
+
+
+class _Gh:
+    """`subprocess.run` for `rj.gh`: the fixture with a second dropped cell,
+    where the first *count* calls of a site in *plan* fail as its kind does.
+    After a POST the run is at the next attempt when *took*."""
+
+    def __init__(self, clock: _Clock, plan: dict[Site, tuple[str, int]], took: bool, extra: int = 1) -> None:
+        self.api = _Api(BASE)
+        (cell,) = [job for job in self.api.fixture["jobs"] if job["name"] == DROPPED_CELL]
+        new = {SECOND + n: f"CI / test (windows-2025-vs2026, 3.14, part {n + 1}/{extra})" for n in range(extra)}
+        notes = self.api.fixture["annotations"][str(cell["id"])]
+        self.api.fixture = {
+            **self.api.fixture,
+            "jobs": [*self.api.fixture["jobs"], *({**cell, "id": n, "name": name} for n, name in new.items())],
+            "annotations": {**self.api.fixture["annotations"], **{str(n): notes for n in new}},
+        }
+        self.clock, self.plan, self.took = clock, plan, took
+        self.takes = 0.0
+        self.calls: list[Site] = []
+
+    def __call__(self, command: list[str], **options: Any) -> subprocess.CompletedProcess[str]:
+        assert command[:3] == ["gh", "api", "--include"], command
+        assert options["errors"] == "replace"  # a byte that is no text must not hide the status
+        args = tuple(command[3:])
+        site = (args, any("POST" in call for call, _posted in self.calls))
+        self.calls.append(site)
+        if "POST" in args and self.took:
+            self.api.latest += 1
+        kind, count = self.plan.get(site, ("", 0))
+        if self.calls.count(site) > count:
+            self.clock.now += self.takes
+            first, _, rest = self.api(*args).partition("\n")  # two pages, where there are two lines
+            pages = [first, rest] if rest else [first]  # of the annotations, which `gh` pages itself
+            return subprocess.CompletedProcess(command, 0, "\n".join(_head("200 OK") + page + "\n" for page in pages), "")
+        failure = KINDS[kind][0]
+        if isinstance(failure, Exception):
+            self.clock.now += rj.TIMEOUT if isinstance(failure, subprocess.TimeoutExpired) else 0
+            raise failure
+        return subprocess.CompletedProcess(command, *failure)
+
+
+def _rerun(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, gh: _Gh) -> int:
+    """scripts/matrix_rerun.py on the fixture's run."""
+    monkeypatch.setattr(subprocess, "run", gh)
+    return _main(tmp_path, monkeypatch, rj.gh, FIXTURES[BASE]["run"], gh.clock)
+
+
+def _gate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, gh: _Gh) -> int:
+    """scripts/matrix_gate.py on the fixture's run, every job of it green."""
+    gh.api.fixture = {**gh.api.fixture, "jobs": [{**job, "conclusion": "success"} for job in gh.api.fixture["jobs"]]}
+    cells = sum(bool(mg.CELL.fullmatch(mg.bare(job["name"]))) for job in gh.api.fixture["jobs"])
+    run = FIXTURES[BASE]["run"]
+    for name, value in {
+        "PLAN_RESULT": "success", "RELEASE": "true", "TEST_RESULT": "success", "MACOS_RESULT": "success",
+        "MATRIX_CELLS": str(cells), "GITHUB_RUN_ID": str(run["id"]), "GITHUB_REPOSITORY": "aallan/vera",
+        "GITHUB_RUN_ATTEMPT": str(run["run_attempt"]), "GITHUB_OUTPUT": str(tmp_path / "output"),
+    }.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(subprocess, "run", gh)
+    return int(mg.main(lambda run_id, attempt: mg.list_run_jobs(
+        run_id, attempt, rj.Reads(rj.gh, gh.clock.sleep, gh.clock),
+    )))
+
+
+Drive = Callable[[Path, pytest.MonkeyPatch, Any], int]
+PROGRAMS: dict[str, Drive] = {"matrix_rerun.py": _rerun, "matrix_gate.py": _gate}
+
+
+def _sites(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, drive: Drive = _rerun) -> list[Site]:
+    """Every call the script makes, from a run where all answer and one
+    whose POSTs lose their answer."""
+    answered = _Gh(_Clock(), {}, True)
+    drive(tmp_path, monkeypatch, answered)
+    posts = [site for site in answered.calls if "POST" in site[0]]
+    lost = _Gh(_Clock(), {post: ("502", 1) for post in posts}, True)
+    drive(tmp_path, monkeypatch, lost)
+    return list(dict.fromkeys([*answered.calls, *lost.calls]))
+
+
+def _post(sites: list[Site]) -> Site | None:
+    """The script's one POST, or None."""
+    posts = [site for site in sites if "POST" in site[0]]
+    assert len(posts) <= 1, posts
+    return posts[0] if posts else None
+
+
+UNREAD = "::error::the run cannot be read, so it is left alone: "
+UNGATED = (
+    "::error::the run's job listing cannot be read, so whether every cell of the full test matrix"
+    " passed is not known: "
+)
+PASSED = "the full test matrix ran and every blocking cell passed in this attempt of the run: "
+STARTED = "Re-running the failed jobs of attempt 1: "
+REFUSED = "::error::the re-run was not started: "
+TOOK = "The run is at attempt 2 now, though the request failed: "
+UNMOVED = "::error::the run is still at attempt 1, and the request is not made twice: "
+UNKNOWN = "::error::the re-run may not have started: "
+
+
+def _reported(site: Site, kind: str) -> str:
+    """The pattern of what a line says of the site's failure."""
+    said = KINDS[kind][2]
+    return re.escape(f"`gh api {' '.join(site[0])}` {said}") + (".+" if said == ANSWERED else "")
+
+
+def _must(site: Site, post: Site | None, kind: str, count: int, took: bool) -> tuple[int, list[str], int, int, int]:
+    """What the script must do, written out: the exit status, the pattern of each
+    line it prints, the POSTs, the calls of the site, and the waits."""
+    process, passing, _said = KINDS[kind]
+    why, after = _reported(site, kind), site[1]
+    unread, ended = (UNGATED, PASSED) if post is None else (UNREAD, STARTED)
+    started = re.escape(ended) + ".+"
+    if site == post:
+        if count == 0 or (isinstance(process, tuple) and process[0] == 0):  # its body is not read
+            return 0, [started], 1, 1, 0
+        if not passing:
+            return 1, [started, re.escape(REFUSED) + why], 1, 1, 0
+        return int(not took), [started, re.escape(TOOK if took else UNMOVED) + why], 1, 1, 1
+    calls = 1 if count and not passing else min(count + 1, rj.TRIES)
+    retries = [
+        re.escape(f"Read {n} of at most {rj.TRIES} failed, and is made again in {rj.WAIT} seconds: ") + why
+        for n in range(1, calls)
+    ]
+    failed = count > 0 and not passing or count >= rj.TRIES
+    end = why + (re.escape(f" (read {rj.TRIES} times)") if passing else "")
+    if not after:
+        if failed:
+            return 1, [*retries, re.escape(unread) + end], 0, calls, len(retries)
+        return 0, [*retries, started], int(post is not None), calls, len(retries)
+    assert post is not None
+    lost = _reported(post, "502")
+    if failed:
+        last = re.escape(UNKNOWN) + lost + "; then " + end
+    else:
+        last = re.escape(TOOK if took else UNMOVED) + lost
+    return int(failed or not took), [started, *retries, last], 1, calls, 1 + len(retries)
+
+
+@pytest.mark.parametrize("program", PROGRAMS)
+def test_every_call_over_every_failure_and_count(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], program: str,
+) -> None:
+    """The class of #2148: every call a script makes x every way it fails x
+    how many times x, once the POST has gone, whether it took."""
+    drive = PROGRAMS[program]
+    sites = _sites(tmp_path, monkeypatch, drive)
+    post = _post(sites)
+    # Each kind of call is there, so no part of the matrix is empty.
+    assert sum("/jobs?" in site[0][0] for site in sites) >= 2, sites
+    if program == "matrix_rerun.py":
+        assert post and any(site[1] for site in sites)
+        assert sum("check-runs" in " ".join(site[0]) for site in sites) == 2, sites
+    wrong = []
+    for site, kind, count in itertools.product(sites, KINDS, range(rj.TRIES + 2)):
+        for took in (True, False) if site == post or site[1] else (True,):
+            plan = {site: (kind, count)}
+            if site[1] and post:
+                plan[post] = ("502", 1)
+            gh = _Gh(_Clock(), plan, took)
+            capsys.readouterr()
+            status = drive(tmp_path, monkeypatch, gh)
+            printed = capsys.readouterr().out.splitlines()
+            must_status, lines, *must = _must(site, post, kind, count, took)
+            did = [sum("POST" in args for args, _posted in gh.calls), gh.calls.count(site), len(gh.clock.waits)]
+            same = len(printed) == len(lines) and all(map(re.fullmatch, lines, printed))
+            if status != must_status or did != must or not same or set(gh.clock.waits) - {rj.WAIT}:
+                wrong.append((site, kind, count, took, status, did, printed, must_status, must, lines))
+    assert not wrong, f"{len(wrong)} cells, the first: {wrong[:2]}"
+
+
+@pytest.mark.parametrize("program", PROGRAMS)
+def test_a_listing_with_an_unreadable_job_is_read_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, program: str,
+) -> None:
+    """JSON that is not a page of jobs is not the JSON asked for."""
+    ok = {"id": 1, "name": "x", "status": "completed", "conclusion": None, "steps": []}
+    bodies = [
+        "[]", "{}", "null", '{"total_count": 1, "jobs": {}}', '{"total_count": 1, "jobs": [null]}',
+        *(json.dumps({"total_count": total, "jobs": [ok]}) for total in (None, "1", True, -1, 1.0)),
+        *(json.dumps({"total_count": 1, "jobs": [{**ok, key: value}]}) for key, value in (
+            ("name", 1), ("name", None), ("status", None), ("conclusion", 0), ("steps", 3), ("id", None),
+            ("id", True), ("started_at", 5),
+        )),
+    ]
+    listings = [site for site in _sites(tmp_path, monkeypatch, PROGRAMS[program]) if "/jobs?" in site[0][0]]
+    for listing, text in itertools.product(listings, bodies):
+        monkeypatch.setitem(KINDS, "another shape", ((0, _head("200 OK") + text + "\n", ""), True, ""))
+        gh = _Gh(_Clock(), {listing: ("another shape", 1)}, True)
+        assert PROGRAMS[program](tmp_path, monkeypatch, gh) == 0, (listing, text)
+        assert gh.calls.count(listing) == 2, (listing, text)
+
+
+def test_what_a_job_says_is_kept() -> None:
+    """The REST listing's fields, each in its place: the gate's "never
+    started" and the re-run's "dropped" are read from two of them."""
+    job = {"id": 7, "name": "a", "status": "completed", "conclusion": "cancelled", "steps": [],
+           "started_at": "2026-12-30T00:00:00Z", "completed_at": "2026-12-30T00:01:00Z"}
+    running = {"id": 8, "name": "b", "status": "in_progress", "conclusion": None, "steps": [{}, {}]}
+    bare = {"id": 9, "name": "c", "status": "queued"}
+    page = rj.parse_page(json.dumps({"total_count": 71, "jobs": [job, running, bare]}))
+    assert page == (71, [
+        ("a", "completed", "cancelled", 0, 7, "2026-12-30T00:00:00Z", "2026-12-30T00:01:00Z"),
+        ("b", "in_progress", "", 2, 8, "", ""),
+        ("c", "queued", "", None, 9, "", ""),
+    ])
+    assert mg.is_unstarted(page.jobs[0]) and not mg.is_unstarted(page.jobs[1])
+
+
+@pytest.mark.parametrize("jobs", [0, 1, 19, 20, 21, 40, 71])
+def test_a_listing_is_asked_for_in_as_many_pages_as_it_has(jobs: int) -> None:
+    rows = [{"id": n + 1, "name": str(n), "status": "completed"} for n in range(jobs)]
+    asked: list[str] = []
+
+    def api(path: str, *_filter: str) -> str:
+        asked.append(path)
+        page = int(path.rpartition("=")[2])
+        return json.dumps({"total_count": jobs, "jobs": rows[(page - 1) * rj.PAGE:page * rj.PAGE]})
+
+    listed = rj.job_listing(rj.Reads(api, _Clock().sleep, _Clock()), "repos/o/r/actions/runs/1")
+    assert [job.name for job in listed] == [str(n) for n in range(jobs)]
+    assert asked == [
+        f"repos/o/r/actions/runs/1/jobs?per_page={rj.PAGE}&page={n}" for n in range(1, max(1, -(-jobs // rj.PAGE)) + 1)
+    ]
+
+
+def test_a_listing_whose_total_changes_between_pages_is_read_again() -> None:
+    """A page that says 22 beside one that says 21, the jobs held being 21."""
+    rows = [{"id": n + 1, "name": str(n), "status": "completed"} for n in range(21)]
+    times = {1: 0, 2: 0}
+
+    def api(path: str, *_filter: str) -> str:
+        page = int(path.rpartition("=")[2])
+        times[page] += 1
+        total = 22 if page == 2 and times[page] == 1 else 21
+        return json.dumps({"total_count": total, "jobs": rows[(page - 1) * rj.PAGE:page * rj.PAGE]})
+
+    clock = _Clock()
+    assert len(rj.job_listing(rj.Reads(api, clock.sleep, clock), "repos/o/r/actions/runs/1")) == 21
+    assert times == {1: 2, 2: 2} and clock.waits == [rj.WAIT]
+
+
+def test_a_page_that_never_answers_is_not_read_for_every_try_of_the_listing() -> None:
+    """The tries of a page and of the listing do not multiply."""
+    asked = []
+
+    def api(*args: str) -> str:
+        asked.append(args)
+        raise rj.ApiError("HTTP 502", 502)
+
+    clock = _Clock()
+    with pytest.raises(rj.ApiError, match=rf"HTTP 502 \(read {rj.TRIES} times\)$"):
+        rj.job_listing(rj.Reads(api, clock.sleep, clock), "repos/o/r/actions/runs/1")
+    assert len(asked) == rj.TRIES
+
+
+# ---------------------------------------------------------------------------
+# The one reader
+# ---------------------------------------------------------------------------
+
+
+def _strings(tree: ast.AST) -> list[str]:
+    """The strings code uses: every one but the docstrings."""
+    prose = {
+        id(node.value) for node in ast.walk(tree)
+        if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant)
+    }
+    return [
+        node.value for node in ast.walk(tree)
+        if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in prose
+    ]
+
+
+def _lists_jobs(strings: list[str]) -> bool:
+    """Whether strings ask GitHub for a run's jobs: the REST path, or `gh run
+    view` with its `jobs` field."""
+    return any(re.search(r"/jobs(\?|$)", text) for text in strings) or (
+        "view" in strings and any(re.fullmatch(r"(\w+,)*jobs(,\w+)*", text) for text in strings)
+    )
+
+
+def test_the_census_sees_each_way_a_script_listed_a_run_s_jobs() -> None:
+    """The three ways the scripts had before there was one reader."""
+    for code in (
+        'command = ["gh", "run", "view", run_id, "--attempt", attempt, "--json", "jobs"]',
+        'api("--paginate", f"{base}/attempts/{attempt}/jobs?per_page=100", "--jq", ".jobs[]")',
+        'get(_github(f"actions/runs/{run_id}/jobs", ("per_page", 100), ("page", page)))',
+    ):
+        assert _lists_jobs(_strings(ast.parse(code))), code
+
+
+def test_one_script_lists_a_run_s_jobs() -> None:
+    """Every script and workflow in the tree: a listing read beside the
+    reader has none of its page size, its count or its tries."""
+    readers = [
+        path.name for path in sorted(SCRIPTS.rglob("*.py"))
+        if _lists_jobs(_strings(ast.parse(path.read_text(encoding="utf-8"))))
+    ]
+    assert readers == ["run_jobs.py"]
+    for path in sorted(WORKFLOWS.glob("*.yml")):
+        text = path.read_text(encoding="utf-8")
+        assert not re.search(r"listJobsForWorkflowRun|/jobs\?|gh run view", text), path.name
+
+
+def test_a_call_goes_to_the_api_in_two_places() -> None:
+    """The one read, in `Reads.read`, and the POST: a read made beside them
+    would have no second try and no cell above.  The list is written out
+    because a person must decide of a third place whether it may be tried
+    again.  Every line is printed by `say`, which folds what GitHub said."""
+    calls, prints = [], []
+    for name in ("run_jobs.py", *PROGRAMS):
+        tree = ast.parse((SCRIPTS / name).read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call):
+                called = ast.unparse(node.func)
+                if called in ("api", "self._api", "gh", "subprocess.run"):
+                    calls.append((name, called, " ".join(ast.unparse(arg) for arg in node.args[:2])))
+                if called == "print":
+                    prints.append((name, ast.unparse(node.args[0])))
+    assert calls == [
+        ("run_jobs.py", "subprocess.run", "['gh', 'api', '--include', *args]"),
+        ("run_jobs.py", "self._api", "*args"),
+        ("matrix_rerun.py", "api", "'--method' 'POST'"),
+    ]
+    assert prints == [("run_jobs.py", "prefix + re.sub('[\\\\r\\\\n]+', ' ', text)")]
+
+
+# ---------------------------------------------------------------------------
+# How long the reads take
+# ---------------------------------------------------------------------------
+
+
+def test_a_re_run_started_during_the_reads_is_seen(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The tries can take minutes, so the latest attempt is read after them:
+    a re-run a person started meanwhile is not asked for again."""
+    gh = _Gh(_Clock(), {}, True)
+    answer = gh.api.__call__
+
+    def api(*args: str) -> str:
+        text = answer(*args)
+        if "check-runs" in args[1]:
+            gh.api.latest = 2
+        return text
+
+    assert _main(tmp_path, monkeypatch, api, FIXTURES[BASE]["run"]) == 0
+    assert _posts(gh.api) == []
+
+
+def _job_limit(workflow: str, job: str) -> int:
+    """The seconds a workflow's job may run; GitHub's own limit is 360
+    minutes where the job sets none."""
+    jobs = yaml.safe_load((WORKFLOWS / workflow).read_text(encoding="utf-8"))["jobs"]
+    return int(jobs[job].get("timeout-minutes", 360)) * 60
+
+
+def test_the_worst_case_is_reached_and_not_passed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The slowest run there is: reads that answer as late as they may until
+    the last one starts on the budget's last second, a POST that answers
+    nothing, and a read after it that never answers."""
+    assert rj.BUDGET % rj.TIMEOUT == 0
+    slow = "no answer in time"
+    fill = rj.BUDGET // rj.TIMEOUT + 1
+
+    def reads_with(extra: int) -> int:
+        gh = _Gh(_Clock(), {}, True, extra=extra)
+        _rerun(tmp_path, monkeypatch, gh)
+        return sum("POST" not in args for args, _posted in gh.calls)
+
+    # Each more dropped job is a read more, so jobs bring the reads before
+    # the POST to the number that fills the budget.
+    extra = next(n for n in range(1, fill + 1) if reads_with(n) == fill)
+    sites = _sites(tmp_path, monkeypatch)
+    gh = _Gh(_Clock(), {site: (slow, 99) for site in sites if "POST" in site[0] or site[1]}, False, extra=extra)
+    gh.takes = rj.TIMEOUT
+    assert _rerun(tmp_path, monkeypatch, gh) == 1
+    # The figures are written out here and in the docstrings because a person
+    # must look at a change that makes a script take longer.
+    assert gh.clock.now == mr.WORST_CASE == 3160
+    assert "3,160 seconds" in mr.__doc__
+    assert mr.WORST_CASE < _job_limit("matrix-rerun.yml", "rerun") / 2
+
+
+def test_the_gate_s_reads_end_inside_its_job_s_limit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The budget is one over all the pages: a listing of 32 slow pages ends
+    at the limit the docstrings state."""
+    gh = _Gh(_Clock(), {}, True, extra=600)
+    gh.takes = rj.TIMEOUT
+    assert _gate(tmp_path, monkeypatch, gh) == 1
+    assert gh.clock.now == rj.LONGEST == 1920
+    assert "1,920 seconds" in rj.__doc__ and "1,920 seconds" in mg.__doc__
+    assert rj.LONGEST < _job_limit("ci.yml", "matrix-gate") / 2
+
+
+@pytest.mark.parametrize("failing", [0, 1, 7])
+def test_the_budget_ends_the_reads_of_many_jobs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], failing: int,
+) -> None:
+    """200 dropped jobs whose reads are slow, or time out and then answer:
+    no read starts past the budget, and the run is left alone."""
+    gh = _Gh(_Clock(), {}, True, extra=200)
+    gh.takes = rj.TIMEOUT
+    base = "repos/aallan/vera/check-runs"
+    for n in range(200):
+        site = (("--paginate", f"{base}/{SECOND + n}/annotations", "--jq", ".[]"), False)
+        gh.plan[site] = ("no answer in time", failing)
+    assert _rerun(tmp_path, monkeypatch, gh) == 1
+    assert not any("POST" in args for args, _posted in gh.calls)
+    assert rj.BUDGET - rj.WAIT <= gh.clock.now <= rj.BUDGET + rj.TIMEOUT
+    last, tried = capsys.readouterr().out.splitlines()[-1], gh.calls.count(gh.calls[-1])
+    if tried <= failing:
+        assert last.startswith(UNREAD) and last.endswith(f"timed out after {rj.TIMEOUT} seconds (read {tried} times)")
+    else:
+        assert re.fullmatch(re.escape(UNREAD + f"the reads have taken {rj.BUDGET} seconds, and `gh api ")
+                            + ".+` is still to make", last), last
