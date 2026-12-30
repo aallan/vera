@@ -25,7 +25,7 @@ import pytest
 
 from vera.codegen.api import WasmTrapError
 from tests import pipeline
-from tests.node_helpers import needs_node, node_command, run_harness
+from tests.node_helpers import fn_call, needs_node, node_command, run_harness
 
 # ---------------------------------------------------------------------------
 # Paths
@@ -107,7 +107,7 @@ def _run_node(
     wasm_path: Path,
     *,
     fn: str | None = None,
-    fn_args: list[str] | None = None,
+    call: list[str] | None = None,
     stdin: str | bytes | None = None,
     prompts: list[str | None] | None = None,
     args: str | None = None,
@@ -116,16 +116,18 @@ def _run_node(
     """Execute a .wasm module via the Node.js harness, returning parsed JSON.
     *stdin* reaches the program in a file, as its bytes (a ``str`` as its
     UTF-8 encoding), through :func:`run_harness`, and *prompts* are the
-    answers its stand-in for ``prompt()`` gives, a ``None`` a cancel."""
+    answers its stand-in for ``prompt()`` gives, a ``None`` a cancel.
+    *call* is what :func:`fn_call` gives for a function called with
+    arguments."""
     options: list[str] = []
+    if call is not None:
+        options += call
     if fn:
         options += ["--fn", fn]
     if args is not None:
         options += ["--args", args]
     if env is not None:
         options += ["--env", env]
-    if fn_args:
-        options += ["--", *fn_args]
 
     proc = run_harness(
         wasm_path, *options, stdin=stdin, prompts=prompts,
@@ -320,7 +322,8 @@ def test_return_value_parity(
     wasm_path, result = _compile_file(path, tmp_path)
 
     py_result = _run_python(result, fn_name=fn_name, args=int_args or None)
-    node_result = _run_node(wasm_path, fn=fn_name, fn_args=str_args or None)
+    node_result = _run_node(
+        wasm_path, call=fn_call(wasm_path, result, fn_name, raw_args=str_args))
 
     # Python returns int for i64, Node.js may return BigInt serialized as Number
     py_value = py_result.value
@@ -1917,7 +1920,8 @@ class TestBrowserContracts:
             py_error = str(exc)
             py_kind = exc.kind
 
-        node_result = _run_node(wasm_path, fn="safe_divide", fn_args=["0", "5"])
+        node_result = _run_node(
+            wasm_path, call=fn_call(wasm_path, result, "safe_divide", [0, 5]))
 
         # Both should have errors (contract violation).  The kind is pinned
         # so an unrelated Python-side trap cannot pass for parity.
@@ -1954,7 +1958,8 @@ class TestBrowserContracts:
             py_kind = exc.kind
 
         node_result = _run_node(
-            wasm_path, fn="add", fn_args=["9223372036854775807", "1"],
+            wasm_path,
+            call=fn_call(wasm_path, result, "add", [9223372036854775807, 1]),
         )
 
         assert py_error is not None, "Python should trap on overflow"
@@ -1969,7 +1974,8 @@ class TestBrowserContracts:
 
         # Companion no-trap: a safe sum returns cleanly in Node — proving the
         # trap above is the guard firing, not the bundle failing to instantiate.
-        safe = _run_node(wasm_path, fn="add", fn_args=["10", "5"])
+        safe = _run_node(
+            wasm_path, call=fn_call(wasm_path, result, "add", [10, 5]))
         assert safe["error"] is None, safe
         assert safe["value"] == 15, safe
 
@@ -2002,7 +2008,8 @@ class TestBrowserContracts:
             py_error = str(exc)
             py_kind = exc.kind
 
-        node_result = _run_node(wasm_path, fn="narrow", fn_args=["-5"])
+        node_result = _run_node(
+            wasm_path, call=fn_call(wasm_path, result, "narrow", [-5]))
 
         assert py_error is not None, "Python should trap on the narrowing"
         assert py_kind == "nat_guard", py_kind
@@ -2016,7 +2023,8 @@ class TestBrowserContracts:
         # the trap above is the guard firing rather than the bundle failing
         # to instantiate — the LinkError this cell exists to catch would take
         # BOTH runs down and would otherwise read as a guard that works.
-        safe = _run_node(wasm_path, fn="narrow", fn_args=["7"])
+        safe = _run_node(
+            wasm_path, call=fn_call(wasm_path, result, "narrow", [7]))
         assert safe["error"] is None, safe
         assert safe["value"] == 7, safe
 
@@ -2202,8 +2210,12 @@ public fn main(@Unit -> @Int)
   alloc(41)
 }
 """
-        wasm_path, exports = _compile_vera(source, tmp_path)
-        node_result = _run_node(wasm_path, fn="alloc", fn_args=["5"])
+        vera_file = tmp_path / "alloc.vera"
+        vera_file.write_text(source, encoding="utf-8")
+        wasm_path, result = _compile_file(vera_file, tmp_path)
+        exports = result.exports
+        node_result = _run_node(
+            wasm_path, call=fn_call(wasm_path, result, "alloc", [5]))
 
         assert sorted(node_result["exports"]) == sorted(exports)
         assert sorted(exports) == ["alloc", "main"]

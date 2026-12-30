@@ -579,7 +579,22 @@ Arguments are passed to the WASM function as typed values:
 - `Bool` / `Byte` arguments → `i32` values
 - `Float64` arguments → `f64` values
 
-The CLI (`vera run file.vera --fn f -- 42 3.14`) parses string arguments to the appropriate types using the function's WASM signature. Integer arguments become `i64`; decimal arguments become `f64`; `true`/`false` (case-insensitive) become `i32` for `Bool` parameters; String arguments are allocated in WASM linear memory and passed as `(ptr, len)` pairs; `Byte` arguments are parsed as integers 0–255.
+The command line (`vera run file.vera --fn f -- 42 3.14`) gives each argument as text, one for each parameter that holds a value (a `Unit` parameter takes none). A call given another number of arguments is refused with `E909`, which states how many the declared parameters take: a `String` is one argument, though it is passed as two WASM values. An argument is read by its parameter's declared type, with aliases resolved, and text for a number or a `Bool` is read by the language's own parsing function (§9.6.15), so the command line accepts exactly the text that function accepts, the ASCII white space it strips included:
+
+| Parameter type | How the argument is read |
+|---|---|
+| `Int` | `parse_int` |
+| `Nat` | `parse_nat` |
+| `Byte` | `parse_int`, then held to 0 to 255 |
+| `Float64` | `parse_float64` |
+| `Bool` | `parse_bool`: `true` or `false`, in lower case |
+| `String` | the text itself |
+
+A refinement of one of these is read as its base type, and the function's own entry check holds the value to the predicate.
+
+Text the parsing function gives an `Err` for is refused with `E909`, before the function runs. So `1_000`, `0x10` and `TRUE` are refused, and so is a decimal whose nearest `Float64` is not finite, such as `1e400`. §9.6.15 has no spelling for an infinity or a NaN, so the command line has none either.
+
+A parameter of any other type (an `Array`, a `Tuple`, a `Map`, an `Option` or another data type, a function) has no text form here, and the call is refused with `E909`, whatever the argument. Call such a function from a `main` that builds the value.
 
 ### 12.6.3 Return Value Extraction
 

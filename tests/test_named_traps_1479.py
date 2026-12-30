@@ -50,7 +50,8 @@ import pytest
 from tests.guard_emitter_scan import codegen_sources
 from tests import pipeline
 from tests.node_helpers import (
-    HAS_EXNREF, NEEDS_NODE_REASON, harness_command, needs_node, run_harness,
+    HAS_EXNREF, NEEDS_NODE_REASON, fn_call, harness_command, needs_node,
+    run_harness,
 )
 from tests.test_browser import _run_node
 from vera.checker import typecheck_with_artifacts
@@ -1476,8 +1477,8 @@ def test_the_browser_names_an_exception_leaving_an_entry_point(
     wasm = tmp_path / "escape.wasm"
     wasm.write_bytes(result.wasm_bytes)
     assert _NODE is not None
-    out = _NODE(wasm, fn=entry,
-                fn_args=[str(ESCAPES[case][2])] if entry == "f" else None)
+    args = [ESCAPES[case][2]] if entry == "f" else []
+    out = _NODE(wasm, call=fn_call(wasm, result, entry, args))
     _assert_escape(case, entry, out["trapKind"], out["error"], out["fix"])
 
 

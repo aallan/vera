@@ -57,9 +57,10 @@ import pytest
 
 from tests import pipeline
 from tests.node_helpers import (
-    EXNREF_FLAG, HAS_EXNREF, NEEDS_NODE_REASON, harness_command, needs_node,
-    node_command,
+    EXNREF_FLAG, HAS_EXNREF, NEEDS_NODE_REASON, fn_call, harness_command,
+    needs_node, node_command,
 )
+from vera.codegen import CompileResult
 from vera.wasm import helpers
 
 pytestmark = pytest.mark.matrix(decides=[
@@ -371,12 +372,12 @@ def _compile(src: str, chunk: int, eager: bool,
     return compiled
 
 
-def _run_node(wasm_bytes: bytes, tmp_path: Path, fn: str = "main",
-              fn_args: tuple[str, ...] = ()) -> dict[str, object]:
+def _run_node(result: CompileResult, tmp_path: Path, fn: str = "main",
+              fn_args: tuple[int, ...] = ()) -> dict[str, object]:
     wasm = tmp_path / "chunks.wasm"
-    wasm.write_bytes(wasm_bytes)
-    cmd = harness_command(wasm, "--fn", fn, "--args", ",".join(ARGS),
-                          *(["--", *fn_args] if fn_args else []))
+    wasm.write_bytes(result.wasm_bytes)
+    cmd = harness_command(wasm, *fn_call(wasm, result, fn, fn_args),
+                          "--args", ",".join(ARGS))
     proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8",
                           timeout=300, check=False)
     try:
@@ -394,7 +395,7 @@ def _value(shape: str, host: str, chunk: int, eager: bool,
         assert ran.trap is None, (ran.trap.kind, str(ran.trap)[:300])
         return ran.execution.value
     if host == "node":
-        out = _run_node(result.wasm_bytes, tmp_path)
+        out = _run_node(result, tmp_path)
         assert out["error"] is None, out
         return out["value"]
     from vera.runtime.wasi_host import execute_wasi_p2
@@ -665,9 +666,9 @@ def _native(target: object, fn: str, **kw: object) -> Callable[[int], tuple[obje
     return run_one
 
 
-def _node(wasm: bytes, tmp_path: Path, fn: str) -> Callable[[int], tuple[object, str | None]]:
+def _node(result: CompileResult, tmp_path: Path, fn: str) -> Callable[[int], tuple[object, str | None]]:
     def run_one(n: int) -> tuple[object, str | None]:
-        out = _run_node(wasm, tmp_path, fn, (str(n),))
+        out = _run_node(result, tmp_path, fn, (n,))
         if out["error"] is not None:
             return out, str(out.get("trapKind"))
         return out["value"], None
@@ -708,8 +709,8 @@ def test_repro_1719_past_the_call_stack_is_stack_exhausted_natively() -> None:
 def test_repro_1719_past_the_old_bound_and_the_call_stack_in_node(
         tmp_path: Path) -> None:
     result = pipeline.compile(_ISSUE, file="issue.vera").result
-    _assert_past_the_old_bound(_node(result.wasm_bytes, tmp_path, "depth"), lambda n: n)
-    out = _run_node(result.wasm_bytes, tmp_path, "depth", (str(PAST_THE_CALL_STACK),))
+    _assert_past_the_old_bound(_node(result, tmp_path, "depth"), lambda n: n)
+    out = _run_node(result, tmp_path, "depth", (PAST_THE_CALL_STACK,))
     assert out["trapKind"] == "stack_exhausted", out
 
 
@@ -735,7 +736,7 @@ public fn main(@Unit -> @Nat)
     elif route == "node":
         if not HAS_EXNREF:
             pytest.skip(NEEDS_NODE_REASON)
-        out = _run_node(result.wasm_bytes, tmp_path)
+        out = _run_node(result, tmp_path)
         assert out["error"] is None, out
         value = out["value"]
     else:

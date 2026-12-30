@@ -2286,9 +2286,8 @@ class CodeGenerator(
         # #305: Pass-1 signatures for USER fns whose params/return
         # reference prelude ADTs (Request/Response/Json/HtmlNode) were
         # computed before the prelude registered those layouts, so they
-        # recorded "unsupported" — leaving fn_param_types stale even
-        # though the function compiles fine in Pass 2 (the serve
-        # driver's handler validation reads fn_param_types).
+        # recorded "unsupported", though the function compiles fine in
+        # Pass 2.
         # Re-register exactly those now that the layouts exist
         # (_register_fn is overwrite-idempotent).
         for tld in program.declarations:
@@ -2806,20 +2805,18 @@ class CodeGenerator(
                 diagnostics=self.diagnostics,
             )
 
-        fn_param_types = {
-            name: [t for t in params if t is not None]
-            for name, (params, _) in self._fn_sigs.items()
-        }
-        fn_param_nat = {
-            name: [bool(nat) for t, nat in zip(
-                params, self._fn_nat_params.get(name, ())) if t is not None]
-            for name, (params, _) in self._fn_sigs.items()
-        }
-        fn_param_byte = {
-            name: [bool(byte) for t, byte in zip(
-                params, self._fn_byte_params.get(name, ())) if t is not None]
-            for name, (params, _) in self._fn_sigs.items()
-        }
+        # Each exported function's parameter types, off the typed program: a
+        # clone's are its template's at its instance.
+        fn_params: dict[str, tuple[Type, ...]] = {}
+        for fn in (*(tld.decl for tld in program.declarations), *mono_decls):
+            if isinstance(fn, ast.FnDecl) and fn.name in exports:
+                types = [self._typed.semantic_type(p) for p in fn.params]
+                known = tuple(t for t in types if t is not None)
+                if len(known) != len(types):
+                    raise CodegenInvariantError(
+                        f"the typed program has no type for a parameter of "
+                        f"the exported function '{fn.name}'")
+                fn_params[fn.name] = known
         # Collect functions whose Vera return type resolves to `String`
         # so `execute()` can decode their (ptr, len) pair back into a
         # str.  Walks the AST rather than using `_fn_sigs` because
@@ -2838,9 +2835,7 @@ class CodeGenerator(
             wasm_bytes=bytes(wasm_bytes),
             exports=exports,
             diagnostics=self.diagnostics,
-            fn_param_types=fn_param_types,
-            fn_param_nat=fn_param_nat,
-            fn_param_byte=fn_param_byte,
+            fn_params=fn_params,
             fn_string_returns=fn_string_returns,
             handler=self._typed.handler,
             adt_layouts={

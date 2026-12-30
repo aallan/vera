@@ -150,9 +150,6 @@ class TestResult:
 # Types we can encode in Z3 for input generation
 _Z3_SUPPORTED = {INT, NAT, BOOL, BYTE, STRING, FLOAT64}
 
-# Types that require the raw_args calling convention (String uses i32_pair ABI)
-_NEEDS_RAW = {STRING, FLOAT64}
-
 # Verifier-error codes that cause a function to be classified as
 # ``"failed"`` rather than ``"verified"`` / ``"tier3"`` / ``"skipped"``.
 # Private — ``vera/cli.py`` no longer needs this set directly; the
@@ -2374,9 +2371,6 @@ def _run_trials(
     """
     from vera.codegen import execute
 
-    # String uses i32_pair ABI (two WASM params); Float64 has string→float
-    # parsing. Both require the raw_args calling convention.
-    needs_raw = any(base_type(pt) in _NEEDS_RAW for pt in param_types)
     scope = fn_slot_scope(alias_env, decl.forall_vars)
 
     # Each parameter's label is the slot reference the source names it by:
@@ -2400,10 +2394,7 @@ def _run_trials(
         }
 
         try:
-            if needs_raw:
-                execute(compile_result, fn_name=fn_name, raw_args=[str(v) for v in args])  # type: ignore[arg-type]
-            else:
-                execute(compile_result, fn_name=fn_name, args=args)  # type: ignore[arg-type]
+            execute(compile_result, fn_name=fn_name, args=args)  # type: ignore[arg-type]
             results.append(TrialResult(
                 fn_name=fn_name, args=arg_dict,
                 status="pass", message="",

@@ -386,7 +386,7 @@ def test_a_string_with_no_utf8_bytes_is_refused_before_the_call() -> None:
     from vera.codegen import execute
     from vera.codegen.api import ArgumentRefusal
 
-    with pytest.raises(ArgumentRefusal, match="i32_pair"):
+    with pytest.raises(ArgumentRefusal, match="lone surrogate"):
         execute(_compiled(KEEPS, "plain"), fn_name="keeps", raw_args=["a", "\ud800"])
 
 

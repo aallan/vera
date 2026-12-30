@@ -554,8 +554,8 @@ REFUSALS: dict[str, Refusal] = {
         "Function 'add' expects 2 arguments but 1 was provided.", _RUN),
     "E909-value": Refusal(
         "E909", ("run", "--fn", "add", "{ok}", "--", "a", "b"),
-        "Argument 'a' is not valid for parameter type 'i64': invalid literal "
-        "for int() with base 10: 'a'", _RUN),
+        "Argument 'a' is not valid for parameter type @Int: invalid digit",
+        _RUN),
     "E909-range": Refusal(
         "E909", ("run", "--fn", "add", "{ok}", "--", "99999999999999999999", "1"),
         "Argument '99999999999999999999' is out of range for parameter type "
@@ -563,7 +563,7 @@ REFUSALS: dict[str, Refusal] = {
         _RUN),
     "E909-none": Refusal(
         "E909", ("run", "--fn", "add", "{ok}"),
-        "Function 'add' expects 2 parameters but 0 were provided.\n\n"
+        "Function 'add' expects 2 arguments but 0 were provided.\n\n"
         "Available exports: main, add\n\nTo call a specific function with "
         "arguments:\n\n  vera run <file> --fn add -- <args>", _RUN),
     # E800: the program trapped.
@@ -935,11 +935,28 @@ _PINS: list[tuple[Any, dict[str, Any]]] = [
          'description': 'D909',
          'location': {'line': 0, 'column': 0, 'file': 'main.vera'},
          'rationale': '`vera run` passes the arguments after `--` to the function it '
-                      "calls, one per parameter, each read as its parameter's type and "
+                      "calls, one for each parameter that holds a value (a `Unit` "
+                      "parameter takes none), each read as its parameter's type and "
                       "held to that type's range.",
-         'fix': 'Pass one argument per parameter, each a value of its type:\n'
+         'fix': 'Pass the arguments the function takes, one for each parameter that '
+                'holds a value (a `Unit` parameter takes none), each a value of its '
+                'type:\n'
                 '\n'
                 '  vera run program.vera --fn f -- 1 2',
+         'spec_ref': 'Chapter 0, Section 0.5.1 "Diagnostic Structure"',
+         'error_code': 'E909'}),
+    (lambda: ce.arguments_do_not_fit("main.vera", "D909", no_text=True),
+        {'severity': 'error',
+         'description': 'D909',
+         'location': {'line': 0, 'column': 0, 'file': 'main.vera'},
+         'rationale': '`vera run` passes the arguments after `--` to the function it '
+                      "calls, one for each parameter that holds a value (a `Unit` "
+                      "parameter takes none), each read as its parameter's type and "
+                      "held to that type's range.",
+         'fix': 'Write a `main` that builds the value and calls the function, and run '
+                'that:\n'
+                '\n'
+                '  vera run program.vera',
          'spec_ref': 'Chapter 0, Section 0.5.1 "Diagnostic Structure"',
          'error_code': 'E909'}),
     (lambda: ce.cannot_bind("D910", "main.vera"),

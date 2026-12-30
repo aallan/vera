@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any
 
 import wasmtime
 
+from vera import evaluate
 from vera.builtins import HOST_FAMILIES, host_import
 from vera.runtime import STATE_EXPORT, runtime_export
 from vera.runtime.async_http import register_async
@@ -51,6 +52,15 @@ from vera.runtime.inference import register_inference
 from vera.runtime.random import register_random
 from vera.envflags import flag_enabled
 from vera.runtime.output import LiveOutput
+from vera.types import (
+    STRING,
+    AdtType,
+    PrimitiveType,
+    base_type,
+    erases_to_unit,
+    is_pair_represented,
+    pretty_type,
+)
 from vera.runtime.text import safe_utf8_decode
 from vera.runtime.traps import (
     WasmTrapError as WasmTrapError,  # re-export: part of execute()'s contract
@@ -66,6 +76,7 @@ if TYPE_CHECKING:
     from vera.errors import Diagnostic
     from vera.trap_registry import EmittedCheck
     from vera.typed import Handler, TypedProgram
+    from vera.types import Type
 
 
 # =====================================================================
@@ -80,16 +91,11 @@ class CompileResult:
     wasm_bytes: bytes
     exports: list[str]
     diagnostics: list["Diagnostic"] = field(default_factory=list)
-    fn_param_types: dict[str, list[str]] = field(default_factory=dict)
-    # Parallel to `fn_param_types`: whether each lowered parameter is a
-    # `@Nat` (through aliases and refinements), so `execute` holds a raw
-    # argument to the range its type has — `0 .. 2^63 - 1` for a `@Nat`,
-    # the i64 range for any other `i64` (spec §2.2) — instead of letting
-    # the host wrap it.
-    fn_param_nat: dict[str, list[bool]] = field(default_factory=dict)
-    # Parallel to `fn_param_types` too: whether each lowered parameter is a
-    # `@Byte`, an `i32` `execute` holds to `0 .. 255`.
-    fn_param_byte: dict[str, list[bool]] = field(default_factory=dict)
+    # The declared type of each parameter of each exported function, aliases
+    # resolved: the typed program's, which the checker made.  `execute`
+    # reads and range-checks a host's arguments by it, and never by the
+    # representation, which types share (#2028, #2106).
+    fn_params: dict[str, tuple["Type", ...]] = field(default_factory=dict)
     # Functions whose Vera return type is `String` (after alias
     # resolution).  Used by ``execute()`` to decode the (ptr, len)
     # pair returned by such functions back into a Python `str` for
@@ -307,6 +313,9 @@ def dropped_entry_message(
     return "\n".join(lines)
 
 
+#: The reason `parse_int` gives a whole number no `Int` holds (spec §9.6.15).
+_OUT_OF_RANGE = evaluate.Refused("out of range")
+
 #: The range of each integer parameter type a host argument is held to
 #: (spec §2.2): a `@Nat` is the non-negative half of the i64 an `@Int` is,
 #: and a `@Byte` the eight bits its i32 holds.
@@ -324,7 +333,14 @@ class ArgumentRefusal(RuntimeError):
     given: their count, a value's spelling, or its range for the
     parameter's type.  A ``RuntimeError``, as these refusals always were, so
     a caller that catches that still catches them; ``vera run`` tells them
-    from an internal error by this class (#1490)."""
+    from an internal error by this class (#1490).
+
+    *no_text* says that a parameter's type has no text form, so no argument
+    could have been given for it."""
+
+    def __init__(self, message: str, *, no_text: bool = False) -> None:
+        super().__init__(message)
+        self.no_text = no_text
 
 
 class ResultRefusal(RuntimeError):
@@ -374,28 +390,170 @@ def _check_int_argument(raw: str, value: int, type_name: str) -> None:
     the type's range would be wrapped into it — `2^64` into 0, `-1` into a
     `@Nat`, 256 into a `@Byte` — and enter the function as a value its type
     does not hold.  So `vera run --fn f -- …` refuses it before the call."""
+    _, lo, hi = _ARGUMENT_RANGES[type_name]
+    if not lo <= value <= hi:
+        raise ArgumentRefusal(_out_of_range(raw, type_name))
+
+
+def _out_of_range(raw: str, type_name: str) -> str:
     article, lo, hi = _ARGUMENT_RANGES[type_name]
-    if lo <= value <= hi:
-        return
-    raise ArgumentRefusal(
+    return (
         f"Argument {raw!r} is out of range for parameter type {type_name}: "
         f"{article} holds {lo} .. {hi}."
     )
 
 
-def _argument_range_name(
-    result: "CompileResult", fn_name: str, index: int, wasm_type: str,
-) -> str | None:
-    """The integer type whose range parameter *index* of *fn_name* holds,
-    lowered to *wasm_type*: `@Nat` or `@Int` for an i64, `@Byte` for an
-    i32 the signature declares a `@Byte`, and None for any other."""
-    if wasm_type == "i64":
-        nat = result.fn_param_nat.get(fn_name, [])
-        return "@Nat" if index < len(nat) and nat[index] else "@Int"
-    byte = result.fn_param_byte.get(fn_name, [])
-    if wasm_type == "i32" and index < len(byte) and byte[index]:
-        return "@Byte"
-    return None
+def _argument_range_name(declared: "Type") -> str | None:
+    """The integer type whose range an argument of type *declared* is held
+    to, a key of `_ARGUMENT_RANGES`, and None for a type that is no integer.
+    A `Future<T>` is held as its `T` is (#841)."""
+    held = base_type(declared)
+    while (isinstance(held, AdtType) and held.name == "Future"
+            and len(held.type_args) == 1):
+        held = base_type(held.type_args[0])
+    name = f"@{held.name}" if isinstance(held, PrimitiveType) else ""
+    return name if name in _ARGUMENT_RANGES else None
+
+
+def _text_bytes(text: str) -> bytes:
+    """*text* as the bytes of the `String` it is passed as."""
+    try:
+        return text.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise ArgumentRefusal(
+            f"Argument {text!r} is no text: it holds a lone surrogate, "
+            "which has no UTF-8 bytes") from exc
+
+
+def parameters_taken(
+    result: CompileResult, fn_name: str,
+) -> "list[tuple[int, Type]]":
+    """The position, from 1, and the declared type of each parameter of
+    *fn_name* that takes an argument: every one but a `Unit`, which has no
+    value.  How many there are is how many arguments a call gives, whatever
+    the number of WebAssembly values each is passed as."""
+    return [(position, declared) for position, declared in
+            enumerate(result.fn_params.get(fn_name, ()), start=1)
+            if not erases_to_unit(declared)]
+
+
+def host_arguments(
+    result: CompileResult, fn_name: str,
+    args: Sequence[int | float | str] | None = None,
+    raw_args: Sequence[str] | None = None,
+    *, check_int_args: bool = True,
+) -> list[HostArgument]:
+    """The arguments a host calls *fn_name* with, read from *raw_args* or
+    taken from *args*, as :func:`execute` describes both, or an
+    :class:`ArgumentRefusal` where they do not fit the declared parameters.
+
+    Every host of a compiled module asks this, so what a text writes and how
+    many arguments a function takes are decided here alone."""
+    taken = parameters_taken(result, fn_name)
+    if raw_args is not None:
+        return _read_arguments(fn_name, taken, raw_args)
+    return _typed_arguments(
+        fn_name, taken, args or (), check_int_args=check_int_args)
+
+
+def _check_count(fn_name: str, expected: int, given: int) -> None:
+    """Refuse a call of *fn_name* given another number of arguments than its
+    declared parameters take."""
+    if given != expected:
+        raise ArgumentRefusal(
+            f"Function '{fn_name}' expects {expected} "
+            f"argument{'s' if expected != 1 else ''} "
+            f"but {given} {'were' if given != 1 else 'was'} provided.")
+
+
+def _typed_arguments(
+    fn_name: str, taken: "Sequence[tuple[int, Type]]",
+    args: Sequence[int | float | str], *, check_int_args: bool,
+) -> list[HostArgument]:
+    """The argument each of *args* is for *fn_name*, held to the declared
+    type of the parameter it is given for.
+
+    A `String` is its text.  It, or an `Array`, is also the pointer and the
+    length of one the module holds, two values that are one argument."""
+    given: list[tuple[int, Type, list[int | float | str]]] = []
+    position = 0
+    for number, declared in taken:
+        if position >= len(args):
+            break
+        width = 2 if (is_pair_represented(declared)
+                      and not isinstance(args[position], str)) else 1
+        given.append(
+            (number, declared, list(args[position:position + width])))
+        position += width
+    _check_count(
+        fn_name, len(taken), len(given) + max(0, len(args) - position))
+    typed: list[HostArgument] = []
+    for number, declared, values in given:
+        if isinstance(values[0], str):
+            if base_type(declared) != STRING:
+                raise ArgumentRefusal(
+                    f"Text is no argument for parameter type "
+                    f"@{pretty_type(base_type(declared))}")
+            typed.append(_text_bytes(values[0]))
+            continue
+        if is_pair_represented(declared) and (
+                len(values) != 2 or isinstance(values[1], str)):
+            raise ArgumentRefusal(
+                f"Parameter {number} of '{fn_name}' is of type "
+                f"@{pretty_type(base_type(declared))}, which takes two "
+                "numbers: the pointer and the length of one the module holds.")
+        range_name = _argument_range_name(declared)
+        for value in values:
+            assert not isinstance(value, str)  # noqa: S101
+            if (check_int_args and range_name is not None
+                    and isinstance(value, int)
+                    and not isinstance(value, bool)):
+                _check_int_argument(str(value), value, range_name)
+            typed.append(value)
+    return typed
+
+
+def _read_arguments(
+    fn_name: str, taken: "Sequence[tuple[int, Type]]", texts: Sequence[str],
+) -> list[HostArgument]:
+    """The argument each of *texts* writes for *fn_name*, by the declared
+    type of the parameter it is given for (spec §12.6.2).
+
+    A `String` is the text itself.  Any other type with a text form is read
+    by the language's own parsing function, run by `vera.evaluate.read`, so
+    nothing here knows how a number is written.  A type with no text form is
+    refused, and so is text its type's reader refuses."""
+    _check_count(fn_name, len(taken), len(texts))
+    read: list[HostArgument] = []
+    for (position, declared), text in zip(taken, texts, strict=True):
+        base = base_type(declared)
+        if base == STRING:
+            read.append(_text_bytes(text))
+            continue
+        if not (isinstance(base, PrimitiveType)
+                and evaluate.has_text(base.name)):
+            raise ArgumentRefusal(
+                f"Parameter {position} of '{fn_name}' is of type "
+                f"@{pretty_type(base)}, which the command line cannot "
+                "write.", no_text=True)
+        _text_bytes(text)
+        value = evaluate.read(base.name, text)
+        range_name = _argument_range_name(base)
+        if isinstance(value, evaluate.Refused):
+            # A whole number the type does not hold is told so with the
+            # range: `parse_nat` gives `-1` the grammar's error.
+            if range_name is not None:
+                whole = evaluate.read("Int", text)
+                if isinstance(whole, int) or whole == _OUT_OF_RANGE:
+                    raise ArgumentRefusal(_out_of_range(text, range_name))
+            raise ArgumentRefusal(
+                f"Argument {text!r} is not valid for parameter type "
+                f"@{base.name}: {value.reason}")
+        if range_name is not None:
+            assert isinstance(value, int)  # noqa: S101
+            _check_int_argument(text, value, range_name)
+        read.append(value)
+    return read
 
 
 class HostBindingError(RuntimeError):
@@ -520,7 +678,7 @@ def bind_host_imports(linker: wasmtime.Linker, imports: Iterable[tuple[str, str]
 def execute(
     result: CompileResult,
     fn_name: str | None = None,
-    args: list[int | float] | None = None,
+    args: Sequence[int | float | str] | None = None,
     raw_args: list[str] | None = None,
     initial_state: dict[str, int | float] | None = None,
     stdin: str | bytes | None = None,
@@ -540,9 +698,13 @@ def execute(
 
     Parameters
     ----------
+    args : Sequence[int | float | str] | None
+        The arguments as values: a number for each WebAssembly value, and a
+        ``str`` for a ``String``, which the call builds in the module.
     raw_args : list[str] | None
-        Unparsed CLI string arguments to type-parse using ``result.fn_param_types``.
-        Takes precedence over ``args`` when provided.
+        The arguments as text, one for each parameter that holds a value,
+        read by the parameter's declared type (spec §12.6.2).  Takes
+        precedence over ``args`` when provided.
     initial_state : dict[str, int | float] | None
         The value each named ``State<T>`` cell starts at, by the name
         ``ExecuteResult.state`` reports it under (spec §12.4.2).  A key that
@@ -1179,106 +1341,29 @@ def execute(
 
     # What the function is called with: `call_export` builds each argument
     # that lives in the module's heap, and roots it, when it makes the call.
-    call_args: Sequence[HostArgument] = args or []
-
-    # Type-aware parsing of CLI raw string arguments
-    if raw_args is not None:
-        vera_params = result.fn_param_types.get(fn_name or "", [])
-        if len(raw_args) != len(vera_params):
-            n = len(vera_params)
-            m = len(raw_args)
-            msg = (
-                f"Function '{fn_name}' expects {n} "
-                f"argument{'s' if n != 1 else ''} "
-                f"but {m} {'were' if m != 1 else 'was'} provided."
-            )
-            raise ArgumentRefusal(msg)
-
-        parsed: list[HostArgument] = []
-        for index, (raw, wasm_type) in enumerate(
-                zip(raw_args, vera_params, strict=True)):
-            range_name = _argument_range_name(
-                result, fn_name or "", index, wasm_type)
-            try:
-                if wasm_type == "i64":
-                    int_arg = int(raw)
-                    if range_name is not None:
-                        _check_int_argument(raw, int_arg, range_name)
-                    parsed.append(int_arg)
-                elif wasm_type == "f64":
-                    parsed.append(float(raw))
-                elif wasm_type == "i32":
-                    # Bool or Byte: accept true/false or integer
-                    if raw.lower() in ("true", "yes", "1"):
-                        parsed.append(1)
-                    elif raw.lower() in ("false", "no", "0"):
-                        parsed.append(0)
-                    else:
-                        int_arg = int(raw)
-                        if range_name is not None:
-                            _check_int_argument(raw, int_arg, range_name)
-                        parsed.append(int_arg)
-                elif wasm_type == "i32_pair":
-                    # Encoded here, where text with no UTF-8 bytes is
-                    # refused as any other wrong argument is.
-                    parsed.append(raw.encode("utf-8"))
-                else:
-                    parsed.append(int(raw))  # fallback
-            except (ValueError, TypeError) as exc:
-                raise ArgumentRefusal(
-                    f"Argument {raw!r} is not valid for parameter type "
-                    f"'{wasm_type}': {exc}"
-                ) from exc
-        call_args = parsed
-
-    # Check parameter count before calling: a `String` is two WASM values
-    func_type = func.type(store)
-    expected = len(func_type.params)
-    given = sum(2 if isinstance(arg, bytes) else 1 for arg in call_args)
+    call_args: list[HostArgument] = []
     if http_request is not None:
         # #305: the handler's one argument is the `Request` the module
         # makes of what the driver read, below.
-        given = 1
-
-    if raw_args is None and http_request is None and check_int_args:
-        # A programmatic integer is held to its parameter's range as a raw
-        # one is: outside it, the host would wrap it into the i64 slot.  A
-        # parameter takes its lowered width in WASM arguments (an `i32_pair`
-        # String or Array takes two), so each argument's range is read from
-        # the Vera parameter it belongs to.
-        vera_params = result.fn_param_types.get(fn_name or "", [])
-        widths = [2 if t == "i32_pair" else 1 for t in vera_params]
-        if sum(widths) == given == expected:
-            position = 0
-            for index, (wasm_type, width) in enumerate(
-                    zip(vera_params, widths)):
-                call_arg = call_args[position]
-                position += width
-                range_name = _argument_range_name(
-                    result, fn_name or "", index, wasm_type)
-                if (range_name is not None
-                        and isinstance(call_arg, int)
-                        and not isinstance(call_arg, bool)):
-                    _check_int_argument(str(call_arg), call_arg, range_name)
-
-    if given != expected:
-        exports_str = ", ".join(result.exports)
-        msg = (
-            f"Function '{fn_name}' expects {expected} "
-            f"parameter{'s' if expected != 1 else ''} "
-            f"but {given} {'were' if given != 1 else 'was'} provided."
-        )
-        if auto_selected:
-            msg += (
+        _check_count(fn_name, len(parameters_taken(result, fn_name)), 1)
+    else:
+        try:
+            call_args = host_arguments(
+                result, fn_name, args, raw_args,
+                check_int_args=check_int_args)
+        except ArgumentRefusal as exc:
+            if args or raw_args is not None:
+                raise
+            # Called with nothing: say how arguments are given.
+            chosen = (
                 f"\n\nNo 'main' function found. "
                 f"'{fn_name}' was selected as the first export."
-            )
-        msg += (
-            f"\n\nAvailable exports: {exports_str}"
-            f"\n\nTo call a specific function with arguments:"
-            f"\n\n  vera run <file> --fn {fn_name} -- <args>"
-        )
-        raise ArgumentRefusal(msg)
+                if auto_selected else "")
+            raise ArgumentRefusal(
+                f"{exc}{chosen}"
+                f"\n\nAvailable exports: {', '.join(result.exports)}"
+                f"\n\nTo call a specific function with arguments:"
+                f"\n\n  vera run <file> --fn {fn_name} -- <args>") from None
 
     http_response: dict[str, object] | None = None
     http_bad_request: str | None = None
