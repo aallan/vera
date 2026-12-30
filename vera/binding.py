@@ -45,16 +45,17 @@ from collections.abc import (
     Collection, Container, Iterable, Iterator, Mapping, Sequence,
 )
 from dataclasses import dataclass, field, fields, replace
-from typing import Any, TypeVar, cast
+from enum import Enum
+from typing import Any, Literal, TypeVar, cast
 
 from vera import ast
-from vera.module_view import imported_data_types, reachable_paths
-from vera.prelude import PRELUDE_NAMESPACE
-from vera.resolver import ResolvedModule, merged_import_filters, own_module_path
+from vera.module_view import reachable_paths
+from vera.prelude import PRELUDE_NAMESPACE, in_library_namespace
+from vera.registration import where_helper_parents
+from vera.resolver import ResolvedModule, own_module_path
 from vera.types import (
     AdtType,
     ConcreteEffectRow,
-    EffectInstance,
     FunctionType,
     RefinedType,
     Type,
@@ -84,15 +85,15 @@ _HANDLER_OPERATORS = frozenset({"resume"})
 @dataclass(frozen=True)
 class DeclId:
     """One declaration's identity: a function, a ``where`` helper, a data
-    type, a type alias or a constructor."""
+    type, a type alias, a constructor, an effect or an ability."""
 
     owner: tuple[str, ...]
     name: str
     #: The functions a ``where`` helper is nested in, outermost first; empty
     #: for a top-level declaration.  For a constructor, its data type's name.
     scope: tuple[str, ...] = ()
-    #: ``"fn"`` (a function or a ``where`` helper), ``"data"``, ``"alias"``
-    #: or ``"ctor"``.  A function's name is a lower-case identifier and a
+    #: ``"fn"`` (a function or a ``where`` helper), ``"data"``, ``"alias"``,
+    #: ``"ctor"``, ``"effect"`` or ``"ability"``.  A function's name is a lower-case identifier and a
     #: type's or a constructor's an upper-case one (spec §1.7), so a function
     #: and a type of one owner never share a link name.
     kind: str = "fn"
@@ -154,6 +155,10 @@ def source_name(wasm_name: str) -> str:
     return wasm_name
 
 
+#: The namespaces of a file's top level (§8.5.5).
+NameSpace = Literal["function", "type", "constructor", "effect", "ability"]
+
+
 @dataclass
 class _Namespace:
     """What one file's bare and qualified calls can reach."""
@@ -162,8 +167,8 @@ class _Namespace:
     program: ast.Program
     #: The path a ``p::f`` call names this file by, if any (#1558).
     own_path: tuple[str, ...] | None
-    #: The modules this file imports directly, with each one's filter.
-    imports: dict[tuple[str, ...], set[str] | None]
+    #: The file's import lists, resolved.
+    imports: ImportTable
 
 
 @dataclass
@@ -189,10 +194,20 @@ class Binding:
     #: with a warning naming the import it is owed.
     stranger_ctors: dict[tuple[str, ...], frozenset[str]] = field(
         default_factory=dict)
-    #: The declaration of each data type, type alias and constructor a
-    #: namespace declares, as :attr:`decls` holds each function's.  A
+    #: Each namespace's import lists, by owner, every listed name resolved
+    #: to the declaration it names or the reason it names none (#2050).
+    imports: Mapping[tuple[str, ...], ImportTable] = field(
+        default_factory=dict)
+    #: The declaration of each data type, type alias, constructor, effect
+    #: and ability a namespace declares, as :attr:`decls` holds each function's.  A
     #: built-in type has none.
     type_decls: dict[DeclId, ast.Node] = field(default_factory=dict)
+    #: The identity of each ``data`` declaration that takes a built-in type's
+    #: name (:data:`vera.prelude.BUILTIN_TYPE_NAMES`), first or surplus.  The
+    #: check refuses it (E158, §8.4.1), so a use of the name denotes the
+    #: built-in type and never this declaration.  Empty for the prelude's own
+    #: namespace, which declares those names.
+    refused_types: set[DeclId] = field(default_factory=set)
     #: The occurrences themselves, so an ``id`` is never reused while the
     #: binding is alive.
     _nodes: list[ast.Node] = field(default_factory=list, repr=False)
@@ -204,6 +219,29 @@ class Binding:
     def declaration(self, ident: DeclId) -> ast.Node | None:
         """The node that declares *ident*, or ``None`` for a built-in."""
         return self.decls.get(ident) or self.type_decls.get(ident)
+
+    def declared(
+        self, owner: tuple[str, ...], name: str, namespace: NameSpace,
+    ) -> ast.Node | None:
+        """The declaration the namespace *owner* makes of the bare name
+        *name* at its top level, in one of the namespaces of §8.5.5, or
+        ``None``: the first, which every use of the name denotes.  A
+        ``data`` and a ``type`` share the namespace of types."""
+        if namespace == "function":
+            return self.decls.get(DeclId(owner, name))
+        if namespace in ("effect", "ability"):
+            return self.type_decls.get(DeclId(owner, name, kind=namespace))
+        names = self.types if namespace == "type" else self.ctors
+        ident = names.get(owner, {}).get(name)
+        return (self.type_decls[ident]
+                if ident is not None and ident.owner == owner else None)
+
+    def declares(
+        self, owner: tuple[str, ...], name: str, namespace: NameSpace,
+    ) -> bool:
+        """Whether the namespace *owner* declares *name*, by
+        :meth:`declared`."""
+        return self.declared(owner, name, namespace) is not None
 
     def uses(
         self, program: ast.Program, owner: tuple[str, ...] = ENTRY,
@@ -236,24 +274,21 @@ class Binding:
 
 
 def _public_data(
-    program: ast.Program | None,
+    program: ast.Program,
 ) -> Iterator[tuple[ast.TopLevelDecl, ast.DataDecl]]:
     """Each public ``data`` declaration of *program*, in source order."""
-    for tld in program.declarations if program is not None else ():
+    for tld in program.declarations:
         if (isinstance(tld.decl, ast.DataDecl)
                 and (tld.visibility or "private") == "public"):
             yield tld, tld.decl
 
 
-def _public_fns(
-    program: ast.Program, refused: Container[int] = frozenset(),
-) -> dict[str, ast.FnDecl]:
-    """The public functions of *program* a call can reach: the first of
-    each name the check registered (*refused* holds what it refused)."""
+def _public_fns(program: ast.Program) -> dict[str, ast.FnDecl]:
+    """The public functions of *program* an import can supply: the first of
+    each name."""
     out: dict[str, ast.FnDecl] = {}
     for tld in program.declarations:
-        if (isinstance(tld.decl, ast.FnDecl) and tld.visibility == "public"
-                and id(tld.decl) not in refused):
+        if isinstance(tld.decl, ast.FnDecl) and tld.visibility == "public":
             out.setdefault(tld.decl.name, tld.decl)
     return out
 
@@ -291,6 +326,281 @@ def _calls_under(root: object) -> Iterator[ast.FnCall | ast.ModuleCall]:
             stack.extend(node)
 
 
+def _helpers_named(name: str, program: ast.Program) -> Iterator[ast.FnDecl]:
+    """Each ``where`` helper *name* of *program*, however deep, in source
+    order."""
+    stack = [tld.decl for tld in reversed(program.declarations)
+             if isinstance(tld.decl, ast.FnDecl)]
+    while stack:
+        helpers = stack.pop().where_fns or ()
+        yield from (h for h in helpers if h.name == name)
+        stack.extend(reversed(helpers))
+
+
+class Listed(Enum):
+    """What a name in an import list names (:class:`ListedName`)."""
+
+    #: A public function or data type of the module: the import binds it.
+    BOUND = "bound"
+    #: A private function or data type of the module.
+    PRIVATE = "private"
+    #: A ``where`` helper, which is part of no module's namespace (§5.8).
+    HELPER = "helper"
+    #: A declaration no import names: a constructor, which its data type's
+    #: name admits (§8.4.2), a type alias or an effect with its operations
+    #: (§8.4.1), or an ability with its operations (§8.5.5).
+    NOT_IMPORTABLE = "not importable"
+    #: The module declares nothing of the name.
+    ABSENT = "absent"
+    #: A name in the library's reserved namespace, which no module can
+    #: declare: E154 wherever a program writes it (§8.4.1).
+    RESERVED = "reserved"
+    #: The module did not resolve, so nothing says what the name names.
+    UNRESOLVED = "unresolved"
+
+
+#: The outcomes an import is refused for at the name itself.
+_REFUSED_AT_IMPORT = frozenset({
+    Listed.PRIVATE, Listed.HELPER, Listed.NOT_IMPORTABLE, Listed.ABSENT})
+
+
+@dataclass(frozen=True)
+class ListedName:
+    """One name of an import list: the declaration it names, or the reason
+    it names none (#2050, spec §8.3.2)."""
+
+    name: str
+    outcome: Listed
+    #: The first ``import`` statement that lists it.
+    site: ast.ImportDecl
+    #: What the module declares of the name, as a message says it; empty
+    #: for a name it declares nothing of.
+    kind: str = ""
+    #: The declaration itself, or the one that declares it: a constructor's
+    #: data type, an operation's effect or ability.
+    decl: ast.Decl | None = None
+    #: What it is declared in: a helper's parents, a constructor's data
+    #: type, an operation's effect or ability.
+    owners: tuple[str, ...] = ()
+    #: The names that come with the declaration: a data type's constructors,
+    #: an effect's or an ability's operations.
+    brings: tuple[str, ...] = ()
+    #: The public declarations an import can name instead: a constructor's
+    #: data type, the functions a helper is declared in.
+    instead: tuple[str, ...] = ()
+
+    @property
+    def refused(self) -> bool:
+        """Whether the import is refused for this name (E150, E192)."""
+        return self.outcome in _REFUSED_AT_IMPORT
+
+
+@dataclass(frozen=True)
+class ImportedModule:
+    """What a namespace imports from one module: every ``import`` statement
+    of its path together (#1433, spec §8.5.5)."""
+
+    path: tuple[str, ...]
+    #: Whether the path resolved to a module.
+    resolved: bool
+    #: Whether a statement imports the whole module, which admits every
+    #: public declaration whatever another statement lists.
+    wildcard: bool
+    #: Every name a statement lists, in the order they are listed.
+    names: Mapping[str, ListedName]
+    #: The public functions and data types the statements admit.
+    functions: Mapping[str, ast.FnDecl]
+    data_types: Mapping[str, ast.DataDecl]
+
+    def admits(self, name: str) -> bool:
+        """Whether the statements let the namespace write *name*: a whole-
+        module import does for any name, a list for those in it."""
+        return self.wildcard or name in self.names
+
+    @property
+    def bound_names(self) -> tuple[str, ...]:
+        """The listed names that name a declaration, sorted."""
+        return tuple(sorted(
+            name for name, listed in self.names.items()
+            if listed.outcome is Listed.BOUND))
+
+
+@dataclass(frozen=True)
+class ImportTable:
+    """One namespace's import lists, resolved."""
+
+    modules: Mapping[tuple[str, ...], ImportedModule] = field(
+        default_factory=dict)
+    #: Each name the imports supply to the namespace, with every declaration
+    #: supplying it in the order the statements do.  Two suppliers leave the
+    #: name naming neither (§8.5.2.2).
+    functions: Mapping[str, tuple[DeclId, ...]] = field(default_factory=dict)
+    data_types: Mapping[str, tuple[DeclId, ...]] = field(default_factory=dict)
+    constructors: Mapping[str, tuple[DeclId, ...]] = field(
+        default_factory=dict)
+
+
+class _Exports:
+    """What one module declares, as an import list reads it."""
+
+    def __init__(self, path: tuple[str, ...], program: ast.Program) -> None:
+        self.path = path
+        self.program = program
+        self.functions = _public_fns(program)
+        self.data_types: dict[str, ast.DataDecl] = {}
+        for _tld, decl in _public_data(program):
+            self.data_types.setdefault(decl.name, decl)
+
+    def listed(self, name: str, site: ast.ImportDecl) -> ListedName:
+        """What *name*, listed by *site*, names in this module.
+
+        A function's name and a type's cannot be one (§1.7).  The first
+        declaration of a name is the one it names (§8.5.5), and a function
+        or a data type comes before the declarations no import names, which
+        may share its name (`data Box { Box(Int) }`)."""
+        def entry(outcome: Listed, kind: str, *,
+                  decl: ast.Decl | None = None,
+                  owners: tuple[str, ...] = (),
+                  brings: tuple[str, ...] = (),
+                  instead: tuple[str, ...] = ()) -> ListedName:
+            return ListedName(
+                name, outcome, site, kind, decl, owners, brings, instead)
+
+        for tld in self.program.declarations:
+            decl = tld.decl
+            if (not isinstance(decl, (ast.FnDecl, ast.DataDecl,
+                                      ast.TypeAliasDecl))
+                    or decl.name != name):
+                continue
+            if isinstance(decl, ast.TypeAliasDecl):
+                return entry(Listed.NOT_IMPORTABLE, "type alias", decl=decl)
+            outcome = (Listed.BOUND if tld.visibility == "public"
+                       else Listed.PRIVATE)
+            if isinstance(decl, ast.FnDecl):
+                return entry(outcome, "function", decl=decl)
+            return entry(outcome, "data type", decl=decl, brings=tuple(
+                ctor.name for ctor in decl.constructors))
+        parents = where_helper_parents(
+            tld.decl for tld in self.program.declarations
+            if isinstance(tld.decl, ast.FnDecl)).get(name)
+        if parents:
+            return entry(
+                Listed.HELPER, "where helper",
+                decl=next(_helpers_named(name, self.program)),
+                owners=tuple(sorted(parents)),
+                instead=tuple(sorted(
+                    fn.name for fn in self.functions.values()
+                    if any(h.name == name for h in fn.where_fns or ()))))
+        for tld in self.program.declarations:
+            decl = tld.decl
+            if isinstance(decl, ast.DataDecl):
+                if any(ctor.name == name for ctor in decl.constructors):
+                    return entry(
+                        Listed.NOT_IMPORTABLE, "constructor", decl=decl,
+                        owners=(decl.name,),
+                        instead=((decl.name,) if tld.visibility == "public"
+                                 else ()))
+            elif isinstance(decl, (ast.EffectDecl, ast.AbilityDecl)):
+                what = ("effect" if isinstance(decl, ast.EffectDecl)
+                        else "ability")
+                operations = tuple(op.name for op in decl.operations)
+                if decl.name == name:
+                    return entry(Listed.NOT_IMPORTABLE, what, decl=decl,
+                                 brings=operations)
+                if name in operations:
+                    return entry(Listed.NOT_IMPORTABLE,
+                                 f"operation of the {what}", decl=decl,
+                                 owners=(decl.name,))
+        return entry(Listed.ABSENT, "")
+
+
+def _import_table(
+    program: ast.Program, exports: Mapping[tuple[str, ...], _Exports],
+) -> ImportTable:
+    """*program*'s import lists, each name of each resolved once: the ONE
+    place in the compiler that looks a listed name up (#2050).
+
+    Statements naming one module contribute the union of what they admit
+    (#1433), and a whole-module one admits every public declaration.  A path
+    missing from *exports* did not resolve and supplies nothing."""
+    names: dict[tuple[str, ...], dict[str, ListedName]] = {}
+    wildcard: dict[tuple[str, ...], bool] = {}
+    functions: dict[str, list[DeclId]] = {}
+    data_types: dict[str, list[DeclId]] = {}
+    constructors: dict[str, list[DeclId]] = {}
+
+    def supply(into: dict[str, list[DeclId]], ident: DeclId) -> None:
+        suppliers = into.setdefault(ident.name, [])
+        if ident not in suppliers:
+            suppliers.append(ident)
+
+    for site in program.imports:
+        path = tuple(site.path)
+        listed = names.setdefault(path, {})
+        wildcard[path] = wildcard.get(path, False) or site.names is None
+        module = exports.get(path)
+        for name in site.names or ():
+            if name in listed:
+                continue
+            if in_library_namespace(name):
+                listed[name] = ListedName(name, Listed.RESERVED, site)
+            elif module is None:
+                listed[name] = ListedName(name, Listed.UNRESOLVED, site)
+            else:
+                listed[name] = module.listed(name, site)
+        if module is None:
+            continue
+        admitted = None if site.names is None else {
+            name for name in site.names
+            if listed[name].outcome is Listed.BOUND}
+        for name in module.functions:
+            if admitted is None or name in admitted:
+                supply(functions, DeclId(path, name))
+        for _tld, decl in _public_data(module.program):
+            if admitted is None or decl.name in admitted:
+                supply(data_types, DeclId(path, decl.name, kind="data"))
+                for ctor in decl.constructors:
+                    supply(constructors, DeclId(
+                        path, ctor.name, (decl.name,), kind="ctor"))
+    modules: dict[tuple[str, ...], ImportedModule] = {}
+    for path, listed in names.items():
+        module = exports.get(path)
+        modules[path] = ImportedModule(
+            path=path,
+            resolved=module is not None,
+            wildcard=wildcard[path],
+            names=listed,
+            functions={} if module is None else {
+                name: fn for name, fn in module.functions.items()
+                if any(i.owner == path for i in functions.get(name, ()))},
+            data_types={} if module is None else {
+                name: data for name, data in module.data_types.items()
+                if any(i.owner == path for i in data_types.get(name, ()))},
+        )
+    return ImportTable(
+        modules=modules,
+        functions={k: tuple(v) for k, v in functions.items()},
+        data_types={k: tuple(v) for k, v in data_types.items()},
+        constructors={k: tuple(v) for k, v in constructors.items()},
+    )
+
+
+def import_tables(
+    program: ast.Program,
+    modules: Mapping[tuple[str, ...], ast.Program],
+) -> dict[tuple[str, ...], ImportTable]:
+    """The import table of the entry *program* and of each of *modules*, by
+    owner.  A function of the programs' text alone: a declaration a check
+    refuses is still the one its name names, and the refusal is the error
+    the program owes."""
+    exports = {path: _Exports(path, prog) for path, prog in modules.items()}
+    return {
+        ENTRY: _import_table(program, exports),
+        **{path: _import_table(prog, exports)
+           for path, prog in modules.items()},
+    }
+
+
 class _Binder:
     """One run of the pass."""
 
@@ -302,7 +612,10 @@ class _Binder:
         builtin_types: frozenset[str] = frozenset(),
         builtin_ctors: frozenset[str] = frozenset(),
         refused: Container[int] = frozenset(),
+        imports: Mapping[tuple[str, ...], ImportTable] | None = None,
+        reserved_types: Container[str] = frozenset(),
     ) -> None:
+        self.reserved_types = reserved_types
         self.builtins = builtins
         self.prelude_fns = prelude_fns
         self.modules = modules
@@ -310,7 +623,7 @@ class _Binder:
         self.builtin_ctors = builtin_ctors
         self.refused = refused
         self.programs = {path: mod.program for path, mod in modules.items()}
-        self.out = Binding()
+        self.out = Binding(imports=imports or {})
 
     def bind_names(self, ns: _Namespace) -> None:
         """The data type, alias and constructor names *ns* writes, each bound
@@ -334,9 +647,11 @@ class _Binder:
                 if types.setdefault(decl.name, alias) is alias:
                     self.out.type_decls[alias] = decl
             elif isinstance(decl, ast.DataDecl):
+                data = DeclId(ns.owner, decl.name, kind="data")
+                if decl.name in self.reserved_types:
+                    self.out.refused_types.add(data)
                 if decl.name in types:
                     continue
-                data = DeclId(ns.owner, decl.name, kind="data")
                 types[decl.name] = data
                 self.out.type_decls[data] = decl
                 for ctor in decl.constructors:
@@ -344,23 +659,21 @@ class _Binder:
                         ns.owner, ctor.name, (decl.name,), kind="ctor")
                     ctors.setdefault(ctor.name, ident)
                     self.out.type_decls.setdefault(ident, ctor)
-        for name, suppliers in imported_data_types(
-                ns.program, self.programs).items():
-            if (name not in types and name not in self.builtin_types
-                    and len(suppliers) == 1):
-                types[name] = DeclId(suppliers[0], name, kind="data")
-        supplied: dict[str, set[DeclId]] = {}
-        for path, admitted in ns.imports.items():
-            for tld, decl in _public_data(self.programs.get(path)):
-                if admitted is not None and decl.name not in admitted:
-                    continue
-                for ctor in decl.constructors:
-                    supplied.setdefault(ctor.name, set()).add(DeclId(
-                        path, ctor.name, (decl.name,), kind="ctor"))
-        for name, found in supplied.items():
-            if (name not in ctors and name not in self.builtin_ctors
-                    and len(found) == 1):
-                ctors[name] = next(iter(found))
+            elif isinstance(decl, (ast.EffectDecl, ast.AbilityDecl)):
+                # Local to the file (§8.4.1, §8.5.5), so no use is bound to
+                # one across files and none is renamed.
+                kind = ("effect" if isinstance(decl, ast.EffectDecl)
+                        else "ability")
+                self.out.type_decls.setdefault(
+                    DeclId(ns.owner, decl.name, kind=kind), decl)
+        for into, supplied, owned in (
+            (types, ns.imports.data_types, self.builtin_types),
+            (ctors, ns.imports.constructors, self.builtin_ctors),
+        ):
+            for name, suppliers in supplied.items():
+                if (name not in into and name not in owned
+                        and len(suppliers) == 1):
+                    into[name] = suppliers[0]
         # #1513: a constructor of a type that reaches the namespace only
         # through a signature, as `CallsMixin._stranger_constructor` admits
         # it: exactly one visible module's public type declares the name,
@@ -402,7 +715,7 @@ class _Binder:
             program=program,
             own_path=own_module_path(
                 program, resolved_as, self.modules.values()),
-            imports=merged_import_filters(program.imports),
+            imports=self.out.imports.get(owner, ImportTable()),
         )
 
     def declare(self, ns: _Namespace) -> None:
@@ -467,14 +780,20 @@ class _Binder:
         if name in self.prelude_fns:
             return DeclId(PRELUDE, name)
         suppliers = [
-            path for path, admitted in ns.imports.items()
-            if path in self.modules
-            and (admitted is None or name in admitted)
-            and name in _public_fns(self.modules[path].program, self.refused)
+            ident for ident in ns.imports.functions.get(name, ())
+            if self._supplied(ns, ident.owner, name)
         ]
-        if len(suppliers) == 1:
-            return DeclId(suppliers[0], name)
-        return None
+        return suppliers[0] if len(suppliers) == 1 else None
+
+    def _supplied(
+        self, ns: _Namespace, path: tuple[str, ...], name: str,
+    ) -> bool:
+        """Whether *ns*'s import of the module *path* supplies the function
+        *name*: the import table admits it, and the check did not refuse
+        its declaration."""
+        module = ns.imports.modules.get(path)
+        decl = module.functions.get(name) if module is not None else None
+        return decl is not None and id(decl) not in self.refused
 
     def _qualified(
         self, ns: _Namespace, path: tuple[str, ...], name: str,
@@ -482,14 +801,7 @@ class _Binder:
         if ns.own_path is not None and path == ns.own_path:
             own = _top_level_fns(ns.program, self.refused)
             return DeclId(ns.owner, name) if name in own else None
-        if path not in ns.imports or path not in self.modules:
-            return None
-        admitted = ns.imports[path]
-        if admitted is not None and name not in admitted:
-            return None
-        if name in _public_fns(self.modules[path].program, self.refused):
-            return DeclId(path, name)
-        return None
+        return DeclId(path, name) if self._supplied(ns, path, name) else None
 
 
 def bind_program(
@@ -498,6 +810,8 @@ def bind_program(
     prelude_decls: Iterable[ast.TopLevelDecl] = (),
     *,
     refused: Container[int] = frozenset(),
+    imports: Mapping[tuple[str, ...], ImportTable] | None = None,
+    prelude_namespace: bool = False,
 ) -> Binding:
     """Run the pass over *program*, every module it reaches and the prelude
     declarations *prelude_decls* (those the program is compiled with).
@@ -506,9 +820,12 @@ def bind_program(
     E184): one takes no name, as it takes none in the checker, so on a
     refused program each call binds where the checker's own resolution
     would have put it.  Code generation and the verifier pass none, since
-    they run only on programs the check accepted."""
+    they run only on programs the check accepted.
+
+    *prelude_namespace* says that *program* is the prelude itself, in which
+    the built-in types' names are not reserved."""
     from vera.environment import TypeEnv
-    from vera.prelude import library_function_names
+    from vera.prelude import BUILTIN_TYPE_NAMES, library_function_names
 
     modules = {mod.path: mod for mod in resolved_modules}
     prelude_fns = {
@@ -523,6 +840,9 @@ def bind_program(
         builtin_types=frozenset(env.data_types),
         builtin_ctors=frozenset(env.constructors),
         refused=refused,
+        imports=imports if imports is not None else import_tables(
+            program, {path: mod.program for path, mod in modules.items()}),
+        reserved_types=() if prelude_namespace else BUILTIN_TYPE_NAMES,
     )
     namespaces = [binder.namespace(ENTRY, program, None)]
     namespaces.extend(
@@ -1076,7 +1396,7 @@ def with_linked_predicates(ty: Type, twins: Mapping[int, ast.Node]) -> Type:
             if any(any(a is not b for a, b in zip(args, inst.type_args))
                    for inst, args in instances.items()):
                 effect = ConcreteEffectRow(
-                    frozenset(EffectInstance(inst.name, args)
+                    frozenset(inst.with_args(args)
                               for inst, args in instances.items()),
                     effect.row_var)
         if (ret is ty.return_type and effect is ty.effect

@@ -41,6 +41,7 @@ from vera.types import (
     TypeVar,
     UnknownType,
     UnresolvedAdtType,
+    UnresolvedEffectInstance,
     base_type,
     contains_fresh_typevar,
     contains_literal_hole,
@@ -526,11 +527,11 @@ class ResolutionMixin:
         # every built-in reading of its name as the registered one is
         # (#1552), so `type M = Float;` above `data Float` means the
         # declaration, as it does below it.
-        if name in self._forward_data_names:
+        own = self._own_type(name)
+        if isinstance(own, ast.DataDecl):
             args = tuple(self._resolve_type(a) for a in te.type_args or ())
             identity = self._type_identity(name)
-            if not self._declared_arguments(
-                    te, self._forward_data_names[name]):
+            if not self._declared_arguments(te, own.type_params or ()):
                 return UnresolvedAdtType(identity, args)
             return AdtType(identity, args)
 
@@ -667,14 +668,13 @@ class ResolutionMixin:
         # refused, and `vera.naming._resolve_named` renders the placeholder
         # for the same expression, so the checker and the renderer stay
         # byte-identical (`tests/test_slot_naming_differential.py`).
-        # A forward `data` name is typed by the identity its declaration
-        # registers under (#1694), its own constructors' fields included.
+        # A name reaching here that this namespace declares is an alias's: a
+        # forward `data` name was typed above, by the identity its
+        # declaration registers under (#1694).
         args = (tuple(self._resolve_type(a) for a in te.type_args)
                 if te.type_args else ())
-        if name in self._forward_type_names:
-            return AdtType(
-                self._type_identity(name)
-                if name in self._forward_data_names else name, args)
+        if own is not None:
+            return AdtType(name, args)
         # #1563: a name nothing declares is a placeholder every judgement
         # admits, so its E136 is the one error a value judged against it
         # owes; held to it as a type, a `let`, a return and an argument
@@ -685,6 +685,8 @@ class ResolutionMixin:
     def _report_unknown_type(self, te: ast.NamedType) -> None:
         """E136: a type name that resolves to no declaration in scope."""
         name = te.name
+        if name in self._refused_import_names:
+            return  # the import that lists it was refused for it (#2050)
         why, fix = self._unknown_type_advice(name)
         self._error(
             te,
@@ -705,13 +707,13 @@ class ResolutionMixin:
     def _unknown_type_advice(self, name: str) -> tuple[str, str]:
         """(rationale suffix, fix) for an unknown type name (E136).
 
-        The instruction depends on WHY the name is unknown here, and six
+        The instruction depends on WHY the name is unknown here, and five
         causes have a better answer than "declare it or import it": the
         ``Fn`` a function-typed slot is referenced by, a clash between two
         imports, an import that did not resolve, a module that declares the
-        type (privately, or without this file importing it), a module that
-        declares it as an ALIAS, which no import can reach (§8.4.1), and an
-        import list naming a type its module does not declare.
+        type (privately, or without this file importing it), and a module that
+        declares it as an ALIAS, which no import can reach (§8.4.1).  A name
+        an import list was refused for is not reported here at all (#2050).
         """
         if name == "Fn":
             # The one spelling a program has seen without writing it: a
@@ -730,8 +732,8 @@ class ResolutionMixin:
                 f"Resolve the E156 clash: import at most one supplier of "
                 f"'{name}', or declare '{name}' in this file.",
             )
-        for path, names in self._unresolved_imports.items():
-            if names is None or name in names:
+        for path, imported in self._import_table().modules.items():
+            if not imported.resolved and imported.admits(name):
                 label = ".".join(path)
                 return (
                     f"  It is imported from module '{label}', which did not "
@@ -778,16 +780,6 @@ class ResolutionMixin:
                     f"Declare your own copy of the alias in this file — "
                     f"'{text}' — or write the type it stands for.",
                 )
-        for path, names in self._import_names.items():
-            if names is not None and name in names:
-                label = ".".join(path)
-                return (
-                    f"  'import {label}(...)' lists it, but module '{label}' "
-                    f"declares no data type of that name.",
-                    f"Correct '{name}' in the import of '{label}' and here "
-                    f"to a data type that module declares public, or "
-                    f"declare '{name}' in this file.",
-                )
         return (
             "",
             f"Declare it in this file ('data {name} {{ ... }}' or "
@@ -819,7 +811,7 @@ class ResolutionMixin:
         if isinstance(er, ast.PureEffect):
             return PureEffectRow(), ()
         if isinstance(er, ast.EffectSet):
-            instances = []
+            instances: list[EffectInstance] = []
             row_var = None
             variables: list[ast.EffectRef] = []
             for ref in er.effects:
@@ -834,16 +826,19 @@ class ResolutionMixin:
                     ) if ref.type_args else ()
                     # #1489: the row's twin of E136.  A declaration further
                     # down this namespace is a forward reference, not an
-                    # unknown name.  The instance is built exactly as before,
-                    # for the renderer's sake (see `_resolve_named_type`).
+                    # unknown name.  An unknown one keeps its place in the
+                    # row, which a message prints as it is written, as the
+                    # placeholder no rule holds a caller to.
                     if (self.env.lookup_effect(ref.name) is None
-                            and ref.name not in self._forward_effect_names):
+                            and self._own_effect(ref.name) is None):
                         self._report_unknown_row_effect(ref)
+                        instances.append(
+                            UnresolvedEffectInstance(ref.name, args))
                     else:
                         # `vera.lowering` rule 6 (#1681), at each entry of
                         # every row: a declaration's, a closure's, a type's.
                         self._check_row_entry_lowerable(ref)
-                    instances.append(EffectInstance(ref.name, args))
+                        instances.append(EffectInstance(ref.name, args))
                 elif isinstance(ref, ast.QualifiedEffectRef):
                     args = tuple(
                         self._resolve_type(a) for a in ref.type_args
@@ -853,8 +848,8 @@ class ResolutionMixin:
                     # reference names nothing — and code generation dropped
                     # a function whose row carried one without a word.
                     self._report_unknown_row_effect(ref)
-                    instances.append(
-                        EffectInstance(f"{ref.module}.{ref.name}", args))
+                    instances.append(UnresolvedEffectInstance(
+                        f"{ref.module}.{ref.name}", args))
             # Rule 6's row-variable leg, once the row's other entries are
             # resolved, which the fix names.
             for ref in variables:
@@ -897,6 +892,8 @@ class ResolutionMixin:
             )
             return
         name = ref.name
+        if name in self._refused_import_names:
+            return  # the import that lists it was refused for it (#2050)
         owners = sorted(
             ".".join(mod.path) for mod in self._resolved_modules
             if any(isinstance(tld.decl, ast.EffectDecl)
@@ -1010,13 +1007,13 @@ class ResolutionMixin:
         info = self.env.lookup_effect(ref.name)
         op = (next(iter(info.operations.values()), None)
               if info is not None else None)
-        decl = self._forward_effect_decls.get(ref.name)
+        decl = self._own_effect(ref.name)
         first: tuple[str, str] | None = None
         if decl is not None and decl.operations:
-            # An effect the program declares, above the row or below it
-            # (`_forward_effect_decls` holds each one): the declaration's own
-            # text, a type as the program writes it, so the signature pastes
-            # as written whichever side of the row it is declared on.
+            # An effect the program declares, above the row or below it: the
+            # declaration's own text, a type as the program writes it, so the
+            # signature pastes as written whichever side of the row it is
+            # declared on.
             op_decl = decl.operations[0]
             first = (op_decl.name,
                      ", ".join(ast.format_type(t)
