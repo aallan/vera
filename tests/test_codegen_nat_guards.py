@@ -831,7 +831,7 @@ public fn main(@Unit -> @Int)
         guard (#747 site 4) — the cross-module codegen path the local-ctor
         tests don't exercise."""
 
-        src = """import boxes(WrapN, NatBox);
+        src = """import boxes(NatBox);
 public fn gimp(@Int -> @NatBox)
   requires(true) ensures(true) effects(pure)
 { WrapN(@Int.0) }
@@ -845,7 +845,7 @@ public fn gimp(@Int -> @NatBox)
         """The imported concrete-@Nat ctor guard traps on a negative arg —
         the cross-module runtime safety net."""
 
-        src = """import boxes(WrapN, NatBox);
+        src = """import boxes(NatBox);
 public fn main(@Unit -> @NatBox)
   requires(true) ensures(true) effects(pure)
 { WrapN(0 - 5) }

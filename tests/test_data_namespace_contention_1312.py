@@ -503,7 +503,7 @@ class TestModuleRestatementDiamond:
         the declarations are (PR #1372 review).
 
         §8.5.2.2's ambiguity refusal reads the import lists alone —
-        `namespace_adt_names` never compares the declarations — so two
+        the clash scan never compares the declarations — so two
         IDENTICAL declarations are E156/E157.  The diamond cells above are
         refused for another reason: their entry imports only the functions,
         and the value crossing between the two types is the mismatch.

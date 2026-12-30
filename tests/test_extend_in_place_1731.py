@@ -51,6 +51,7 @@ import wasmtime
 
 from tests import pipeline
 from tests.gc_cap_sequences import extend_request
+from tests.guard_emitter_scan import codegen_sources, emitter_source
 from tests.node_helpers import HAS_EXNREF, harness_command, needs_node
 from tests.test_gc_heap_growth_1731 import (
     FACTOR, GC_PER_ALLOC, SIZES, _collector_per_alloc, _compile, _run,
@@ -829,6 +830,18 @@ COPIES = {
 }
 
 
+def _memory_copies(root: Path) -> list[str]:
+    """Where the emitters of the `vera` package at *root* write
+    `memory.copy`."""
+    return [
+        f"{path.relative_to(root).as_posix()}:{n}"
+        for path in sorted(codegen_sources(root))
+        if path.name != "wasi.py"
+        for n, line in enumerate(emitter_source(path, root).splitlines(), 1)
+        if "memory.copy" in line.split("#")[0]
+    ]
+
+
 def test_the_module_holds_one_memory_copy() -> None:
     """The emitters write `memory.copy` once, in `$copy`: a copy written
     any other way with that instruction would not be counted.  (A copy
@@ -836,15 +849,27 @@ def test_the_module_holds_one_memory_copy() -> None:
     the reversals, the encoders' table lookups and a sort's moves, which
     have the same shape, so `COPIES` holds the built-ins that copy by
     their counts instead.)  The WASI adapter is a module of its own."""
-    root = Path(__file__).resolve().parent.parent / "vera"
-    sites = [
-        f"{path.relative_to(root).as_posix()}:{n}"
-        for path in sorted([*root.glob("wasm/*.py"), *root.glob("codegen/*.py")])
-        if path.name != "wasi.py"
-        for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)
-        if "memory.copy" in line.split("#")[0]
-    ]
+    sites = _memory_copies(Path(__file__).resolve().parent.parent / "vera")
     assert len(sites) == 1 and sites[0].startswith("codegen/assembly.py:"), sites
+
+
+def test_a_second_memory_copy_is_seen_wherever_it_is_written(
+        tmp_path: Path) -> None:
+    """Each module of the layer with a copy added to its end, the one that
+    holds the local-reuse reader's table (#2046) among them."""
+    root = Path(__file__).resolve().parent.parent / "vera"
+    planted = ["def _planted():", '    return ["memory.copy"]', ""]
+    expected = _memory_copies(root)
+    for path in codegen_sources(root):
+        rel = path.relative_to(root)
+        text = path.read_text(encoding="utf-8").rstrip("\n")
+        copy = tmp_path / rel
+        copy.parent.mkdir(exist_ok=True)
+        copy.write_text("\n".join([text, *planted]), encoding="utf-8")
+        if path.name != "wasi.py":
+            expected.append(f"{rel.as_posix()}:{text.count(chr(10)) + 3}")
+    assert "wasm/local_reuse.py" in {at.split(":")[0] for at in expected}
+    assert sorted(_memory_copies(tmp_path)) == sorted(expected)
 
 
 @pytest.mark.parametrize("builtin", sorted(COPIES))

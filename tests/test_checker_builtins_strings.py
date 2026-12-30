@@ -848,6 +848,29 @@ private fn f(@String, @Bool -> @String)
 class TestMarkdownBuiltins:
     """Type-checking for md_parse, md_render, md_has_heading, etc."""
 
+    def test_repro_the_thematic_break_is_a_bare_name(self) -> None:
+        """Spec §9.7.3 declares `MdThematicBreak` with no fields, so it is
+        written as a bare name, as any such constructor is (§2.4)."""
+        _check_ok("""
+private fn f(@Unit -> @MdBlock)
+  requires(true) ensures(true) effects(pure)
+{ MdThematicBreak }
+""")
+
+    def test_repro_the_thematic_break_takes_no_argument(self) -> None:
+        """`MdThematicBreak(1)` is refused as a user type's constructor of
+        no fields is: E211, and not a wrong number of fields (E212)."""
+        def codes(ctor: str, decl: str = "") -> list[str | None]:
+            return [e.error_code for e in _check_err(f"""
+{decl}
+private fn f(@Unit -> @Int)
+  requires(true) ensures(true) effects(pure)
+{{ match {ctor}(1) {{ _ -> 1 }} }}
+""", "is nullary but was given 1 argument(s)")]
+
+        assert codes("MdThematicBreak") == ["E211"]
+        assert codes("Mine", "private data D { Mine, Held(Int) }") == ["E211"]
+
     def test_md_parse_ok(self) -> None:
         _check_ok("""
 private fn f(@String -> @MdBlock)

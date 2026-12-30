@@ -68,7 +68,7 @@ private fn make_bad(-> @IntToInt) requires(true) ensures(true) effects(pure) {
   }
 }
 
-private fn use_it(@IntToInt, @Int -> @Int) requires(true) ensures(true) effects(pure) {
+public fn use_it(@IntToInt, @Int -> @Int) requires(true) ensures(true) effects(pure) {
   apply_fn(@IntToInt.0, @Int.0)
 }
 
@@ -340,7 +340,7 @@ private fn make_bad(-> @IntToInt) requires(true) ensures(true) effects(pure) {
   }
 }
 
-private fn use_it(@IntToInt, @Int -> @Int) requires(true) ensures(true) effects(pure) {
+public fn use_it(@IntToInt, @Int -> @Int) requires(true) ensures(true) effects(pure) {
   apply_fn(@IntToInt.0, @Int.0)
 }
 

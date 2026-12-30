@@ -133,6 +133,10 @@ _CHECKER_ITSELF = (
     "pipeline.check hands back the checker's tables and naming environment, "
     "not the checker"
 )
+_PRELUDE_NAMESPACE = (
+    "checks a program in the prelude's own namespace, as the compiler checks "
+    "its library; pipeline.check checks a program as a user's"
+)
 _SPY = (
     "spies on the compile `vera test` runs: it replaces vera.codegen.compile "
     "with a wrapper that calls the real one and keeps the WAT, so the compile "
@@ -174,6 +178,7 @@ ALLOWED: Mapping[str, str] = {
     "tests/test_duplicate_names_1433.py::_checker_after_a_check": _CHECKER_ITSELF,
     "tests/test_effect_op_determinism.py::_run_seeded": _HASH_SEED,
     "tests/test_field_layout_one_source_1466.py::_run": _ANOTHER_TREE,
+    "tests/test_forward_references_2050.py::_checked_as_the_prelude": _PRELUDE_NAMESPACE,
     "tests/test_html.py::_try_parse": _LARK_TREE,
     "tests/test_html_in_module_1731.py::_wasi_proc": _INHERITED_STDIN,
     "tests/test_json_in_module_1731.py::_wasi": _INHERITED_STDIN,

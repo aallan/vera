@@ -445,13 +445,13 @@ def _builtin_type_names() -> list[str]:
 
     THREE registries, because no one of them is the whole set (PR #1372
     review).  ``_register_builtin_adts`` holds ``Option`` / ``Result`` /
-    ``Ordering`` / ``UrlParts`` / ``Tuple`` / ``MdInline`` / ``MdBlock``;
-    :func:`~vera.prelude.prelude_adt_names` holds the five the PRELUDE
-    injects on demand — ``Json``, ``HtmlNode``, ``Decimal``, ``Request``,
-    ``Response`` — which the Pass-0.5 snapshot is taken too early to see, and which are
+    ``Ordering`` / ``UrlParts`` / ``Tuple``;
+    :func:`~vera.prelude.prelude_adt_names` holds the ones the PRELUDE
+    injects on demand — ``Json``, ``HtmlNode``, ``MdInline``, ``MdBlock``,
+    ``Decimal``, ``Request``, ``Response`` — which the Pass-0.5 snapshot is taken too early to see, and which are
     exactly the names #1316's own repro is about; and the built-in
     CONTAINERS are branched on by name in codegen and are in neither.
-    Reading only the first missed the five the prelude declares.
+    Reading only the first missed the ones the prelude declares.
 
     ``Tuple`` is INCLUDED, and was wrongly excluded at first on the grounds
     that codegen's constructor path special-cases the name: that is a
@@ -1958,7 +1958,7 @@ public fn main(@Unit -> @Int)
         emitted signature comes from the Pass-2 derivation, so a wrong
         registry entry is masked — which is exactly why it is asserted
         directly rather than left to a behaviour test: `_fn_sigs` is what
-        call sites and the `fn_param_types` consumers read, and an entry
+        call sites read, and an entry
         that says i64 where the function takes i32 is a falsehood waiting
         for its first consumer.  The entry's alias takes a fresh name:
         ``type Json = Int;`` itself is refused at check (#1469).

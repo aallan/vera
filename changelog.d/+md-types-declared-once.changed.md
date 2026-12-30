@@ -1,0 +1,1 @@
+- **`MdInline` and `MdBlock` are declared once, in the standard library.**  `vera/library/markdown.vera` declares both with `data`, and the type checker and code generation read the declaration.  Before, each held a copy of its own written by hand.  The compiled form of a value is the same.

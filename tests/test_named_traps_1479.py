@@ -47,10 +47,11 @@ from pathlib import Path
 
 import pytest
 
-from tests.guard_emitter_scan import codegen_sources
+from tests.guard_emitter_scan import codegen_sources, emitter_source
 from tests import pipeline
 from tests.node_helpers import (
-    HAS_EXNREF, NEEDS_NODE_REASON, harness_command, needs_node, run_harness,
+    HAS_EXNREF, NEEDS_NODE_REASON, fn_call, harness_command, needs_node,
+    run_harness,
 )
 from tests.test_browser import _run_node
 from vera.checker import typecheck_with_artifacts
@@ -208,7 +209,7 @@ def literal_sites_for_tree(
 def literal_sites() -> Counter[tuple[str, str]]:
     found: Counter[tuple[str, str]] = Counter()
     for path in codegen_sources():
-        tree = pyast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        tree = pyast.parse(emitter_source(path), filename=str(path))
         found.update(literal_sites_for_tree(tree, _rel(path)))
     return found
 
@@ -285,6 +286,22 @@ def test_every_trap_the_codegen_emits_is_accounted_for() -> None:
     assert actual == expected, _diff(actual, expected)
 
 
+def test_a_trap_beside_the_reader_s_table_is_still_an_emitter_s(
+        tmp_path: Path) -> None:
+    """Only the statements that name instructions to read them are left out
+    (#2046): a trap written anywhere else in the same module is counted."""
+    path = tmp_path / "wasm" / "local_reuse.py"
+    path.parent.mkdir()
+    path.write_text(
+        '_PLAIN = re.compile("unreachable")\n'
+        'def _instructions():\n    return {"unreachable": 1}\n'
+        'def finish_function(body):\n    return [*body, "unreachable"]\n',
+        encoding="utf-8")
+    tree = pyast.parse(emitter_source(path, tmp_path))
+    assert literal_sites_for_tree(tree, "wasm/local_reuse.py") == Counter(
+        {("wasm/local_reuse.py:finish_function", "unreachable"): 1})
+
+
 def narrowing_sites_for_tree(tree: pyast.AST, rel: str) -> Counter[str]:
     """``site -> count`` of the raw ``i32.wrap_i64`` the module's WAT text
     holds, read as :func:`literal_sites_for_tree` reads a trap."""
@@ -304,7 +321,7 @@ def narrowing_sites_for_tree(tree: pyast.AST, rel: str) -> Counter[str]:
 def narrowing_sites() -> Counter[str]:
     found: Counter[str] = Counter()
     for path in codegen_sources():
-        tree = pyast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        tree = pyast.parse(emitter_source(path), filename=str(path))
         found.update(narrowing_sites_for_tree(tree, _rel(path)))
     return found
 
@@ -1476,8 +1493,8 @@ def test_the_browser_names_an_exception_leaving_an_entry_point(
     wasm = tmp_path / "escape.wasm"
     wasm.write_bytes(result.wasm_bytes)
     assert _NODE is not None
-    out = _NODE(wasm, fn=entry,
-                fn_args=[str(ESCAPES[case][2])] if entry == "f" else None)
+    args = [ESCAPES[case][2]] if entry == "f" else []
+    out = _NODE(wasm, call=fn_call(wasm, result, entry, args))
     _assert_escape(case, entry, out["trapKind"], out["error"], out["fix"])
 
 

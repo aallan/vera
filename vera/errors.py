@@ -6,10 +6,11 @@ See spec/00-introduction.md, Section 0.5 "Diagnostics as Instructions".
 
 from __future__ import annotations
 
+import difflib
 import shlex
 import unicodedata
 from dataclasses import dataclass
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from pathlib import Path
 from typing import Any, Optional, Protocol, TypedDict
 
@@ -1175,6 +1176,8 @@ ERROR_CODES: dict[str, str] = {
     "E188": "Missing visibility on a top-level declaration",
     "E189": "old()/new() names an effect with no state",
     "E190": "Function value whose parameter is narrower, or result wider, than its function type's",
+    "E191": "old()/new() where the clause cannot read the function's cell",
+    "E192": "Import list names no importable declaration",
     # E2xx — Type Checker: Calls
     "E200": "Unresolved function",
     "E201": "Wrong argument count",
@@ -1230,6 +1233,7 @@ ERROR_CODES: dict[str, str] = {
     "E340": "Code generation cannot lower this construct",
     "E341": "Exn handler clause value incompatible with the handler's",
     "E342": "Handler clause parameter type the operation's value does not fit",
+    "E343": "State handler gives its cell no first value",
     # E5xx — Verification
     "E500": "Postcondition verified false",
     "E501": "Call-site precondition violation",
@@ -1296,4 +1300,15 @@ ERROR_CODES: dict[str, str] = {
     "E911": "Optional dependency not installed",
     "E912": "Output path cannot be written",
     "E913": "Source file cannot be read",
+    "E914": "Function to run leaves a State cell unhandled",
 }
+
+
+def close_names(name: str, candidates: Iterable[str]) -> list[str]:
+    """The *candidates* a misspelt *name* may have meant, the closest first
+    and at most three: the ones that differ in case alone, then by
+    similarity.  The one place a fix gets a suggested spelling from."""
+    known = sorted(set(candidates))
+    same = [c for c in known if c.casefold() == name.casefold()]
+    return list(dict.fromkeys(
+        [*same, *difflib.get_close_matches(name, known, n=3)]))[:3]
