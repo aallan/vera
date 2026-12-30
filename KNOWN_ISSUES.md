@@ -34,6 +34,7 @@ Defects in shipped compiler, runtime, or tooling behaviour. This table matches t
 | A closure that returns a closure that applies a third closure passes `vera check` and stops `vera verify`, `vera compile` and `vera run` with an internal error (`E699`, `duplicate type identifier`): the module's closure signatures are numbered in two tables, which give one name to two signatures.  Move the innermost body into a `private` function and call it there. | [#2154](https://github.com/aallan/vera/issues/2154) |
 | Code generation builds a function's run-time termination check from its first `decreases` clause, where the verifier obligates every one.  A later clause that is not proved has no check: with `decreases(@Int.0)` and then `decreases(0)`, `vera verify` reports `E541`, and `vera run` runs the recursion the second clause forbids.  Write one `decreases` clause. | [#2156](https://github.com/aallan/vera/issues/2156) |
 | An effect row that names one instance twice is accepted, where spec §7.3 forbids it: `effects(<IO, IO>)` checks, verifies and runs as `effects(<IO>)` does.  Name each instance once. | [#2157](https://github.com/aallan/vera/issues/2157) |
+| `vera verify` refuses a true contract over `pi()`, `e()`, or a `Byte` with `E500`.  The verifier holds no value for the two constants and no range for a `Byte`: `ensures(pi() > 3.0)` and `ensures(byte_to_int(@Byte.0) <= 255)` are both refuted, with a counterexample that no run produces.  For a constant, write its value as a literal. | [#2158](https://github.com/aallan/vera/issues/2158) |
 
 ## Limitations
 
