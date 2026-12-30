@@ -649,7 +649,14 @@ def _say_still_working(
 
     *set_by* is what sets the budget of the verifier's questions; the budget
     of the search for test inputs is fixed.  The line is no diagnostic: it
-    has no code, is in no envelope and moves no exit status."""
+    has no code, is in no envelope and moves no exit status.
+
+    So a write of it that fails leaves nothing behind.  It goes past the
+    stream's buffer, to the file below it: text a failed write leaves in the
+    buffer fails again when the interpreter flushes the stream as it ends,
+    and that exits 120.  The file is found through `sys.stderr`, which is
+    None where stderr was closed, and not by its descriptor, which another
+    file may then hold."""
     from vera import waiting
 
     if quiet:
@@ -658,14 +665,19 @@ def _say_still_working(
     def tell(wait: waiting.Wait) -> None:
         asked = wait.asked
         setter = "" if asked.kind == "inputs" else f"; `{set_by}` sets that limit"
-        with contextlib.suppress(OSError):  # a closed stderr stops no run
-            sys.stderr.write(
-                f"still working: the solver has spent {wait.seconds:.1f} s on "
-                f"{_WAITING_ON[asked.kind]} '{asked.fn_name}' "
-                f"({asked.file or '<unknown>'}, line {asked.line}). That "
-                f"can take several questions of up to "
-                f"{asked.budget_ms / 1000:g} s each{setter}.\n")
-            sys.stderr.flush()
+        line = (
+            f"still working: the solver has spent {wait.seconds:.1f} s on "
+            f"{_WAITING_ON[asked.kind]} '{asked.fn_name}' "
+            f"({asked.file or '<unknown>'}, line {asked.line}). No action "
+            f"is needed. It can take several questions of up to "
+            f"{asked.budget_ms / 1000:g} s each{setter}.")
+        buffer = getattr(sys.stderr, "buffer", None)
+        if buffer is not None:
+            # Unbuffered, or a stream in memory, which holds nothing back.
+            unbuffered = getattr(buffer, "raw", buffer)
+            with contextlib.suppress(OSError):
+                unbuffered.write(
+                    (line + os.linesep).encode("utf-8", "backslashreplace"))
 
     return waiting.watching(tell)
 

@@ -4924,13 +4924,14 @@ class SmtContext:
         if not any(v.precondition is contract.requires
                    and _same_call_site(v.call_node, call)
                    for v in self._call_violations):
+            with self._about_call(contract.requires, call):
+                clause = self._violation_clause(
+                    None, predicate, call, goal, env, result.counterexample)
             self._call_violations.append(CallViolation(
                 callee_name=callee_name, call_node=call,
                 precondition=contract.requires,
                 counterexample=result.counterexample,
-                clause=self._violation_clause(
-                    None, predicate, call, goal, env,
-                    result.counterexample),
+                clause=clause,
                 refuted=result.refuted,
             ))
         return terms
@@ -5261,14 +5262,16 @@ class SmtContext:
                     for v in self._call_violations
                 )
                 if not already:
+                    with self._about_call(recorded, call_node):
+                        clause = self._violation_clause(
+                            callee_info, contract.expr, call_node, z3_pre,
+                            env, result.counterexample)
                     self._call_violations.append(CallViolation(
                         callee_name=callee_name,
                         call_node=call_node,
                         precondition=recorded,
                         counterexample=result.counterexample,
-                        clause=self._violation_clause(
-                            callee_info, contract.expr, call_node, z3_pre,
-                            env, result.counterexample),
+                        clause=clause,
                         refuted=result.refuted,
                     ))
                 return False
