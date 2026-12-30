@@ -7,20 +7,26 @@ call fails and every count of failures up to past the limit, and holds the
 exit status, every line printed, the POSTs, the calls and the waits.  The
 census at the end holds that no other code asks GitHub for a run's jobs.
 
-Every test here runs on every pull request: the file carries no matrix marker.
+The marker names two modules: the reader decides how each call is tried
+again, and `matrix_rerun.py` decides the POST and the read after it, which are
+calls of the product too.  `matrix_gate.py` hands its one listing to the
+reader, and tests/test_matrix_gate.py holds what it makes of the answer.
 """
 
 from __future__ import annotations
 
 import ast
+import contextlib
+import io
 import itertools
 import json
 import re
 import subprocess
 import sys
+import tempfile
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import pytest
 import yaml
@@ -28,6 +34,8 @@ import yaml
 from tests.test_matrix_gate import mg
 from tests.test_matrix_rerun import BASE, DROPPED_CELL, FIXTURES, _Api, _main, _posts, mr
 from tests.test_scorecard import SC, _recorded
+
+pytestmark = pytest.mark.matrix(decides=["scripts/run_jobs.py", "scripts/matrix_rerun.py"])
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS = ROOT / "scripts"
@@ -282,36 +290,95 @@ def _must(site: Site, post: Site | None, kind: str, count: int, took: bool) -> t
     return int(failed or not took), [started, *retries, last], 1, calls, 1 + len(retries)
 
 
-@pytest.mark.parametrize("program", PROGRAMS)
+class Call(NamedTuple):
+    """One call of a script's own runs, and whether its POST starts a new
+    attempt, which only the POST and the read after it can tell."""
+
+    program: str
+    site: Site
+    post: Site | None
+    took: bool
+
+
+def _calls() -> dict[str, Call]:
+    """Every call each script makes, by a name for the cell's id."""
+    calls = {}
+    with (
+        pytest.MonkeyPatch.context() as monkeypatch, tempfile.TemporaryDirectory() as directory,
+        contextlib.redirect_stdout(io.StringIO()),
+    ):
+        for program, drive in PROGRAMS.items():
+            sites = _sites(Path(directory), monkeypatch, drive)
+            post = _post(sites)
+            for number, site in enumerate(sites, 1):
+                for took in (True, False) if site == post or site[1] else (True,):
+                    name = f"{Path(program).stem} call {number}" + ("" if took else ", no new attempt")
+                    calls[name] = Call(program, site, post, took)
+    return calls
+
+
+CALLS = _calls()
+
+
+def _hold(
+    call: Call, kind: str, count: int,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    """One cell: the call's first *count* tries fail as *kind* does."""
+    plan = {call.site: (kind, count)}
+    if call.site[1] and call.post:
+        plan[call.post] = ("502", 1)
+    gh = _Gh(_Clock(), plan, call.took)
+    capsys.readouterr()
+    status = PROGRAMS[call.program](tmp_path, monkeypatch, gh)
+    printed = capsys.readouterr().out.splitlines()
+    must_status, lines, *must = _must(call.site, call.post, kind, count, call.took)
+    did = [sum("POST" in args for args, _posted in gh.calls), gh.calls.count(call.site), len(gh.clock.waits)]
+    cell = (call, kind, count)
+    assert (status, did) == (must_status, must), (cell, printed)
+    assert len(printed) == len(lines) and all(map(re.fullmatch, lines, printed)), (cell, printed, lines)
+    assert set(gh.clock.waits) <= {rj.WAIT}, cell
+
+
+@pytest.mark.parametrize("call", CALLS)
+@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize("count", range(rj.TRIES + 2))
 def test_every_call_over_every_failure_and_count(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], program: str,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    call: str, kind: str, count: int,
 ) -> None:
     """The class of #2148: every call a script makes x every way it fails x
     how many times x, once the POST has gone, whether it took."""
-    drive = PROGRAMS[program]
-    sites = _sites(tmp_path, monkeypatch, drive)
-    post = _post(sites)
-    # Each kind of call is there, so no part of the matrix is empty.
-    assert sum("/jobs?" in site[0][0] for site in sites) >= 2, sites
-    if program == "matrix_rerun.py":
-        assert post and any(site[1] for site in sites)
-        assert sum("check-runs" in " ".join(site[0]) for site in sites) == 2, sites
-    wrong = []
-    for site, kind, count in itertools.product(sites, KINDS, range(rj.TRIES + 2)):
-        for took in (True, False) if site == post or site[1] else (True,):
-            plan = {site: (kind, count)}
-            if site[1] and post:
-                plan[post] = ("502", 1)
-            gh = _Gh(_Clock(), plan, took)
-            capsys.readouterr()
-            status = drive(tmp_path, monkeypatch, gh)
-            printed = capsys.readouterr().out.splitlines()
-            must_status, lines, *must = _must(site, post, kind, count, took)
-            did = [sum("POST" in args for args, _posted in gh.calls), gh.calls.count(site), len(gh.clock.waits)]
-            same = len(printed) == len(lines) and all(map(re.fullmatch, lines, printed))
-            if status != must_status or did != must or not same or set(gh.clock.waits) - {rj.WAIT}:
-                wrong.append((site, kind, count, took, status, did, printed, must_status, must, lines))
-    assert not wrong, f"{len(wrong)} cells, the first: {wrong[:2]}"
+    _hold(CALLS[call], kind, count, tmp_path, monkeypatch, capsys)
+
+
+def test_no_part_of_the_product_is_empty() -> None:
+    """Each kind of call is among the calls the scripts' runs gave."""
+    asked = {
+        program: [(" ".join(call.site[0]), call.site[1]) for call in CALLS.values() if call.program == program]
+        for program in PROGRAMS
+    }
+    for calls in asked.values():
+        assert sum("/jobs?" in call for call, _posted in calls) >= 2, calls
+    rerun = [call for call, _posted in asked["matrix_rerun.py"]]
+    assert sum("check-runs" in call for call in rerun) == 2 == sum("POST" in call for call in rerun), rerun
+    assert sum(posted for _call, posted in asked["matrix_rerun.py"]) == 2, asked
+
+
+def test_repro_2148_each_rule_of_a_failure_is_held_whatever_the_sample(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The cells that kill the documented mutants, which every pull request
+    runs: each call answered at once, after a 502 and never, and each kind of
+    failure at a read, at the POST and at the read after it."""
+    for call in CALLS.values():
+        for count in (0, 1, rj.TRIES - 1, rj.TRIES):
+            _hold(call, "502", count, tmp_path, monkeypatch, capsys)
+    first = {program: next(call for call in CALLS.values() if call.program == program) for program in PROGRAMS}
+    told = [call for call in CALLS.values() if call.site == call.post or call.site[1]]
+    notes = [call for call in CALLS.values() if "check-runs" in " ".join(call.site[0])][:1]
+    for call, kind in itertools.product([*first.values(), *notes, *told], KINDS):
+        _hold(call, kind, 1, tmp_path, monkeypatch, capsys)
 
 
 @pytest.mark.parametrize("program", PROGRAMS)

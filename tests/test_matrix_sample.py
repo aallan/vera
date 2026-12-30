@@ -790,6 +790,7 @@ MARKED_FILES = (
     "test_result_reference_type_1517.py",
     "test_round_ties_away_1978.py",
     "test_rows_without_checks_1861.py",
+    "test_run_jobs.py",
     "test_secret_redaction_1854.py",
     "test_self_qualified_calls_1558.py",
     "test_shadow_stack_chunks_1719.py",
