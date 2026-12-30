@@ -268,15 +268,15 @@ class TestATypeReachedThroughASignature:
     def test_a_field_of_an_imported_type(
         self, tmp_path: Path, op: str,
     ) -> None:
-        """The entry imports ``Pair`` and ``MkPair`` but not the ``Colour``
+        """The entry imports ``Pair`` but not the ``Colour``
         in its field, which the render reaches only through the layout."""
         body = f"{op}(MkPair(favourite(()), 1))"
         variant = _run(tmp_path / "variant", {
             "mb.vera": _MB,
-            "main.vera": _entry("Pair, MkPair, favourite", _OPS[op], body)})
+            "main.vera": _entry("Pair, favourite", _OPS[op], body)})
         control = _run(tmp_path / "control", {
             "mb.vera": _MB,
-            "main.vera": _entry("Pair, MkPair, favourite, Colour",
+            "main.vera": _entry("Pair, favourite, Colour",
                                 _OPS[op], body)})
         assert control[0] == "ok", control
         assert variant == control
