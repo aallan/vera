@@ -1192,8 +1192,8 @@ class _TrapIndex:
             and not (isinstance(contract.expr, ast.BoolLit)
                      and contract.expr.value)
         ]
-        clauses += [(contract, "decreases") for contract in decl.contracts
-                    if isinstance(contract, ast.Decreases)]
+        if decl.decreases is not None:
+            clauses.append((decl.decreases, "decreases"))
         clauses += [(node, "assert") for node in walk_nodes(decl.body)
                     if isinstance(node, ast.AssertExpr)]
         for node, kind in clauses:
@@ -1896,15 +1896,15 @@ def _failed_function_name(diag: Diagnostic) -> str | None:
 
 
 def _has_nontrivial_contracts(decl: ast.FnDecl) -> bool:
-    """Check if a function has any non-trivial requires/ensures."""
+    """Check if a function has a non-trivial requires/ensures, or a measure."""
+    if decl.decreases is not None:
+        return True
     for contract in decl.contracts:
         if isinstance(contract, (ast.Requires, ast.Ensures)):
             if not (
                 isinstance(contract.expr, ast.BoolLit) and contract.expr.value
             ):
                 return True
-        if isinstance(contract, ast.Decreases):
-            return True
     return False
 
 

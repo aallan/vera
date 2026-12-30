@@ -367,6 +367,19 @@ class FnDecl(Decl):
     #: Where the name is written (:func:`_name_site`).
     name_span: Span | None = _name_site()
 
+    @property
+    def decreases(self) -> Decreases | None:
+        """The function's termination measure: its one ``decreases`` clause,
+        or None where it has none (spec §5.6.1).
+
+        The one place a function's measure is chosen (#2156): every phase
+        reads it here, and none looks for a ``decreases`` in `contracts`.
+        The checker refuses each clause after this one (E194)."""
+        for contract in self.contracts:
+            if isinstance(contract, Decreases):
+                return contract
+        return None
+
 
 @dataclass(frozen=True)
 class DataDecl(Decl):

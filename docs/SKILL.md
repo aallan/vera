@@ -200,7 +200,7 @@ private fn function_name(@ParamType1, @ParamType2 -> @ReturnType)
 }
 ```
 
-The order is fixed: every contract clause first (`requires`, `ensures` and `decreases`, in any order among themselves, and each may appear more than once), then exactly one `effects` clause, then the body.  A contract clause
+The order is fixed: every contract clause first (`requires`, `ensures` and `decreases`, in any order among themselves), then exactly one `effects` clause, then the body.  `requires` and `ensures` may each appear more than once, and repeated clauses are conjoined; a function has at most one `decreases` (`E194`).  A contract clause
 written after `effects` is a parse error (`E032`) naming the move.
 (`invariant` is a `data` declaration's clause, not a function's.)
 
@@ -1422,7 +1422,7 @@ private fn factorial(@Nat -> @Nat)
 }
 ```
 
-For nested recursion, use lexicographic ordering: `decreases(@Nat.0, @Nat.1)`.
+For nested recursion, use lexicographic ordering: `decreases(@Nat.0, @Nat.1)`.  A function has one `decreases` clause, so several components go in that clause as a tuple; a second clause is rejected (`E194`).
 
 **A precondition no argument can satisfy is not a proof.** `requires(@Int.0 > 5 && @Int.0 < 3)` has no model, so every obligation in the function would discharge from a contradiction, and the body is never checked against a reachable state. `vera verify` reports **E538**, an ERROR, and refuses the program at the definition; the function's *proved* obligations are demoted to `tier3_unguarded` (counted in no tier).  An obligation that came back anything else (`violated`, `tier3`, `tier3_unguarded`) keeps its status and its own code, because a contradiction can only manufacture a proof and that verdict was reached for some other reason.  A call to such a function reports the ordinary `E501` when the callee is monomorphic; through a `forall` generic it is only disclosed. A top-level `assume` is a premise here too, because it is taken on trust rather than discharged: `assume(@Int.0 < 3); assume(@Int.0 > 5);` is the same contradiction, and the diagnostic points at the `assume` rather than at a `requires` that may be blameless. A branch or `match` arm whose guard cannot hold is *unreachable* rather than contradictory, and is not reported. The same demotion under **E539** means the premises contradict a fact derived from the program: a callee's postcondition, a refined return, a declared-type fact.  Usually that is the program disagreeing with itself (an `assume` or a `requires` no callee's contract permits) and the fix is to weaken one of them; only when no such premise is at fault is the derived fact the compiler's, and worth reporting. E539 stays a warning where E538 is an error: the premise at fault there can be one you do not control, so the run declines to certify rather than refusing your program.  A third code, **E540**, is neither: it means the premises could not be SHOWN satisfiable and they use arithmetic outside the decidable fragment (a product or a division of two slot references), so Tier 1 is withheld rather than claimed; raise `--timeout-ms` or replace the nonlinear premise with a linear bound.  E539 also covers the case where the solver could not decide which layer is at fault: E538 refuses only on a REFUTATION of your own premises, so a budget too small to attribute the contradiction never refuses your program.
 

@@ -5376,12 +5376,11 @@ class ContractVerifier:
         #     measure.
         self._record_call_obligations(decl, smt)
         self._opaque_shadows = []
-        for contract in decl.contracts:
-            if isinstance(contract, ast.Decreases) and contract.exprs:
-                self._walk_evaluated(
-                    decl, self._measure_components_at_entry(decl, contract),
-                    smt, slot_env, assumptions, EvaluatedAt("measure"),
-                )
+        if decl.decreases is not None:
+            self._walk_evaluated(
+                decl, self._measure_components_at_entry(decl, decl.decreases),
+                smt, slot_env, assumptions, EvaluatedAt("measure"),
+            )
 
         # 5. Translate function body.  Its call checks refuse on a value the
         #    verifier cannot state only where the precondition is false for
@@ -5807,7 +5806,7 @@ class ContractVerifier:
         #     recursive call.
         self._record_call_obligations(decl, smt)
 
-        # 8. Handle decreases clauses — attempt verification.
+        # 8. Handle the decreases clause — attempt verification.
         # #1520: the group is the function's cycle in the program's WHOLE
         # call graph.  It was the function and its `where` group, so a cycle
         # through any other declaration had its measure proved over the
@@ -5815,57 +5814,57 @@ class ContractVerifier:
         # call chain, trapped.
         group_decls = self._decreases_group(decl, parent_where_group)
 
-        for contract in decl.contracts:
-            if isinstance(contract, ast.Decreases):
-                # #1480: the measure on each self-recursive TAIL call's
-                # arguments, where the compiled function evaluates it before
-                # the call is made (the entry evaluation is step 4c).
-                self._obligate_measure_at_tail_calls(
-                    decl, contract, smt, slot_env, assumptions)
-                verdict = (
-                    "undecided" if group_decls is None
-                    else self._verify_decreases(
-                        decl, contract, smt, slot_env, group_decls))
-                # #1480: the two translations above re-read the measure —
-                # at entry, which step 4c already obligated, and at EVERY
-                # recursive call site without that site's path conditions,
-                # which are the termination proof's premises, not the
-                # solver's.  A call-site precondition they find violated is
-                # therefore either a repeat or a check under the wrong facts,
-                # so their outcomes are dropped; the evaluation points were
-                # each obligated under their own (4c, the tail-call walk,
-                # 7f).  A demotion found only here is a repeat of one of
-                # those, or about an evaluation codegen never makes: it was
-                # reported as a second E532, at the measure's own call.
-                smt.drain_call_violations()
-                smt.drain_call_demotions()
-                if verdict == "verified":
-                    self._record_obligation(
-                        decl.name, "decreases", contract, "verified",
-                    )
-                elif verdict == "ended":
-                    self._record_ended(
-                        decl, "decreases", contract,
-                        f"Termination metric in '{decl.name}'")
-                else:
-                    self._record_obligation(
-                        decl.name, "decreases", contract, "tier3",
-                        error_code="E525",
-                    )
-                    self._warning(
-                        contract,
-                        f"Termination metric in '{decl.name}' cannot be "
-                        f"statically verified yet. "
-                        f"Contract will be checked at runtime.",
-                        rationale="Self-recursive functions with Nat or "
-                                  "structural ADT measures are verified "
-                                  "automatically. This function may use "
-                                  "a measure that cannot be translated "
-                                  "to Z3.",
-                        spec_ref='Chapter 5, Section 5.6.1 "Decreases Clauses"',
-                        error_code="E525",
-                        tier=3,
-                    )
+        measure = decl.decreases
+        if measure is not None:
+            # #1480: the measure on each self-recursive TAIL call's
+            # arguments, where the compiled function evaluates it before
+            # the call is made (the entry evaluation is step 4c).
+            self._obligate_measure_at_tail_calls(
+                decl, measure, smt, slot_env, assumptions)
+            verdict = (
+                "undecided" if group_decls is None
+                else self._verify_decreases(
+                    decl, measure, smt, slot_env, group_decls))
+            # #1480: the two translations above re-read the measure —
+            # at entry, which step 4c already obligated, and at EVERY
+            # recursive call site without that site's path conditions,
+            # which are the termination proof's premises, not the
+            # solver's.  A call-site precondition they find violated is
+            # therefore either a repeat or a check under the wrong facts,
+            # so their outcomes are dropped; the evaluation points were
+            # each obligated under their own (4c, the tail-call walk,
+            # 7f).  A demotion found only here is a repeat of one of
+            # those, or about an evaluation codegen never makes: it was
+            # reported as a second E532, at the measure's own call.
+            smt.drain_call_violations()
+            smt.drain_call_demotions()
+            if verdict == "verified":
+                self._record_obligation(
+                    decl.name, "decreases", measure, "verified",
+                )
+            elif verdict == "ended":
+                self._record_ended(
+                    decl, "decreases", measure,
+                    f"Termination metric in '{decl.name}'")
+            else:
+                self._record_obligation(
+                    decl.name, "decreases", measure, "tier3",
+                    error_code="E525",
+                )
+                self._warning(
+                    measure,
+                    f"Termination metric in '{decl.name}' cannot be "
+                    f"statically verified yet. "
+                    f"Contract will be checked at runtime.",
+                    rationale="Self-recursive functions with Nat or "
+                              "structural ADT measures are verified "
+                              "automatically. This function may use "
+                              "a measure that cannot be translated "
+                              "to Z3.",
+                    spec_ref='Chapter 5, Section 5.6.1 "Decreases Clauses"',
+                    error_code="E525",
+                    tier=3,
+                )
 
         # 8b. Second demotion drain (#882 GAP-1).  A contracted call that
         #     appears inside an ensures / refined-return / decreases predicate
@@ -7763,15 +7762,11 @@ class ContractVerifier:
                     type_name, z3_arg,
                     known=smt.known_form(arg_expr, site.env))
 
-            # For cross-calls, use the callee's decreases expression
-            callee_measure_expr: ast.Expr
-            if callee_decl is decl:
-                callee_measure_expr = measure_expr
-            else:
-                found = self._find_decreases_expr(callee_decl)
-                if found is None:
-                    return "undecided"  # sibling has no decreases clause
-                callee_measure_expr = found
+            # The callee's own measure, which on a self call is this one
+            callee_measure = callee_decl.decreases
+            if callee_measure is None:
+                return "undecided"  # sibling has no decreases clause
+            callee_measure_expr = callee_measure.exprs[0]
 
             # Translate the callee's measure in callee's env
             with self._held_at(smt, site.path_conds):
@@ -7811,14 +7806,6 @@ class ContractVerifier:
                 return "undecided"
 
         return "ended" if ended else "verified"
-
-    @staticmethod
-    def _find_decreases_expr(decl: ast.FnDecl) -> ast.Expr | None:
-        """Extract the first decreases expression from a function's contracts."""
-        for c in decl.contracts:
-            if isinstance(c, ast.Decreases) and c.exprs:
-                return c.exprs[0]
-        return None
 
     def _collect_recursive_calls(
         self,
