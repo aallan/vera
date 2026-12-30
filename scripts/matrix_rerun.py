@@ -56,11 +56,11 @@ and asking again could start a second, so the script reads the run's latest
 attempt instead: a later attempt than the one that completed is the re-run,
 and without one the script fails and leaves the run to a person.
 
-The script ends whatever GitHub does.  The reads before the request end
-within ``LONGEST`` (scripts/run_jobs.py); the request takes at most
-``TIMEOUT``; and the read after a failed request starts ``WAIT`` later and
-takes at most ``TRIES * TIMEOUT + (TRIES - 1) * WAIT``.  That is
-:data:`WORST_CASE`, 3,160 seconds, inside the 360 minutes GitHub gives a job
+The script ends whatever GitHub does.  Where each wait takes the time asked
+for, the reads before the request end within ``LONGEST``
+(scripts/run_jobs.py); the request takes at most ``TIMEOUT``; and the read
+after a failed request starts ``WAIT`` later and takes at most
+``TRIES * TIMEOUT + (TRIES - 1) * WAIT``.  That is :data:`WORST_CASE`, 3,160 seconds, inside the 360 minutes GitHub gives a job
 that sets no limit.
 
 Everything read from the run is compared, and none of it is put into a
@@ -116,8 +116,9 @@ CELL = re.compile(r"test \([^,()]+, [^,()]+, part [1-9][0-9]*/[1-9][0-9]*\)")
 #: called workflow's jobs (``CI / ``); matrix_gate.py's ``_CALLER``.
 _CALLER = re.compile(r"[^/]+ / ")
 
-#: The longest the script's calls and waits can take, in seconds: the reads,
-#: the request, and the read after a request that failed.
+#: The longest the script's calls and waits can take, in seconds, where each
+#: wait takes the time asked for: the reads, the request, and the read after a
+#: request that failed.
 WORST_CASE = LONGEST + TIMEOUT + WAIT + (TRIES * TIMEOUT + (TRIES - 1) * WAIT)
 
 

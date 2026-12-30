@@ -27,6 +27,7 @@ import yaml
 
 from tests.test_matrix_gate import mg
 from tests.test_matrix_rerun import BASE, DROPPED_CELL, FIXTURES, _Api, _main, _posts, mr
+from tests.test_scorecard import SC, _recorded
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS = ROOT / "scripts"
@@ -40,13 +41,14 @@ class _Clock:
     def __init__(self) -> None:
         self.now = 0.0
         self.waits: list[float] = []
+        self.late = 0.0  # how much longer than asked a wait takes
 
     def __call__(self) -> float:
         return self.now
 
     def sleep(self, seconds: float) -> None:
         self.waits.append(seconds)
-        self.now += seconds
+        self.now += seconds + self.late
 
 
 def test_repro_2148_a_listing_that_answers_502_twice_is_read_again(
@@ -580,6 +582,66 @@ def test_a_re_run_started_during_the_reads_is_seen(tmp_path: Path, monkeypatch: 
 
     assert _main(tmp_path, monkeypatch, api, FIXTURES[BASE]["run"]) == 0
     assert _posts(gh.api) == []
+
+
+#: How late a wait that begins at the reads' start may return for the try
+#: after it to start on the budget's last second.
+ON_TIME = rj.BUDGET - rj.WAIT
+
+
+def test_repro_a_wait_that_returns_late_starts_no_read_past_the_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Each read of each caller fails once and the wait after it returns
+    late: at the deadline the read is made again, and a second after it the
+    failure stands, with its own text."""
+    for program, drive in PROGRAMS.items():
+        sites = _sites(tmp_path, monkeypatch, drive)
+        post = _post(sites)
+        for site, late in itertools.product((site for site in sites if site != post), (ON_TIME, ON_TIME + 1)):
+            clock = _Clock()
+            clock.late = late
+            gh = _Gh(clock, {site: ("502", 1), **({post: ("502", 1)} if site[1] and post else {})}, True)
+            capsys.readouterr()
+            status = drive(tmp_path, monkeypatch, gh)
+            made = (status, gh.calls.count(site))
+            assert made == ((0, 2) if late == ON_TIME else (1, 1)), (program, site, late)
+            if late > ON_TIME:
+                assert "(read 1 times)" in capsys.readouterr().out.splitlines()[-1], (program, site)
+
+    recorded = _recorded("github")
+    for late in (ON_TIME, ON_TIME + 1):
+        clock, asked = _Clock(), []
+        clock.late = late
+
+        def get(url: str, clock: _Clock = clock, asked: list[float] = asked) -> Any:
+            if "/jobs?" in url:
+                asked.append(clock.now)
+                if len(asked) == 1:
+                    raise SC.MeasureError("no answer")
+            return recorded(url)
+
+        monkeypatch.setattr(SC, "Reads", lambda api, clock=clock: rj.Reads(api, clock.sleep, clock))
+        if late == ON_TIME:
+            assert SC.pr_runs(get) and max(asked) == rj.BUDGET
+        else:
+            with pytest.raises(SC.MeasureError, match=r"no answer \(read 1 times\)$"):
+                SC.pr_runs(get)
+            assert asked == [0.0]
+
+
+def test_a_listing_that_is_not_whole_is_not_read_past_the_budget() -> None:
+    """The wait between two reads of the whole listing, returning late."""
+    clock, starts = _Clock(), []
+    clock.late = ON_TIME + 1
+
+    def api(*_args: str) -> str:
+        starts.append(clock.now)
+        return json.dumps({"total_count": 1, "jobs": []})
+
+    with pytest.raises(rj.ApiError, match=r"holds 0 jobs, and says it has 1 \(read 1 times\)$"):
+        rj.job_listing(rj.Reads(api, clock.sleep, clock), "repos/o/r/actions/runs/1")
+    assert starts == [0.0]
 
 
 def _job_limit(workflow: str, job: str) -> int:

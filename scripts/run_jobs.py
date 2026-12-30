@@ -27,14 +27,16 @@ pass.  That is the safe way for a read, which changes nothing on GitHub and
 whose tries are bounded, and for a request that changes something, which
 may have been carried out and must not be taken for refused.
 
-No read starts later than :data:`BUDGET` seconds after its :class:`Reads` was
-made, so a caller's reads end within :data:`LONGEST`, 1,920 seconds, whatever
-GitHub does.
+No try of a read starts later than :data:`BUDGET` seconds after its
+:class:`Reads` was made, and `gh` is stopped :data:`TIMEOUT` seconds after a
+try starts, so a caller's last try has ended by :data:`LONGEST`,
+1,920 seconds, whatever GitHub does.  That is a bound on the tries, not on
+the waits: a wait begins only where it would end inside the budget, but the
+machine may return from it late, and then no try follows it.
 """
 
 from __future__ import annotations
 
-import itertools
 import json
 import re
 import subprocess
@@ -76,7 +78,7 @@ WAIT = 20
 #: it, so the tries of one read do not bound them all.
 BUDGET = 1800
 
-#: The longest the reads of one `Reads` can take, in seconds.
+#: The seconds after a `Reads` was made by which its last try has ended.
 LONGEST = BUDGET + TIMEOUT
 
 #: The line `gh api --include` begins an answer's headers with:
@@ -231,19 +233,21 @@ class Reads:
     def again(self, once: Callable[[], _T], what: str) -> _T:
         """What *once*, which reads *what*, gives, made again while its
         failure passes, or the ApiError of the last try."""
-        if self._clock() > self._end:
-            raise Spent(f"the reads have taken {BUDGET} seconds, and {what} is still to make")
-        for tried in itertools.count(1):
+        error, tried = None, 0
+        # Before every try, not the first alone: a wait can return late.
+        while self._clock() <= self._end:
             try:
                 return once()
             except ApiError as exc:
                 if not passes(exc):
                     raise
-                error = exc
+                error, tried = exc, tried + 1
             if tried == TRIES or self._clock() + WAIT > self._end:
                 break
             say(f"Read {tried} of at most {TRIES} failed, and is made again in {WAIT} seconds: ", str(error))
             self._sleep(WAIT)
+        if error is None:
+            raise Spent(f"the reads have taken {BUDGET} seconds, and {what} is still to make")
         raise Spent(f"{error} (read {tried} times)", error.status)
 
 
