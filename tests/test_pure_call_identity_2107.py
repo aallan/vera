@@ -17,7 +17,8 @@ run.  `APART` is why they differ (the callee has an effect, the state changed
 between the calls, a stand-in hides the difference, `==` holds of two values
 the callee tells apart, two functions share a name), and `READERS` the row
 that claims they agree.  The oracle is the run: it stops at the row, so the
-row may not be reported as proved.
+row may not be reported as proved.  Two calls that differ by the state run
+under a handler of it, which is what holds a cell (`_apart_program`).
 
 What the rule costs is `CallSolver`'s: the last section holds the questions Z3
 is asked, and compares the answers with a solver that holds every equation.
@@ -38,6 +39,7 @@ import pytest
 import z3
 
 from tests import pipeline
+from tests.codegen_helpers import under_handler
 from vera import smt as smt_module
 from vera.obligations.session import VerificationSession
 from vera.smt import CallSolver, SmtContext
@@ -422,14 +424,20 @@ READERS: dict[str, tuple[str, str]] = {
 
 
 def _apart_program(root: Path, why: str, reader: str) -> Path:
+    """`main` calls `same`, whose row claims that the two results agree.
+    Where `same` leaves its `State<Int>` to a handler, `main` is that handler.
+    Its first value is one that no `put` of `APART` writes, and each program
+    writes the cell before it reads it."""
     cell = APART[why]
     read, helper = READERS[reader]
+    call = f"same({cell.values})"
     text = helper + cell.declares + fn(
         f"same({cell.params} -> @Bool)", cell.first + cell.second + read,
         requires=cell.requires, effects=cell.effects,
         ensures="@Bool.result" if reader == "ensures" else "true",
-    ) + fn("go(@Unit -> @Bool)", f"  same({cell.values})",
-           effects=cell.effects, visibility="public ")
+    ) + (under_handler(call, first="3", returns="Bool")
+         if cell.effects == STATE else fn(
+             "main(@Unit -> @Bool)", f"  {call}", visibility="public "))
     if not cell.lib:
         return pipeline.write_tree(root, {"main.vera": text})
     return pipeline.write_tree(root, {
@@ -443,7 +451,7 @@ def test_no_equality_a_run_breaks_is_proved(
     why: str, reader: str, tmp_path: Path,
 ) -> None:
     program = _apart_program(tmp_path, why, reader)
-    ran = pipeline.run(program, "go", [])
+    ran = pipeline.run(program, "main", [])
     assert ran.trap is not None, "the two results must differ in the run"
     rows = _rows(program, reader)
     assert rows, f"no {reader} row reads the two results"
@@ -762,8 +770,9 @@ def test_repro_2097_two_states_are_two_results() -> None:
         "same(@Nat, @Nat -> @Bool)",
         "  set(@Nat.0);\n  set(@Nat.1);\n  @Nat.0 == @Nat.1",
         ensures="@Bool.result", effects="effects(<State<Nat>>)",
-        visibility="public ")
-    assert pipeline.run(program, "same", [1, 2]).trap is not None
+    ) + under_handler("same(@Nat.1, @Nat.0)", cell="Nat", first="3",
+                      params="@Nat, @Nat", returns="Bool")
+    assert pipeline.run(program, "main", [1, 2]).trap is not None
     assert _rows(program, "ensures") == [("violated", "")]
 
 
