@@ -2505,7 +2505,7 @@ import vera.math(magnitude, larger);
 ### Trying to use raw or multi-line strings
 
 WRONG: Vera does not support raw strings or multi-line literals:
-<!-- vera:template name="expression"
+<!-- vera:template name="expression" sample="\"a\""
 private fn example(@Unit -> @String)
   requires(true)
   ensures(true)

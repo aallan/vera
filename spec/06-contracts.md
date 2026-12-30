@@ -225,7 +225,7 @@ Bounded quantification with concrete literal bounds is decidable via finite unro
 
 The `exists` quantifier uses the same syntax and asserts that at least one value in the range satisfies the predicate:
 
-<!-- vera:template name="precondition"
+<!-- vera:template name="precondition" sample="true"
 private fn example(@Array<Int> -> @Int)
   requires(
 $fence
@@ -465,7 +465,7 @@ Lemma functions are declared with the same syntax as regular functions. The comp
 
 To use a lemma, call it in an `assert`:
 
-<!-- vera:template name="uses-the-lemma"
+<!-- vera:template name="uses-the-lemma" sample="let @Int = 0;"
 private fn lemma_sum_positive(@Nat, @Nat -> @Unit)
   requires(@Nat.0 > 0 && @Nat.1 > 0)
   ensures(@Nat.0 + @Nat.1 > @Nat.0)

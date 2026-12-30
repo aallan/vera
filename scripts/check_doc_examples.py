@@ -125,6 +125,7 @@ from doc_annotations import (
     RunMarker,
     StageFailure,
     StageOutcome,
+    Template,
     evaluate_block,
     refused_blocks,
     scan_diagnostic_examples,
@@ -864,6 +865,42 @@ def _run_decision(
     return None
 
 
+def compile_stages(
+    path: Path,
+) -> list[tuple[str, Callable[[str], StageFailure | None]]]:
+    """The stages a block on disk at *path* goes through before the run."""
+    return [
+        ("parse", parse_error),
+        ("check", on_file(check_error, path)),
+        ("verify", on_file(verify_error, path)),
+    ]
+
+
+def unsound_template(
+    template: Template, doc: str, workspace: Workspace,
+) -> str | None:
+    """Why no fragment can be held inside *template*, or None.
+
+    The one decision about whose fault a failure is, made once per template:
+    it passes every stage around the sample it states, or it is refused.  A
+    line number cannot decide it, because a template's text can share the
+    fragment's line, and the parser reports a fragment's unclosed bracket at
+    the template's.
+    """
+    block = CodeBlock(
+        template.line, "vera", template.sample, (), template=template,
+        content_line=template.line,
+    )
+    last = evaluate_block(block, compile_stages(workspace.write(doc, block)))[-1]
+    if last.status == "ok":
+        return None
+    return (
+        f"line {template.line}: the vera:template {template.name!r} fails "
+        f"{last.stage} around its own sample, so it holds no fragment to "
+        f"anything — {last.error}"
+    )
+
+
 def gate_file(
     root: Path, path: Path, doc: str, workspace: Workspace,
 ) -> DocReport:
@@ -875,6 +912,12 @@ def gate_file(
     problems += [f"{doc} {p}" for p in pair_problems]
     results: list[BlockResult] = []
     other = 0
+    unsound: set[str] = set()
+    for template in {b.template.name: b.template for b in blocks if b.template}.values():
+        fault = unsound_template(template, doc, workspace)
+        if fault is not None:
+            unsound.add(template.name)
+            problems.append(f"{doc} {fault}")
 
     for block in blocks:
         if block.line in implied:
@@ -895,8 +938,10 @@ def gate_file(
             else:
                 other += 1
             continue
-        if block.within is not None and block.template is None:
-            continue  # the scan reported why its template cannot be used
+        if block.within is not None and (
+            block.template is None or block.template.name in unsound
+        ):
+            continue  # reported already: its template cannot be used
         if (block.runs or block.no_runs) and block.annotations:
             problems.append(
                 f"{doc} line {block.line}: a run decision on a block with a "
@@ -905,14 +950,7 @@ def gate_file(
             )
 
         path_on_disk = workspace.write(doc, block)
-        outcomes = evaluate_block(
-            block,
-            [
-                ("parse", parse_error),
-                ("check", on_file(check_error, path_on_disk)),
-                ("verify", on_file(verify_error, path_on_disk)),
-            ],
-        )
+        outcomes = evaluate_block(block, compile_stages(path_on_disk))
         run_errors: list[tuple[RunMarker, str | None]] = []
         coverage: str | None = None
         reached_run = (

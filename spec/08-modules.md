@@ -299,7 +299,7 @@ programs that had come to rely on it.
 
 Vera supports module-qualified function calls using `::` to separate the module path from the function name:
 
-<!-- vera:template name="imports-math"
+<!-- vera:template name="imports-math" sample="0"
 import vera.math;
 
 public fn example(@Unit -> @Int)

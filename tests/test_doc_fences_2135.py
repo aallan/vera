@@ -10,7 +10,11 @@ specification was never parsed.  The rules these tests hold:
   through every stage a whole block does;
 - every fence of a document ends in exactly one of three places: compiled,
   stopped by a marker it states, or in a declared other language;
-- the fragments still unread are counted, and the count only falls.
+- a template passes every stage around the sample it states, so a failure
+  inside it is the fragment's;
+- the fragments still unread are counted, and the count is held.
+
+The forms a block may take are tests/test_doc_block_forms_2135.py's.
 """
 
 from __future__ import annotations
@@ -65,7 +69,7 @@ match @Result<String, String>.0 {
 }"""
 
 REPORT_TEMPLATE = """\
-<!-- vera:template name="report"
+<!-- vera:template name="report" sample="MdDocument([])"
 private fn report(@Result<String, String> -> @MdBlock)
   requires(true)
   ensures(true)
@@ -152,7 +156,7 @@ def test_an_untagged_block_in_an_ungated_document_is_an_error(tmp_path: Path) ->
 
 
 INT_TEMPLATE = """\
-<!-- vera:template name="int"
+<!-- vera:template name="int" sample="1"
 public fn example(@Unit -> @Int)
   requires(true)
   ensures(@Int.result > 0)
@@ -239,11 +243,14 @@ def test_one_template_serves_every_fence_that_names_it(tmp_path: Path) -> None:
     (INT_TEMPLATE + INT_TEMPLATE + _IN_INT + "```vera\n1\n```\n", "a second vera:template named 'int'"),
     (INT_TEMPLATE.replace("\n-->", "") + "```vera\n1\n```\n", "is not closed"),
     (INT_TEMPLATE.replace("{\n$", "{ -->\n$"), "'-->' ends the vera:template comment"),
-    ('<!-- vera:template name="int" -->\n', "malformed vera:template marker"),
+    ('<!-- vera:template name="int" sample="1" -->\n', "malformed vera:template marker"),
     (INT_TEMPLATE.replace('"int"', '"Int One"'), "is not a template name"),
+    (INT_TEMPLATE.replace(' sample="1"', ""), "missing 'sample'"),
+    (INT_TEMPLATE.replace('"1"', '"-- 1"'), "a sample with no code"),
     (INT_TEMPLATE + _IN_INT + _IN_INT + "```vera\n1\n```\n", "a second vera:in marker"),
     (INT_TEMPLATE + _IN_INT + "\nprose\n", "dangling vera marker"),
 ], ids=["unused", "duplicate", "unclosed", "closed-early", "one-line", "bad-name",
+        "no-sample", "empty-sample",
         "two-uses", "dangling"])
 def test_repro_a_template_written_wrong_is_a_problem(
     text: str, said: str, tmp_path: Path,
@@ -416,99 +423,6 @@ def test_the_whole_run_holds_the_ceiling(
 
 
 # ---------------------------------------------------------------------------
-# A block is read, or its document is refused
-# ---------------------------------------------------------------------------
-
-_BAD = "let @Int = ;"
-
-
-def _pre(opening: str) -> str:
-    return f"{opening}{_BAD}</pre>"
-
-
-# Each form a code block takes, and what the gate does with it in Markdown
-# and in HTML: reads it, refuses the document, or (None) the form is no code
-# block there.
-_READ, _REFUSED = "[E005]", "a form the gate does not read"
-FORMS: dict[str, tuple[str, str | None, str | None]] = {
-    "fence": (f"```vera\n{_BAD}\n```", _READ, _REFUSED),
-    "tilde-fence": (f"~~~vera\n{_BAD}\n~~~", _READ, _REFUSED),
-    "long-fence": (f"`````vera\n{_BAD}\n`````", _READ, _REFUSED),
-    "indented-fence": (f"  ```vera\n  {_BAD}\n  ```", _READ, _REFUSED),
-    "fence-in-an-item": (f"- item\n\n  ```vera\n  {_BAD}\n  ```", _READ, _REFUSED),
-    "fence-on-an-item-line": (f"- ```vera\n  {_BAD}\n  ```", _REFUSED, _REFUSED),
-    "fence-on-a-number-line": (f"1. ```vera\n   {_BAD}\n   ```", _REFUSED, _REFUSED),
-    "fence-in-a-quote": (f"> ```vera\n> {_BAD}\n> ```", _REFUSED, _REFUSED),
-    "fence-in-a-quoted-item": (f"> - ```vera\n>   {_BAD}\n>   ```", _REFUSED, _REFUSED),
-    "fence-an-item-ends": (
-        f"- item\n\n  ```text\n  x\n\nout\n\n```vera\n{_BAD}\n```",
-        "which ends it", _REFUSED),
-    "indented": (f"text\n\n    {_BAD}\n", _REFUSED, None),
-    "indented-by-a-tab": (f"text\n\n\t{_BAD}\n", _REFUSED, None),
-    "indented-under-a-heading": (f"# A\n    {_BAD}\n", _REFUSED, None),
-    "indented-in-an-item": (f"- item\n\n      {_BAD}\n", _REFUSED, None),
-    "indented-in-a-quote": (f">     {_BAD}\n", _REFUSED, None),
-    "pre": (_pre('<pre class="language-vera">'), _REFUSED, _READ),
-    "pre-second-on-a-line": (
-        '<pre class="language-text">x</pre>' + _pre('<pre class="language-vera">'),
-        _REFUSED, _READ),
-    "pre-newline": (_pre('<pre\n class="language-vera">'), _REFUSED, _READ),
-    "pre-tab": (_pre('<pre\tclass="language-vera">'), _REFUSED, _READ),
-    "pre-upper-case": (
-        _pre('<PRE CLASS="language-vera">').replace("</pre>", "</PRE>"), _REFUSED, _READ),
-    "pre-single-quotes": (_pre("<pre class='language-vera'>"), _REFUSED, _READ),
-    "pre-no-quotes": (_pre("<pre class=language-vera>"), _REFUSED, _READ),
-    "pre-no-class": (_pre("<pre>"), _REFUSED, "no language tag"),
-    "code-class": (f'<code class="language-vera">{_BAD}</code>', _REFUSED,
-                   "on an element other than <pre>"),
-}
-
-
-@pytest.mark.parametrize("form, name", [
-    (form, name) for form, (_text, md, page) in FORMS.items()
-    for name, does in (("doc.md", md), ("page.html", page)) if does is not None
-])
-def test_a_block_is_read_or_its_document_is_refused(
-    form: str, name: str, tmp_path: Path,
-) -> None:
-    """A block that does not parse, planted in each form, fails the gate."""
-    text, md, page = FORMS[form]
-    found = _findings(tmp_path, f"before\n\n{text}\n\nafter\n", name)
-    said = [*found.problems, *found.failures]
-    expected = md if name.endswith(".md") else page
-    assert expected is not None
-    assert any(expected in line for line in said), said
-
-
-@pytest.mark.parametrize("text", [
-    "- item\n\n  more of the item\n\n    - nested\n\n      its text\n",
-    "a paragraph\n    goes on\n",
-    "1. item\n   goes on\n\n   more\n",
-    "<!--\n\n    a comment\n\n-->\n",
-    "a `<pre>` in prose, and `` `<pre class=\"language-vera\">` ``\n",
-    "> quoted\n> text\n",
-    "* * *\n\n**bold** text\n",
-], ids=["items", "lazy", "numbered", "comment", "code-span", "quote", "break"])
-def test_prose_is_not_refused(text: str, tmp_path: Path) -> None:
-    assert _findings(tmp_path, text) == GATE.Findings([], [], [])
-
-
-def test_no_tracked_document_holds_a_block_the_gate_would_pass_over() -> None:
-    """Every document outside NOT_GATED, whether the gate reads it or not."""
-    reader = _load("doc_annotations")
-    tracked = set(GATE.tracked_documents(ROOT)) - set(GATE.NOT_GATED)
-    assert {doc: refused for doc in tracked
-            if (refused := reader.refused_blocks(ROOT / doc))} == {}
-
-
-def test_a_refused_form_in_an_ungated_document_is_an_error(tmp_path: Path) -> None:
-    (tmp_path / "gated.md").write_text("```vera\nx\n```\n", encoding="utf-8")
-    (tmp_path / "guide.md").write_text("> ```vera\n> x\n> ```\n", encoding="utf-8")
-    errors = GATE.check_coverage(tmp_path, ["gated.md"], {}, ["gated.md", "guide.md"])
-    assert errors and all(e.startswith("guide.md line") for e in errors)
-
-
-# ---------------------------------------------------------------------------
 # A marker excuses the fragment, never its template
 # ---------------------------------------------------------------------------
 
@@ -517,12 +431,75 @@ def _skip_check(code: str) -> str:
     return f'<!-- vera:skip-check category="WRONG" code="{code}" reason="r" -->\n'
 
 
+def _under_a_fault(
+    tmp_path: Path, hole: str, marker: str, *, brace: str = "{", sample: str = "1",
+) -> list[str]:
+    """What the gate says of the fragment `1`, right where an Int goes, in
+    a template whose text around the hole is at fault."""
+    text = (
+        INT_TEMPLATE.replace("{\n$fence", f"{brace}\n{hole}").replace('"1"', f'"{sample}"')
+        + _IN_INT + marker + "```vera\n1\n```\n")
+    found = _findings(tmp_path, text)
+    assert (found.failures, found.stale) == ([], [])
+    return list(found.problems)
+
+
+def test_repro_a_fault_typed_before_the_line_hole_satisfies_no_marker(tmp_path: Path) -> None:
+    (said,) = _under_a_fault(tmp_path, "Tuple(\n()\n, true + $line\n);\n1", _skip_check("E140"))
+    assert "'int' fails check around its own sample" in said and "[E140]" in said
+
+
+def test_repro_a_binding_above_the_hole_satisfies_no_marker(tmp_path: Path) -> None:
+    (said,) = _under_a_fault(tmp_path, "let @Bool =\n$fence\n;\n1", _skip_check("E170"))
+    assert "'int' fails check around its own sample" in said and "[E170]" in said
+
+
+def test_repro_a_template_with_no_brace_satisfies_no_marker(tmp_path: Path) -> None:
+    marker = _skip_check("E005").replace("skip-check", "skip-parse")
+    (said,) = _under_a_fault(tmp_path, "$fence", marker, brace="")
+    assert "'int' fails parse around its own sample" in said and "[E005]" in said
+
+
 def test_repro_a_templates_own_fault_satisfies_no_marker(tmp_path: Path) -> None:
-    """`let @Bool = 1;` is the template's; the fragment `1` is right."""
-    text = (INT_TEMPLATE.replace("$fence", "let @Bool = 1;\n$fence")
-            + _IN_INT + _skip_check("E170") + "```vera\n1\n```\n")
-    (failure,) = _findings(tmp_path, text).failures
-    assert "[E170]" in failure and "not on the fence's own lines" in failure
+    (said,) = _under_a_fault(tmp_path, "let @Bool = 1;\n$fence", _skip_check("E170"))
+    assert "'int' fails check around its own sample" in said and "[E170]" in said
+
+
+def test_a_template_that_only_verify_refuses_is_refused(tmp_path: Path) -> None:
+    (said,) = _under_a_fault(tmp_path, "$fence", "", sample="0")
+    assert "'int' fails verify around its own sample" in said and "[E500]" in said
+    assert said.startswith("doc.md line 1: ")
+
+
+def test_every_template_of_the_documents_is_sound(tmp_path: Path) -> None:
+    workspace = GATE.Workspace(ROOT, tmp_path)
+    templates = [
+        (doc, template) for doc in GATE.expand_gates(ROOT)[0]
+        for template in {
+            block.template.name: block.template
+            for block in GATE.scan_document(ROOT / doc)[0] if block.template
+        }.values()
+    ]
+    assert len(templates) > 30
+    assert [fault for doc, template in templates
+            if (fault := GATE.unsound_template(template, doc, workspace))] == []
+
+
+def test_a_fault_the_parser_reports_past_the_fence_is_the_fragments(tmp_path: Path) -> None:
+    """A parenthesis the fragment leaves open is reported at the template's
+    next line, and the marker that names it holds."""
+    text = (INT_TEMPLATE + _IN_INT + _skip_check("E005").replace("skip-check", "skip-parse")
+            + "```vera\n(1 + 2\n```\n")
+    assert _findings(tmp_path, text) == GATE.Findings([], [], [])
+
+
+def test_a_diagnostic_on_no_line_is_shown_at_the_fence(tmp_path: Path) -> None:
+    template = GATE.Template(1, "t", ("a",), ("b",), "x")
+    block = GATE.CodeBlock(7, "vera", "x\ny", (), template=template)
+    assert block.where(None) == "line 7"
+    assert [block.where(n) for n in (2, 3)] == ["line 8", "line 9"]
+    assert {block.where(n) for n in (1, 4)} == {
+        "line 7, around the fence in its template 't'"}
 
 
 def test_the_fragments_own_fault_satisfies_its_marker(tmp_path: Path) -> None:
@@ -531,12 +508,13 @@ def test_the_fragments_own_fault_satisfies_its_marker(tmp_path: Path) -> None:
     assert _findings(tmp_path, text) == GATE.Findings([], [], [])
 
 
-def test_a_fault_of_each_satisfies_no_marker(tmp_path: Path) -> None:
+def test_a_marker_does_not_excuse_a_fault_of_each(tmp_path: Path) -> None:
     text = (INT_TEMPLATE.replace("$fence", "$fence\nlet @Bool = 1;\n1")
+            .replace('"1"', '"let @Int = 1;"')
             + _IN_INT + _skip_check("E170 E170")
             + "```vera\nlet @Bool = 1;\n```\n")
-    (failure,) = _findings(tmp_path, text).failures
-    assert "not on the fence's own lines" in failure
+    (problem,) = _findings(tmp_path, text).problems
+    assert "'int' fails check around its own sample" in problem
 
 
 # ---------------------------------------------------------------------------
@@ -617,8 +595,8 @@ def test_a_tag_is_read_in_any_case_by_every_reader() -> None:
 
 
 @pytest.mark.parametrize("opened", [
-    '<!-- vera:template name="t" -->\n',
-    '<!-- vera:template name="t"\nprogram\n',
+    '<!-- vera:template name="t" sample="x" -->\n',
+    '<!-- vera:template name="t" sample="x"\nprogram\n',
 ], ids=["closed-on-its-line", "never-closed"])
 def test_a_template_written_wrong_takes_no_text_after_it(opened: str) -> None:
     """The gate refuses either comment; the site's text is whole all the same."""
@@ -628,7 +606,7 @@ def test_a_template_written_wrong_takes_no_text_after_it(opened: str) -> None:
 
 
 def test_a_template_closed_on_its_line_takes_that_line_alone() -> None:
-    text = 'before\n<!-- vera:template name="t" -->\nafter\n'
+    text = 'before\n<!-- vera:template name="t" sample="x" -->\nafter\n'
     assert _load("doc_annotations").strip_annotations(text) == "before\nafter\n"
 
 
@@ -648,8 +626,8 @@ FIRST_WORDS = {
 }
 
 
-def _template(hole: str) -> str:
-    return f'<!-- vera:template name="t"\nabove\n{hole}\nbelow\n-->\n'
+def _template(hole: str, sample: str = "sample") -> str:
+    return f'<!-- vera:template name="t" sample="{sample}"\nabove\n{hole}\nbelow\n-->\n'
 
 
 _IN = '<!-- vera:in template="t" -->\n'
@@ -692,6 +670,7 @@ MARKERS = {
     "two-holes": Marker(_template("$fence\n$fence") + _IN, broken=True),
     "no-hole": Marker(_template("nothing") + _IN, broken=True),
     "hole-beside-code": Marker(_template("a $fence") + _IN, broken=True),
+    "template-unsound": Marker(_template("$fence", "unsound") + _IN + _skip("parse"), broken=True),
     "line-hole": Marker(_template(", $line") + _IN, wraps=True),
     "line-hole-alone": Marker(_template("$line") + _IN, broken=True),
     "line-hole-not-last": Marker(_template(", $line x") + _IN, broken=True),
@@ -757,6 +736,10 @@ def test_every_fence_ends_in_one_place(
     read: list[tuple[str, str]] = []
 
     def stage(name: str, text: str) -> Any:
+        if re.search(r"^(, )?sample$", text, re.MULTILINE):
+            return None
+        if "\nunsound\n" in text:
+            return GATE.StageFailure("refused", ("E999",), (2,))
         read.append((name, text.rstrip("\n")))
         return GATE.StageFailure("refused", ("E999",), (2,)) if name == outcome else None
 

@@ -115,7 +115,7 @@ This follows the De Bruijn convention where the most recently introduced binding
 
 Every function MUST have at least one `requires` clause and one `ensures` clause. The trivial contract is:
 
-<!-- vera:template name="contract"
+<!-- vera:template name="contract" sample="requires(true)\nensures(true)"
 private fn example(@Int -> @Int)
 $fence
   effects(pure)
@@ -138,7 +138,7 @@ Contract syntax and semantics are detailed in Chapter 6.
 
 Every function MUST declare its effects:
 
-<!-- vera:template name="effect-rows"
+<!-- vera:template name="effect-rows" sample="effects(pure)"
 private forall<E> fn example(@Tuple<
 Unit
 , fn(Int -> Int) $line

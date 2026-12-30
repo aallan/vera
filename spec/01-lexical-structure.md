@@ -116,7 +116,7 @@ Comparison operators are non-associative: `a == b == c` is a syntax error. Chain
 
 The pipe operator `|>` passes the left operand as the first argument of the call on its right (§4.11.2):
 
-<!-- vera:template name="two-ints"
+<!-- vera:template name="two-ints" sample="0"
 private fn add(@Int, @Int -> @Int)
   requires(true)
   ensures(@Int.result == @Int.1 + @Int.0)
@@ -171,7 +171,7 @@ add(abs(@Int.0), @Int.1)
 
 Integer literals are sequences of decimal digits. A literal carries no sign; `-17` is the unary negation operator applied to the literal `17`:
 
-<!-- vera:template name="listed"
+<!-- vera:template name="listed" sample="0"
 private fn example(@String, @Int, @Int -> @Unit)
   requires(true)
   ensures(true)
@@ -270,7 +270,7 @@ false
 
 ### Unit Literal
 
-<!-- vera:template name="unit-value"
+<!-- vera:template name="unit-value" sample="()"
 private fn example(@Unit -> @Unit)
   requires(true)
   ensures(true)
@@ -309,7 +309,7 @@ This distinction is load-bearing: it allows the parser to unambiguously distingu
 
 ## 1.8 Canonical Formatting
 
-<!-- vera:template name="chosen-int"
+<!-- vera:template name="chosen-int" sample="let @Int = 0;"
 private fn example(@Bool -> @Int)
   requires(true)
   ensures(true)

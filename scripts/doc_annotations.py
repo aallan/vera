@@ -56,7 +56,7 @@ attributes is a problem rather than something to ignore.
   not a program, so its author writes the rest of the program beside it, in a
   comment of its own::
 
-      <!-- vera:template name="two-ints"
+      <!-- vera:template name="two-ints" sample="0"
       private fn example(@Int, @Int -> @Int)
         requires(true)
         ensures(true)
@@ -76,7 +76,10 @@ attributes is a problem rather than something to ignore.
   :data:`LINE_HOLE` at the end of a line, for a fence that lists entries with
   nothing between them.  There each line of the fence that holds code takes
   what the template writes before the hole, so ``, $line`` makes the lines
-  the items of a call.  It is written once in its
+  the items of a call.  ``sample`` is code that fits the hole: a template
+  that does not pass parse, check and verify around its own sample is refused,
+  so a marker on a fragment excuses the fragment and never the program around
+  it.  A template is written once in its
   document, under a name, wherever suits, and every fence that names it gets
   the fence's text put in place of the hole's line.  The result goes through
   the stages a whole block goes through, and the markers above apply to it as
@@ -89,14 +92,18 @@ A fence is a line that opens, after any indentation, with a run of three or
 more backticks or tildes; its language is the first word of its info string;
 and a run of the same character at least as long closes it.
 :func:`read_document` is the one reader of fences, and every script and test
-that reads a document's fences uses it.  It is not a CommonMark parser.  A
-code block in a form it does not read is refused, with its line, by
-:func:`refused_blocks`: a fence that opens on the line of a list or quote
-marker, one inside a block quote, one whose list item ends before it does, an
-indented code block, and a ``<pre>`` or a ``language-`` class in Markdown.  In
-HTML every ``<pre>`` is read, and a ``language-`` class on another element or
-a line that opens a fence is refused.  So a block is read or the document
-fails; none is passed over.
+that reads a document's fences uses it.  It is not a CommonMark parser.  The
+forms that are read are these and no others:
+
+- in Markdown, a fence whose opening run stands on a line of its own after
+  indentation alone, that is closed, by a run less than four columns to its
+  right, and that holds no line to its left;
+- in HTML, a ``<pre>`` that is closed, holds no second ``<pre>`` and no
+  ``language-`` class, and names its language once, in its ``class``.
+
+Inline code is no block: a backtick span, or a ``<code>`` with no
+``language-`` class, that opens and closes on one line.  Any other line that
+could begin a code block fails the document, by :func:`could_begin_code`.
 
 The markers travel with their fence through document edits, so there are no
 line numbers to maintain.  This replaced the line-number-keyed ``ALLOWLIST``
@@ -225,7 +232,7 @@ _MARKER_ATTRS: dict[str, tuple[frozenset[str], frozenset[str]]] = {
     "run": (frozenset({"fn"}), frozenset({"args", "stdout", "reason"})),
     "no-run": (frozenset({"category", "reason"}), frozenset()),
     "in": (frozenset({"template"}), frozenset()),
-    "template": (frozenset({"name"}), frozenset()),
+    "template": (frozenset({"name", "sample"}), frozenset()),
 }
 
 # Anything that *looks* like a marker attempt: a comment opening on a
@@ -365,94 +372,108 @@ def fenced_lines(text: str, lang: str) -> list[tuple[int, str]]:
 
 _PRE_OPEN_RE = re.compile(r"<pre(?=[\s>/])[^>]*>", re.IGNORECASE)
 _PRE_CLOSE_RE = re.compile(r"</pre\s*>", re.IGNORECASE)
-_CLASS_RE = re.compile(
-    r"""\bclass\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))""", re.IGNORECASE
+_PRE_BLOCK_RE = re.compile(
+    f"{_PRE_OPEN_RE.pattern}(?P<inner>.*?){_PRE_CLOSE_RE.pattern}",
+    re.IGNORECASE | re.DOTALL,
 )
-_TAG_RE = re.compile(r"<[a-z][^>]*>", re.IGNORECASE)
-_CODE_SPAN_RE = re.compile(r"(`+)(?!`).*?(?<!`)\1(?!`)")
-_CONTAINER_RE = re.compile(r"(?P<mark>>|[-*+](?= |$)|\d{1,9}[.)](?= |$))(?P<gap> *)")
-_BREAK_RE = re.compile(r"^(?:#{1,6}(?: |$)|(?:(?:\* *){3,}|(?:- *){3,}|(?:_ *){3,}|=+)$)")
+_PRE_RE = re.compile(r"<pre(?![\w-])", re.IGNORECASE)
+_INNER_BLOCK_RE = re.compile(r"<pre(?![\w-])|<[^>]*language-", re.IGNORECASE)
+_ATTRIBUTE_RE = re.compile(
+    r"""([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'<>=]+)))?"""
+)
+
+# What `could_begin_code` looks for.  A mark is what a line may open with
+# before the text of a quote, a list item or a footnote.
+_MARK = r"(?:>|[-*+](?=\s|$)|\d+[.)](?=\s|$)|\[\^[^\]]*\]:)"
+_MARKS_RE = re.compile(rf"^(?:\s*{_MARK})*")
+_FENCE_RUN_RE = re.compile(r"^(?:[\s>*+-]|\d+[.)]|\[\^[^\]]*\]:)*(?:`{3,}|~{3,})")
+_DEEP_RE = re.compile(rf"^(?:\s*{_MARK})*?\s*{_MARK} {{5,}}\S")
+_CODE_TAG_RE = re.compile(
+    r"<(?:pre|code|samp|xmp|listing|plaintext)(?![\w-])", re.IGNORECASE
+)
+_LANGUAGE_CLASS_RE = re.compile(
+    r"""["'=]language-|\bclass\s*=[^<>]*language-""", re.IGNORECASE
+)
+_CODE_SPAN_RE = re.compile(r"(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)")
+_CODE_ELEMENT_RE = re.compile(
+    r"<code(?![^>]*language-)(?:\s[^<>]*)?>(?:(?!<(?:pre|code)\b)[^`])*?</code\s*>",
+    re.IGNORECASE,
+)
 
 
 def _html_language(tag: str) -> str | None:
-    """The language the ``language-`` class of an HTML *tag* names."""
-    m = _CLASS_RE.search(tag)
-    for name in "".join(m.groups(default="")).split() if m else ():
-        if name.lower().startswith("language-"):
-            return name[len("language-"):]
+    """The language the ``language-`` class of an HTML *tag* names, or None
+    where it names none, or where ``language-`` stands in it twice."""
+    if len(re.findall("language-", tag, re.IGNORECASE)) > 1:
+        return None
+    for m in _ATTRIBUTE_RE.finditer(tag):
+        if m.group(1).lower() == "class":
+            for name in "".join(m.groups(default="")[1:]).split():
+                if name.lower().startswith("language-"):
+                    return name[len("language-"):]
+            return None
     return None
 
 
-class _Containers:
-    """Where a line outside every fence stands in its Markdown list items,
-    and whether it opens a code block :func:`read_document` does not read."""
+def _less_code_spans(line: str) -> str:
+    """*line* without its backtick spans, read once as a line of prose and
+    once as a table row, whose cells hold their own: what either leaves."""
+    cells = "|".join(_CODE_SPAN_RE.sub("", cell) for cell in line.split("|"))
+    return f"{_CODE_SPAN_RE.sub('', line)}\n{cells}"
 
-    def __init__(self) -> None:
-        self._items: list[int] = []  # the column each open item's text is at
-        self._paragraph = False  # whether a paragraph is open, which an
-        # indented line continues
-        self._comment = False
 
-    def fence(self, block: FencedBlock) -> str | None:
-        """Why a renderer ends *block* before its closing line, or None."""
-        self._paragraph = False
-        self._leave(_column(block.fence.indent))
-        text_at = self._items[-1] if self._items else 0
-        for offset, line in enumerate(block.source[1:], start=1):
-            if line.strip() and _column(line) < text_at:
-                return (
-                    f"line {block.line + offset}: a line of a fence that stands "
-                    f"left of the list item the fence is in, which ends it"
-                )
+def _less_inline_code(line: str, above: Sequence[str]) -> str:
+    """*line* without its inline code, or whole when it is in doubt what is
+    a span: a backtick left unpaired in the paragraph so far may open one, an
+    escaped one opens none, and a tag may hold one."""
+    bare = _CODE_ELEMENT_RE.sub("", line)
+    if "\\`" in bare or any("`" in _less_code_spans(text) for text in above):
+        return bare
+    rest = _less_code_spans(bare)
+    return bare if "<" in rest else rest
+
+
+def _continues(above: Sequence[str]) -> bool:
+    """Whether the line below *above*, the lines since the last blank one,
+    can only continue a paragraph: the last is plain text, and none is a table
+    row or holds a tag."""
+    texts = [_MARKS_RE.sub("", line).strip() for line in above]
+    return (
+        bool(texts)
+        and texts[-1].strip("-=_* ") != ""
+        and not texts[-1].startswith("#")
+        and not any(re.search(r"[|<>]", text) for text in texts)
+    )
+
+
+def could_begin_code(line: str, above: Sequence[str] | None) -> str | None:
+    """How *line*, which no reader here has read, could begin a code block,
+    or None when it could not.
+
+    The one decision about a line outside the forms that are read.  It is a
+    crude test over the raw line, wider than Markdown's own rules, and it keeps
+    no list, quote or comment open from one line to the next: a document
+    cannot put it in a state where a block passes.  *above* holds the lines
+    directly above, back to a blank line or a fence, and is None in an HTML
+    page, where indentation, backticks and comments mean nothing to the
+    reader.
+    """
+    if _FENCE_RUN_RE.match(line):
+        return "a run of fence characters that opens no fence on a line of its own"
+    rest = (
+        _CODE_ELEMENT_RE.sub("", line) if above is None
+        else _less_inline_code(line, above)
+    )
+    if _CODE_TAG_RE.search(rest) or _LANGUAGE_CLASS_RE.search(rest):
+        return "an HTML code element, or a language- class,"
+    if above is None or not line.strip():
         return None
-
-    def text(self, line: str) -> str | None:
-        """The form of code block *line* opens, or None."""
-        if self._comment:
-            self._comment = "-->" not in line
-            return None
-        rest = line.expandtabs(4)
-        if not rest.strip():
-            self._paragraph = False
-            return None
-        prose = _CODE_SPAN_RE.sub("", rest)
-        if prose.rfind("<!--") > prose.rfind("-->"):
-            self._comment, self._paragraph = True, False
-            return None
-        if _PRE_OPEN_RE.search(prose + ">") or any(
-            _html_language(tag) for tag in _TAG_RE.findall(prose)
-        ):
-            return "an HTML code block"
-        column = _column(rest)
-        if not self._paragraph or _CONTAINER_RE.match(rest.lstrip()):
-            self._leave(column)
-        at = self._items[-1] if self._items else 0
-        marked = False
-        while True:
-            column = _column(rest)
-            if column - at >= 4 and not self._paragraph:
-                return "an indented code block"
-            m = _CONTAINER_RE.match(rest, column)
-            if m is None or column - at >= 4:
-                break
-            marked, self._paragraph = True, False
-            gap = len(m.group("gap"))
-            at = m.end("mark") + (gap if 1 <= gap <= 4 else min(gap, 1))
-            if m.group("mark") != ">":
-                self._items.append(max(at, m.end("mark") + 1))
-            rest = " " * m.end() + rest[m.end():]
-            if not rest.strip():
-                return None
-        body = rest.strip()
-        if marked and fence_opener(body) is not None:
-            return "a fence on the line of a list or quote marker"
-        self._paragraph = not (_BREAK_RE.match(body) or body.endswith("-->"))
-        return None
-
-    def _leave(self, column: int) -> None:
-        """Close the list items a line at *column* is not in."""
-        while self._items and self._items[-1] > column:
-            self._items.pop()
+    if any(text.rfind("<!--") > text.rfind("-->") for text in rest.split("\n")):
+        return "a comment that does not close on its line"
+    wide = line.expandtabs(4)
+    if _DEEP_RE.match(wide) or (_column(line) >= 4 and not _continues(above)):
+        return "an indented code block"
+    return None
 
 
 def _column(line: str) -> int:
@@ -461,47 +482,97 @@ def _column(line: str) -> int:
     return len(expanded) - len(expanded.lstrip())
 
 
+def _template_end(parts: Sequence[TextLine | FencedBlock], at: int) -> int | None:
+    """The index of the line that closes the ``vera:template`` comment opened
+    at *at*, or None when no such comment opens there or it closes otherwise."""
+    opener = parts[at]
+    if (
+        not isinstance(opener, TextLine)
+        or not _TEMPLATE_OPEN_RE.match(opener.text) or "-->" in opener.text
+    ):
+        return None
+    for i in range(at + 1, len(parts)):
+        part = parts[i]
+        if not isinstance(part, TextLine):
+            return None
+        if "-->" in part.text:
+            return i if _TEMPLATE_CLOSE_RE.match(part.text) else None
+    return None
+
+
 def refused_blocks(path: Path) -> list[str]:
-    """Each code block of the document at *path* in a form no reader here
-    reads, so that it is written in one that is and not passed over."""
+    """Each line of the document at *path* that could begin a code block no
+    reader here reads whole, so that it is written in a form one does and not
+    passed over."""
     text = path.read_text(encoding="utf-8")
     refused: list[str] = []
 
-    def refuse(line: int, form: str) -> None:
-        refused.append(
-            f"line {line}: {form}, a form the gate does not read — write it "
-            f"as a fence on lines of its own"
-        )
+    def hold(lineno: int, line: str, above: Sequence[str] | None) -> None:
+        form = could_begin_code(line, above)
+        if form is not None:
+            refused.append(
+                f"line {lineno}: {form} is a form the gate does not read — "
+                f"write a code block as a fence on lines of its own, "
+                f"a comment on one line, and prose at the margin"
+            )
 
     if path.suffix == ".html":
-        # Blank each <pre> block, which `scan_html` reads, line by line.
-        outside = re.sub(
-            f"{_PRE_OPEN_RE.pattern}.*?{_PRE_CLOSE_RE.pattern}",
-            lambda m: "\n" * m.group().count("\n"), text,
-            flags=re.IGNORECASE | re.DOTALL,
-        )
-        for lineno, line in enumerate(outside.split("\n"), start=1):
-            body = line.strip()
-            while (m := _CONTAINER_RE.match(body)) is not None:
-                body = body[m.end():]
-            if fence_opener(body) is not None:
-                refuse(lineno, "a Markdown fence in an HTML page")
-        for tag in _TAG_RE.finditer(outside):
-            if _html_language(tag.group()):
-                refuse(
-                    outside.count("\n", 0, tag.start()) + 1,
-                    "a language- class on an element other than <pre>",
+        for m in _PRE_BLOCK_RE.finditer(text):
+            inner = _INNER_BLOCK_RE.search(text, m.start("inner"), m.end("inner"))
+            if inner is not None:
+                refused.append(
+                    f"line {text.count(chr(10), 0, inner.start()) + 1}: a second "
+                    f"<pre>, or a language- class, inside a <pre> is a form the "
+                    f"gate does not read — state the language on the outer <pre>"
                 )
+        outside = _PRE_BLOCK_RE.sub(lambda m: "\n" * m.group().count("\n"), text)
+        for lineno, line in enumerate(outside.split("\n"), start=1):
+            if _PRE_RE.search(line):
+                refused.append(
+                    f"line {lineno}: unterminated <pre> block "
+                    f"(no closing </pre> before end of file)"
+                )
+            else:
+                hold(lineno, line, None)
         return refused
-    containers = _Containers()
-    for part in read_document(text.splitlines()):
-        if isinstance(part, TextLine):
-            form = containers.text(part.text)
-            if form is not None:
-                refuse(part.line, form)
-        elif (early := containers.fence(part)) is not None:
-            refused.append(early)
+    parts = list(read_document(text.splitlines()))
+    above: list[str] = []
+    i = 0
+    while i < len(parts):
+        part = parts[i]
+        end = _template_end(parts, i)
+        i = (i if end is None else end) + 1
+        if end is not None:
+            above = []
+        elif isinstance(part, FencedBlock):
+            above = []
+            refused += _broken_fence(part)
+        else:
+            hold(part.line, part.text, above)
+            above = [*above, part.text] if part.text.strip() else []
     return refused
+
+
+def _broken_fence(block: FencedBlock) -> list[str]:
+    """How a renderer could end *block* somewhere else than its reader did."""
+    if block.closer is None:
+        # Malformed markdown must fail loudly, not be read as if well-formed.
+        return [
+            f"line {block.line}: unterminated code fence (no closing "
+            f"{block.fence.char * block.fence.length} before end of file)"
+        ]
+    at = _column(block.fence.indent)
+    if _column(block.closer) >= at + 4:
+        return [
+            f"line {block.line}: a fence whose closing line is indented four "
+            f"columns past it, which closes nothing"
+        ]
+    return [
+        f"line {block.line + offset}: a line of a fence that stands left of "
+        f"the fence, which ends a fence in a list item"
+        for offset, line in enumerate(block.source[1:], start=1)
+        if line.strip() and _column(line) < at
+    ][:1]
 
 
 # `vera:diagnostic` — rendered-diagnostic replay (#1291).  A ```text fence
@@ -759,6 +830,7 @@ class Template(NamedTuple):
     name: str
     before: tuple[str, ...]  # its lines above the hole
     after: tuple[str, ...]  # its lines below the hole
+    sample: str = ""  # code its author says fits the hole
     each: str = ""  # what stands before the hole, for each line of code
 
     def wrap(self, content: str) -> str:
@@ -806,15 +878,6 @@ class CodeBlock(NamedTuple):
             return self.content
         return self.template.wrap(self.content)
 
-    def holds(self, line: int | None) -> bool:
-        """Whether *line* of :attr:`program` is the block's own text."""
-        if self.template is None:
-            return True
-        if line is None:
-            return False
-        own = line - len(self.template.before)
-        return 1 <= own <= len(self.content.split("\n"))
-
     def where(self, line: int | None) -> str:
         """Where *line* of :attr:`program` is, for a reader of the document.
 
@@ -825,12 +888,12 @@ class CodeBlock(NamedTuple):
         if line is None or line < 1:
             return f"line {self.line}"
         if self.template is not None:
-            if not self.holds(line):
+            line -= len(self.template.before)
+            if not 1 <= line <= len(self.content.split("\n")):
                 return (
                     f"line {self.line}, around the fence in its template "
                     f"{self.template.name!r}"
                 )
-            line -= len(self.template.before)
         first = self.line + 1 if self.content_line is None else self.content_line
         return f"line {first + line - 1}"
 
@@ -922,7 +985,7 @@ _EXPECTED = {
     "run": '<!-- vera:run fn="..." [args="..."] stdout="..." (or reason="...") -->',
     "no-run": '<!-- vera:no-run category="..." reason="..." -->',
     "in": '<!-- vera:in template="..." -->',
-    "template": '<!-- vera:template name="...", its program, and --> on a line of its own',
+    "template": '<!-- vera:template name="..." sample="...", its program, and --> on a line of its own',
 }
 
 
@@ -1127,6 +1190,14 @@ def _read_template(
             f"(a lower-case word, with digits and hyphens)"
         )
         return name, None
+    from vera.lexical import blank_comments
+
+    if not blank_comments(attrs["sample"]).strip():
+        problems.append(
+            f"line {line}: vera:template {name!r} has a sample with no code — "
+            f"give it code that fits the hole"
+        )
+        return name, None
     holes = sum(text.count(HOLE) + text.count(LINE_HOLE) for text in body)
     placed = [
         i for i, text in enumerate(body)
@@ -1151,7 +1222,7 @@ def _read_template(
             f"comment or a string, where the fence's text would not be compiled"
         )
         return name, None
-    return name, Template(line, name, before, after, each)
+    return name, Template(line, name, before, after, attrs["sample"], each)
 
 
 class _MarkerReader:
@@ -1270,13 +1341,7 @@ def scan_markdown(path: Path) -> tuple[list[CodeBlock], list[str]]:
             continue
         reader.interrupt()
         if part.closer is None:
-            # The fence ran to EOF — malformed markdown must fail loudly, not
-            # be tested (or skip-annotated) as if well-formed.
-            reader.problems.append(
-                f"line {part.line}: unterminated code fence (no closing "
-                f"{part.fence.char * part.fence.length} before end of file)"
-            )
-            reader.pending.clear()
+            reader.pending.clear()  # `refused_blocks` reported it
             continue
         blocks.append(reader.pending.attach(
             CodeBlock(part.line, part.fence.lang, part.content, ())
@@ -1317,12 +1382,7 @@ def scan_html(path: Path) -> tuple[list[CodeBlock], list[str]]:
         start_line = text.count("\n", 0, opened.start()) + 1
         closed = _PRE_CLOSE_RE.search(text, opened.end())
         if closed is None:
-            # Malformed HTML must fail loudly even with no marker pending.
-            reader.problems.append(
-                f"line {start_line}: unterminated <pre> block "
-                f"(no closing </pre> before end of file)"
-            )
-            reader.pending.clear()
+            reader.pending.clear()  # `refused_blocks` reported it
             return reader.finish(blocks, "a <pre> block"), reader.problems
         content = html.unescape(
             re.sub(r"<[^>]+>", "", text[opened.end():closed.start()])
@@ -1361,10 +1421,10 @@ def evaluate_block(
       expected outcome (``"skipped"``) — unless the marker names codes and
       the failure's codes differ from them, compared as a multiset (one
       entry per diagnostic), which is a different failure from the one the
-      marker excuses, or a marker gone out of date (``"failed"``), or unless
-      a diagnostic is on a line of the block's template, which is the
-      template's fault and no fragment's (``"failed"``).  A pass means the marker is ``"stale"``.  Either way
-      the pipeline stops there.
+      marker excuses, or a marker gone out of date (``"failed"``).  A pass
+      means the marker is ``"stale"``.  Either way the pipeline stops there.
+      A fragment gets here only inside a template that passes every stage with
+      its own sample, so the failure is not the template's.
     - unmarked: success (``"ok"``) continues to the next stage; failure
       (``"failed"``) stops the pipeline.
     """
@@ -1380,14 +1440,6 @@ def evaluate_block(
         if annotation is not None:
             if failure is None:
                 outcomes.append(StageOutcome(stage, "stale", None, annotation))
-            elif not all(block.holds(line) for line in failure.lines or (None,)):
-                outcomes.append(StageOutcome(
-                    stage, "failed",
-                    f"{failure.message} — a diagnostic is not on the fence's "
-                    f"own lines, and its vera:skip-{stage} marker excuses "
-                    f"only what is: correct the template",
-                    annotation,
-                ))
             elif annotation.codes and Counter(failure.codes) != Counter(annotation.codes):
                 carried = " ".join(sorted(failure.codes)) or "no code"
                 outcomes.append(StageOutcome(

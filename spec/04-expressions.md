@@ -45,7 +45,7 @@ A float literal is range-checked too ([#2021](https://github.com/aallan/vera/iss
 
 Slot references (Chapter 3) are expressions:
 
-<!-- vera:template name="listed-values"
+<!-- vera:template name="listed-values" sample="0"
 private fn example(@Option<String>, @Array<Int>, @String, @Int -> @Unit)
   requires(true)
   ensures(true)
@@ -73,7 +73,7 @@ The type of a slot reference `@T.n` is `T`.
 
 Arithmetic operators work on numeric types (`Int`, `Nat`, `Float64`):
 
-<!-- vera:template name="listed-operations"
+<!-- vera:template name="listed-operations" sample="0"
 private fn example(@Bool, @Bool, @Int, @Int -> @Unit)
   requires(@Int.1 != 0)
   ensures(true)
@@ -128,7 +128,7 @@ The negation of an `Int` is `0 - x`, with that subtraction's overflow obligation
 
 **No implicit conversions.** `Int` and `Float64` cannot be mixed in arithmetic. Use explicit conversion functions:
 
-<!-- vera:template name="float-sum"
+<!-- vera:template name="float-sum" sample="0.5"
 private fn example(@Int, @Float64 -> @Float64)
   requires(true)
   ensures(true)
@@ -188,7 +188,7 @@ Logical operators work on `Bool`:
 
 A let binding introduces a new slot reference:
 
-<!-- vera:template name="statements"
+<!-- vera:template name="statements" sample="let @Int = 0;"
 private fn example(@Unit -> @Unit)
   requires(true)
   ensures(true)
@@ -222,7 +222,7 @@ let @Int = @Int.0 + 1;   -- @Int.0 is now 11, @Int.1 is 10
 
 Let bindings can destructure tuples:
 
-<!-- vera:template name="after-some-function"
+<!-- vera:template name="after-some-function" sample="let @Int = 0;"
 private fn some_function(-> @Tuple<Int, String>)
   requires(true)
   ensures(true)
@@ -264,7 +264,7 @@ The compiler verifies that `42` satisfies the refinement `@Int.0 > 0`.
 
 Conditional expressions use `if`/`then`/`else` and MUST always include both branches:
 
-<!-- vera:template name="chosen-int"
+<!-- vera:template name="chosen-int" sample="0"
 private fn example(@Option<Int>, @Bool, @Int, @Int -> @Int)
   requires(match @Option<Int>.0 { Some(@Int) -> @Int.0 < 100, None -> true })
   ensures(true)
@@ -350,7 +350,7 @@ The compiler SHOULD warn (but not reject) if a match arm is unreachable because 
 
 Patterns can be nested:
 
-<!-- vera:template name="list-of-options"
+<!-- vera:template name="list-of-options" sample="0"
 private data List<T> {
   Nil,
   Cons(T, List<T>)
@@ -380,7 +380,7 @@ Each level of nesting introduces bindings from the inner patterns.
 
 A block is a sequence of statements followed by a final expression, enclosed in braces:
 
-<!-- vera:template name="two-computations"
+<!-- vera:template name="two-computations" sample="0"
 private fn compute_x(-> @Int)
   requires(true)
   ensures(@Int.result == 3)
@@ -425,7 +425,7 @@ An empty block is not valid. A block must contain at least one expression.
 
 Functions are applied by name with parenthesised arguments:
 
-<!-- vera:template name="calls"
+<!-- vera:template name="calls" sample="0"
 private fn add(@Int, @Int -> @Int)
   requires(true)
   ensures(@Int.result == @Int.1 + @Int.0)
@@ -473,7 +473,7 @@ Arguments are evaluated left-to-right before the function is called (strict eval
 
 ADT constructors are applied like functions, their arguments evaluated left to right:
 
-<!-- vera:template name="constructions"
+<!-- vera:template name="constructions" sample="Cons(1, Nil)"
 private data List<T> {
   Nil,
   Cons(T, List<T>)
@@ -505,7 +505,7 @@ Where the context expects a tuple type with as many components as the `Tuple` ha
 
 The pipe operator `|>` writes a call with its first argument in front: `a |> f(b, c)` is the call `f(a, b, c)`. The right operand is a call written with its argument list, to a function, built-in or effect operation (`f(...)`, `E.op(...)`), a constructor (`C(...)`) or a module-qualified function (`m::f(...)`), and the left operand becomes its first argument:
 
-<!-- vera:template name="two-ints"
+<!-- vera:template name="two-ints" sample="0"
 private fn add(@Int, @Int -> @Int)
   requires(true)
   ensures(@Int.result == @Int.1 + @Int.0)
@@ -554,7 +554,7 @@ The elements are evaluated first to last.  All elements have one type, the eleme
 
 ### 4.12.2 Array Indexing
 
-<!-- vera:template name="fourth-element"
+<!-- vera:template name="fourth-element" sample="0"
 private fn example(@Array<Int> -> @Int)
   requires(array_length(@Array<Int>.0) > 3)
   ensures(true)
@@ -579,7 +579,7 @@ Array indexing is bounds-checked:
 
 The built-in `array_length` function returns the number of elements in an array (see Chapter 9, Section 9.6.1):
 
-<!-- vera:template name="array-operation"
+<!-- vera:template name="array-operation" sample="0"
 private fn example(@Array<Int>, @Array<Int>, @Int, @Int -> @Unit)
   requires(@Int.0 >= -100 && @Int.0 <= 100 && @Int.1 >= -100 && @Int.1 <= 100)
   ensures(true)
@@ -625,7 +625,7 @@ Higher-order array operations (`array_map`, `array_filter`, `array_fold`, `array
 
 String operations are provided as built-in functions:
 
-<!-- vera:template name="string-operations"
+<!-- vera:template name="string-operations" sample="0"
 type T = Int;
 
 private fn example(@Array<Byte>, @UrlParts, @Future<T>, @T, @Byte, @Float64, @Bool, @Nat, @Nat, @Int, @String, @String -> @Unit)
@@ -680,7 +680,7 @@ String memory is managed by the conservative mark-sweep garbage collector. See C
 
 String interpolation provides ergonomic syntax for building strings from mixed types. The syntax uses `\(expr)` inside double-quoted strings, and the interpolated expressions are evaluated first to last:
 
-<!-- vera:template name="interpolations"
+<!-- vera:template name="interpolations" sample="0"
 private fn example(@String, @Int, @Int -> @Unit)
   requires(true)
   ensures(true)
@@ -717,7 +717,7 @@ Membership is decided on the expression's **resolved** type, not on how that typ
 
 **Limitation.** Expressions inside `\(...)` cannot contain string literals (nested `"` terminates the outer string in the regex lexer). Use `let` bindings for expressions that require string arguments:
 
-<!-- vera:template name="built-string"
+<!-- vera:template name="built-string" sample="\"a\""
 public fn example(@Unit -> @String)
   requires(true)
   ensures(true)

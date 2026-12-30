@@ -263,7 +263,7 @@ Combinators follow the `domain_verb` naming convention (see §9.1.1). They are i
 
 **Syntax:**
 
-<!-- vera:template name="int-value"
+<!-- vera:template name="int-value" sample="0"
 public fn example(@Unit -> @Int)
   requires(true)
   ensures(true)
@@ -1085,7 +1085,7 @@ public fn sqrt(@Float64 -> @Float64)
 
 Returns the square root of a floating-point number. Compiles directly to the WASM `f64.sqrt` instruction.
 
-<!-- vera:template name="float-value"
+<!-- vera:template name="float-value" sample="0.5"
 public fn example(@Unit -> @Float64)
   requires(true)
   ensures(true)
@@ -1254,7 +1254,7 @@ public fn byte_to_int(@Byte -> @Int)
 
 Converts a byte (0–255) to a signed integer. Compiled to `i64.extend_i32_u` (unsigned zero-extension from i32 to i64).
 
-<!-- vera:template name="byte-parameter"
+<!-- vera:template name="byte-parameter" sample="0"
 private fn example(@Byte -> @Int)
   requires(true)
   ensures(true)
@@ -1363,7 +1363,7 @@ public fn bytes_to_string(@Array<Byte> -> @Result<String, String>)
 
 Decodes UTF-8. An array that is well-formed UTF-8, by the table of well-formed byte sequences in the Unicode Standard (Section 3.9, Table 3-7), is `Ok` with the string those bytes are. Any other array is `Err("invalid UTF-8 at byte N")`, where `N` is the zero-based offset of the first byte of the first sequence that is not well formed. Such a sequence is a byte that begins none (`80`–`C1`, `F5`–`FF`), a lead byte whose next byte is outside its range, a sequence the array ends inside, an overlong form, an encoded surrogate, or a value above `U+10FFFF`. The empty array gives `Ok("")`. For every string `s` whose bytes are well-formed UTF-8, `bytes_to_string(string_to_bytes(s))` is `Ok(s)`.
 
-<!-- vera:template name="string-value"
+<!-- vera:template name="string-value" sample="\"a\""
 public fn example(@Unit -> @String)
   requires(true)
   ensures(true)
@@ -2075,7 +2075,7 @@ public fn url_parse(@String -> @Result<UrlParts, String>)
 
 Decomposes a URL string into its RFC 3986 components. Returns `Ok(UrlParts(scheme, authority, path, query, fragment))` on success, or `Err("missing scheme")` if no `:` delimiter is found. Missing optional components (authority, query, fragment) are represented as empty strings.
 
-<!-- vera:template name="listed"
+<!-- vera:template name="listed" sample="0"
 private fn example(@Unit -> @Unit)
   requires(true)
   ensures(true)
@@ -3197,7 +3197,7 @@ The host runtime can import tools like MarkItDown or pandoc. The WASM module rec
 
 `Inference.complete()` (Section 9.5.5) returns `Result<String, String>`. Callers compose explicitly to get Markdown:
 
-<!-- vera:template name="report-on-a-topic"
+<!-- vera:template name="report-on-a-topic" sample="MdDocument([])"
 private fn example(@String -> @MdBlock)
   requires(true)
   ensures(true)

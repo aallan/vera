@@ -53,7 +53,7 @@ Rules:
 
 A function's effect declaration specifies an **effect row**: the sequence of effects it is written with. Row *containment* compares rows by set equality (§7.3.2), so two rows listing the same effects in different orders permit exactly the same callees; the written order is nonetheless meaningful, and resolves which effect a bare operation name belongs to (§7.4, §7.3.3).
 
-<!-- vera:template name="effect-rows"
+<!-- vera:template name="effect-rows" sample="effects(pure)"
 private fn example(@Tuple<
 Unit
 , fn(Int -> Int) $line
@@ -95,7 +95,7 @@ Containment is all that set equality governs. The order a row is **written** in 
 
 The same effect with different type parameters may appear multiple times:
 
-<!-- vera:template name="effect-row"
+<!-- vera:template name="effect-row" sample="effects(pure)"
 private fn example(@Unit -> @Unit)
   requires(true)
   ensures(true)
@@ -174,7 +174,7 @@ fn(@Unit -> @Int)
 
 An effect handler provides implementations for an effect's operations and discharges the effect from the type:
 
-<!-- vera:template name="handled"
+<!-- vera:template name="handled" sample="0"
 private fn example(@Unit -> @Int)
   requires(true)
   ensures(true)
@@ -571,7 +571,7 @@ If `body` has type `T` and effects `<Effect, E>`, then the `handle` expression h
 
 Special case: a clause that does not call `resume` gives the `handle` expression its own value, so an `Exn` handler's type is the join of its body's type and its clauses' (Section 7.5.2). It differs from the body's type where the body always throws, or where a clause's type is the wider of the two.
 
-<!-- vera:template name="caught"
+<!-- vera:template name="caught" sample="None"
 private fn risky_computation(-> @Int)
   requires(true)
   ensures(true)

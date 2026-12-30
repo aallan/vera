@@ -419,9 +419,9 @@ def build_impl_status() -> str:
             sections.append(f"{text}\n")
     body = "\n".join(sections)
     n_chapters = sum(1 for c in chapters if _status_callouts(c))
-    return f"""<!-- GENERATED FILE: do not edit.
-     Source: scripts/build_site.py (build_impl_status).
-     Regenerate: python scripts/build_site.py -->
+    return f"""<!-- GENERATED FILE: do not edit. -->
+<!-- Source: scripts/build_site.py (build_impl_status). -->
+<!-- Regenerate: python scripts/build_site.py -->
 
 # Implementation Status
 

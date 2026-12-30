@@ -48,7 +48,7 @@ A binding is introduced at each of the following positions:
 
 Binding sites are ordered by textual position. Within a single scope, earlier bindings have higher indices (they are farther away):
 
-<!-- vera:template name="evaluated"
+<!-- vera:template name="evaluated" sample="0"
 public fn example(@Unit -> @Int)
   requires(true)
   ensures(true)
