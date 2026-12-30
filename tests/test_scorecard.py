@@ -20,8 +20,10 @@ import shutil
 import subprocess
 import sys
 from datetime import datetime, timezone
+from email.message import Message
 from pathlib import Path
 from typing import Any
+from urllib.error import HTTPError
 
 import pytest
 
@@ -602,6 +604,37 @@ def _recorded(name: str) -> Any:
 
 
 class TestTheNetworkRows:
+    @pytest.fixture(autouse=True)
+    def waits(self, monkeypatch: pytest.MonkeyPatch) -> list[float]:
+        """The waits between two tries of a read, none of them real."""
+        waits: list[float] = []
+        monkeypatch.setattr("time.sleep", waits.append)
+        return waits
+
+    @pytest.mark.parametrize("status,tries", [(502, 3), (404, 1)])
+    def test_repro_2148_a_job_listing_that_fails_is_read_again_where_it_may_pass(
+        self, waits: list[float], status: int, tries: int,
+    ) -> None:
+        """scripts/run_jobs.py reads the listing, and sorts a failure by the
+        status `fetch_json` met."""
+        recorded = _recorded("github")
+        asked: list[str] = []
+
+        def get(url: str) -> Any:
+            if "/jobs?" in url:
+                asked.append(url)
+                if len(asked) <= 2:
+                    answer = HTTPError(url, status, "an answer", Message(), None)
+                    raise SC.MeasureError(f"could not read {url}: {answer}") from answer
+            return recorded(url)
+
+        if status == 404:
+            with pytest.raises(SC.MeasureError, match="404"):
+                SC.pr_runs(get)
+        else:
+            assert SC.pr_runs(get) == SC.pr_runs(recorded)
+        assert asked.count(asked[0]) == tries and len(waits) == tries - 1
+
     def test_the_open_issues(self) -> None:
         get = _recorded("github")
         assert SC.open_issues(get, "bug") == 89
