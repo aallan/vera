@@ -56,7 +56,6 @@ from vera.resolver import ResolvedModule, own_module_path
 from vera.types import (
     AdtType,
     ConcreteEffectRow,
-    EffectInstance,
     FunctionType,
     RefinedType,
     Type,
@@ -1399,7 +1398,7 @@ def with_linked_predicates(ty: Type, twins: Mapping[int, ast.Node]) -> Type:
             if any(any(a is not b for a, b in zip(args, inst.type_args))
                    for inst, args in instances.items()):
                 effect = ConcreteEffectRow(
-                    frozenset(EffectInstance(inst.name, args)
+                    frozenset(inst.with_args(args)
                               for inst, args in instances.items()),
                     effect.row_var)
         if (ret is ty.return_type and effect is ty.effect

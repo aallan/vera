@@ -56,6 +56,7 @@ from vera.types import (
     contains_literal_hole,
     contains_typevar,
     erases_to_unit,
+    held_effects,
     is_effect_subtype,
     is_subtype,
     read_open_as_unknown,
@@ -274,8 +275,7 @@ def _map_holes(ty: Type, to: typing.Callable[[str], Type],
         effect = ty.effect
         if isinstance(effect, ConcreteEffectRow):
             effect = ConcreteEffectRow(
-                frozenset(EffectInstance(
-                    inst.name,
+                frozenset(inst.with_args(
                     tuple(_map_holes(arg, to, is_open)
                           for arg in inst.type_args))
                     for inst in effect.effects),
@@ -1488,18 +1488,16 @@ class CallsMixin:
         # #1708: in a contract predicate, a callee whose row names an effect
         # no handler written inside the predicate handles is refused, and
         # the call is neither counted nor held to the row in force.
-        impure = (self._impure_in_predicate(call_effect.effects)
-                  if isinstance(call_effect, ConcreteEffectRow) else None)
+        performed = held_effects(call_effect)
+        impure = self._impure_in_predicate(performed)
         if impure is not None:
             self._refuse_impure_predicate(
                 node, f"Call to '{fn_info.name}'",
                 f"the call to '{fn_info.name}'", impure)
 
         # Track effects
-        if not isinstance(call_effect, PureEffectRow) and impure is None:
-            if isinstance(call_effect, ConcreteEffectRow):
-                for ei in call_effect.effects:
-                    self._effect_ops_used.add(ei.name)
+        if impure is None:
+            self._effect_ops_used.update(ei.name for ei in performed)
 
         # #841: concurrency-eligibility warning for async().  The runtime
         # only makes async(e) concurrent when e's effect row stays within
@@ -1761,8 +1759,8 @@ class CallsMixin:
         # here, unless it is a closure literal already refused where it is
         # written (`_check_anon_fn`); either way the application is neither
         # counted nor held to the row in force.
-        impure = (self._impure_in_predicate(fn_ty.effect.effects)
-                  if isinstance(fn_ty.effect, ConcreteEffectRow) else None)
+        performed = held_effects(fn_ty.effect)
+        impure = self._impure_in_predicate(performed)
         if impure is not None:
             if id(fn_arg) not in self._impure_literals:
                 self._refuse_impure_predicate(
@@ -1773,9 +1771,7 @@ class CallsMixin:
         # The applied row joins the caller's used effects and must be
         # permitted by the caller's declared row — exactly as a named
         # call with this row (E122 via _effect_ops_used; E125 here).
-        if isinstance(fn_ty.effect, ConcreteEffectRow):
-            for ei in fn_ty.effect.effects:
-                self._effect_ops_used.add(ei.name)
+        self._effect_ops_used.update(ei.name for ei in performed)
         if self.env.current_effect_row is not None:
             if not is_effect_subtype(fn_ty.effect,
                                      self.env.current_effect_row):
@@ -1877,7 +1873,7 @@ class CallsMixin:
             elif fn_info is None:
                 acc.add(f"<{node.name}>")
             elif isinstance(fn_info.effect, ConcreteEffectRow):
-                for ei in fn_info.effect.effects:
+                for ei in held_effects(fn_info.effect):
                     acc.add(ei.name)
             elif not isinstance(fn_info.effect, PureEffectRow):
                 acc.add(f"<{node.name}>")

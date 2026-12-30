@@ -30,6 +30,7 @@ from vera.prelude import PRELUDE_FILE
 pytestmark = pytest.mark.matrix(decides=[
     "vera/binding.py",
     "vera/checker/calls.py",
+    "vera/checker/core.py",
     "vera/checker/modules.py",
     "vera/checker/registration.py",
     "vera/checker/resolution.py",

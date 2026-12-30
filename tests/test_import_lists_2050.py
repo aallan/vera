@@ -11,11 +11,18 @@ The matrix crosses the kind of thing named, by public, private or absent
 where that applies, with the shape of the import and with how the importer
 uses the name.  Each cell holds the program's whole list of diagnostics,
 warnings included, with the file and line of each.
+
+A second matrix crosses each kind of name E192 refuses with every reader of
+what the name resolved to: a caller, a handler, a closure, a function type, a
+contract, an importer.  Each cell is the import's one error, from the check
+and from `vera verify`.
 """
 
 from __future__ import annotations
 
+import json
 import re
+from collections.abc import Callable
 from pathlib import Path
 from typing import NamedTuple
 
@@ -29,8 +36,11 @@ pytestmark = pytest.mark.matrix(decides=[
     "vera/checker/calls.py",
     "vera/checker/control.py",
     "vera/checker/core.py",
+    "vera/checker/expressions.py",
     "vera/checker/modules.py",
+    "vera/checker/registration.py",
     "vera/checker/resolution.py",
+    "vera/types.py",
 ])
 
 _C = "\n  requires(true) ensures(true) effects(pure)\n"
@@ -527,6 +537,331 @@ def test_repro_2050_no_copy_is_offered_of_what_the_file_declares(
     assert _where(diags) == [("E192", "main.vera", 1)]
     assert diags[0].fix == (
         f"This file declares its own '{name}': remove this import of 'sup'.")
+
+
+# =====================================================================
+# What a refused name resolves to, and every reader of it
+# =====================================================================
+
+class Refused(NamedTuple):
+    """One kind of name E192 refuses, as a function `f` uses it."""
+
+    name: str
+    #: `f`'s own parameter, effect row and body.
+    param: str = "Unit"
+    row: str = "pure"
+    body: str = "1"
+    #: What a caller passes it.
+    arg: str = "()"
+    #: The type variables `f` is written over, with their constraint.
+    over: str = ""
+
+
+#: A name of a type resolves to a placeholder every type admits, so a caller
+#: may pass it anything.
+REFUSED: dict[str, Refused] = {
+    "function": Refused("gone", body="gone(1)"),
+    "data type": Refused("Gone", param="Gone", arg="1"),
+    "constructor": Refused("PubC", body="match PubC(1) { PubC(@Int) -> 1 }"),
+    "alias": Refused("Ali", param="Ali", arg="1"),
+    "effect": Refused("Eff", row="<Eff>"),
+    "effect beside a declared one": Refused("Eff", row="<Eff, IO>"),
+    "effect performed": Refused("Eff", row="<Eff>", body="Eff.ping(()); 1"),
+    "effect operation": Refused("ping", body="ping(()); 1"),
+    "ability": Refused(
+        "Abi", param="A", arg="1", body="1", over="A where Abi<A>"),
+    "ability operation": Refused("abi_op", body="abi_op(1)"),
+}
+
+
+def _sig(name: str, param: str, row: str, body: str, *, over: str = "",
+         vis: str = "public", requires: str = "true",
+         ensures: str = "true") -> str:
+    forall = f"forall<{over}> " if over else ""
+    return (f"{vis} {forall}fn {name}(@{param} -> @Int)\n"
+            f"  requires({requires}) ensures({ensures}) effects({row})\n"
+            f"{{ {body} }}\n")
+
+
+def _user(k: Refused, vis: str = "private") -> str:
+    return _sig("f", k.param, k.row, k.body, over=k.over, vis=vis)
+
+
+def _with(row: str, *more: str) -> str:
+    """*row* with the entries *more*, which it may already have."""
+    entries = [] if row == "pure" else row.strip("<>").split(", ")
+    entries += [e for e in more if e not in entries]
+    return f"<{', '.join(entries)}>" if entries else "pure"
+
+
+def _known(k: Refused) -> str:
+    """*k*'s row without the refused name: all a caller has to permit."""
+    return "<IO>" if "IO" in k.row else "pure"
+
+
+def _caller(k: Refused, row: str, body: str | None = None) -> str:
+    return _sig("go", "Unit", row, body or f"f({k.arg})")
+
+
+_STATE = ("handle[State<Int>](@Int = 0) { get(@Unit) -> { resume(@Int.0) }, "
+          "put(@Int) -> { resume(()) } } in { ")
+
+
+def _closure(k: Refused, row: str) -> str:
+    """A closure whose type and literal both use the name, applied under
+    *row*.  A constraint is written on a function alone, so the function
+    around the closure has the ability's."""
+    alias, applied = ("Fx<A>", "Fx<A>") if k.over else ("Fx", "Fx")
+    literal = (f"fn(@{k.param} -> @Int) effects({k.row}) "
+               f"{{ {k.body} }}")
+    held = k.param if k.over else "Unit"
+    arg = f"@{k.param}.0" if k.over else k.arg
+    return (f"type {alias} = fn({k.param} -> Int) effects({k.row});\n"
+            + _sig("go", held, row,
+                   f"let @{applied} = {literal}; "
+                   f"apply_fn(@{applied}.0, {arg})", over=k.over))
+
+
+def _parameter(k: Refused, row: str) -> str:
+    """A parameter whose function type uses the name, applied, and given a
+    function that performs nothing."""
+    alias = "Fx<A>" if k.over else "Fx"
+    if k.over:
+        held = _sig("held", "Fx<A>, @A", row, "apply_fn(@Fx<A>.0, @A.0)",
+                    over=k.over, vis="private")
+        given = "Int"
+    else:
+        held = _sig("held", "Fx", row, f"apply_fn(@Fx.0, {k.arg})",
+                    vis="private")
+        given = k.param
+    call = (f"held(fn(@{given} -> @Int) effects(pure) {{ 2 }}"
+            f"{', 1' if k.over else ''})")
+    return (f"type {alias} = fn({k.param} -> Int) effects({k.row});\n"
+            + held + _sig("go", "Unit", row, call))
+
+
+#: Each reader of what the name resolved to, as the text of the file that
+#: imports the name.  A caller permits the declared effects of `f` alone
+#: unless the reader says otherwise.
+READERS: dict[str, Callable[[Refused], str]] = {
+    "its own declaration": lambda k: _user(k, "public"),
+    "a caller permitting nothing more":
+        lambda k: _user(k) + _caller(k, _known(k)),
+    "a caller of another row":
+        lambda k: _user(k) + _caller(k, _with(_known(k), "IO", "Random")),
+    "a caller of the same row": lambda k: _user(k) + _caller(k, k.row),
+    "a handler of another effect": lambda k: _user(k) + _caller(
+        k, _known(k), f"{_STATE}f({k.arg}) }}"),
+    "a handler of the name": lambda k: _user(k) + _caller(
+        k, _known(k),
+        f"handle[{k.name if k.name[0].isupper() else 'Eff'}] "
+        f"{{ ping(@Unit) -> {{ resume(()) }} }} in {{ f({k.arg}) }}"),
+    "a closure's row": lambda k: _closure(k, _known(k)),
+    "a closure that calls the function": lambda k: (
+        _user(k) + f"type Fx = fn(Unit -> Int) effects({_known(k)});\n"
+        + _caller(k, _known(k),
+                  f"let @Fx = fn(@Unit -> @Int) effects({_known(k)}) "
+                  f"{{ f({k.arg}) }}; apply_fn(@Fx.0, ())")),
+    "a function type's row": lambda k: _parameter(k, _known(k)),
+    "a where helper": lambda k: (
+        _caller(k, _known(k))
+        + f"where {{ {_user(k).removeprefix('private ')}}}\n"),
+    "a generic function's instance": lambda k: (
+        _sig("f", f"T, @{k.param}", k.row, k.body, vis="private",
+             over="T" if not k.over else k.over.replace("A ", "T, A ", 1))
+        + _caller(k, _known(k), f"f(true, {k.arg})")),
+    "a contract that calls the function": lambda k: _user(k) + _sig(
+        "go", "Unit", "pure", "1", requires=f"f({k.arg}) > 0"),
+    "an async argument": lambda k: _user(k) + _caller(
+        k, _with(_known(k), "Async"), f"await(async(f({k.arg})))"),
+    "a join of two functions": lambda k: (
+        f"type Fx = fn(Unit -> Int) effects({_known(k)});\n" + _user(k)
+        + _caller(k, _known(k),
+                  f"let @Fx = if true then {{ fn(@Unit -> @Int) "
+                  f"effects({k.row}) {{ f({k.arg}) }} }} else {{ "
+                  f"fn(@Unit -> @Int) effects(pure) {{ 2 }} }}; "
+                  f"apply_fn(@Fx.0, ())")),
+    "a quantifier's predicate": lambda k: _user(k) + _caller(
+        k, _known(k),
+        f"if forall(@Nat, 3, fn(@Nat -> @Bool) effects({k.row}) "
+        f"{{ f({k.arg}) > 0 }}) then {{ 1 }} else {{ 0 }}"),
+}
+
+#: The reader that is in another file: it imports the function `f`, and not
+#: the name `f` was written with.
+_IMPORTER = "an importer of the function"
+
+#: What the `IO` beside the name owes on its own: E187 in a contract, and
+#: W002 in an `async` argument.
+_OWES = {"a contract that calls the function": ["E187"],
+         "an async argument": ["W002"]}
+
+READ_CELLS = [(kind, reader) for kind in REFUSED
+              for reader in (*READERS, _IMPORTER)
+              # A name that is no effect has no handler.
+              if reader != "a handler of the name" or "Eff" in
+              REFUSED[kind].name]
+
+
+def _read(kind: str, reader: str, imports: str) -> dict[str, str]:
+    k = REFUSED[kind]
+    if reader != _IMPORTER:
+        return {"sup.vera": _SUP, "main.vera": imports + READERS[reader](k)}
+    return {"sup.vera": _SUP, "mid.vera": imports + _user(k, "public"),
+            "main.vera": "import mid(f);\n" + _caller(k, _known(k))}
+
+
+@pytest.mark.parametrize(("kind", "reader"), READ_CELLS,
+                         ids=["-".join(cell) for cell in READ_CELLS])
+def test_a_reader_of_a_refused_name_adds_no_error(
+    tmp_path: Path, kind: str, reader: str,
+) -> None:
+    """The import's E192, once, from the check and from `vera verify`: no
+    program that holds the name is accepted, and none draws a second
+    error for it."""
+    files = _read(kind, reader, f"import sup({REFUSED[kind].name});\n")
+    path = pipeline.write_tree(tmp_path, files)
+    checked = pipeline.check(path)
+    found = [d.error_code for d in checked.diagnostics]
+    owed = _OWES.get(reader, []) if "IO" in REFUSED[kind].row else []
+    assert found == ["E192", *owed], [
+        d.format() for d in checked.diagnostics]
+    assert not checked.ok
+    run = pipeline.cli("verify", "--json", str(path))
+    said = json.loads(run.stdout)
+    assert said["ok"] is False
+    assert [d["error_code"]
+            for d in said["diagnostics"] + said["warnings"]] == found
+
+
+#: The same readers of an effect no import lists: each row that names it is
+#: an E338, and so is the handler's E330.
+UNDECLARED = {
+    "alone": Refused("NoEff", row="<NoEff>"),
+    "beside a declared one": Refused("NoEff", row="<NoEff, IO>"),
+}
+
+
+@pytest.mark.parametrize("reader", [*READERS, _IMPORTER])
+@pytest.mark.parametrize("kind", UNDECLARED)
+def test_a_reader_of_an_undeclared_effect_adds_no_error(
+    tmp_path: Path, kind: str, reader: str,
+) -> None:
+    """One error for each place that writes the name, and none for a call
+    of what is written with it."""
+    k = UNDECLARED[kind]
+    if reader == _IMPORTER:
+        files = {"mid.vera": _user(k, "public"),
+                 "main.vera": "import mid(f);\n" + _caller(k, _known(k))}
+    else:
+        text = READERS[reader](k).replace("handle[Eff]", "handle[NoEff]")
+        files = {"main.vera": text}
+    written = sum(text.count("<NoEff") for text in files.values())
+    expected = ["E338"] * written
+    if reader == "a handler of the name":
+        expected.append("E330")
+    if "IO" in k.row:
+        expected += _OWES.get(reader, [])
+    diags = _check(tmp_path, files)
+    assert sorted(d.error_code or "" for d in diags) == sorted(expected), [
+        d.format() for d in diags]
+
+
+def test_repro_2150_a_pure_caller_of_a_refused_effect(tmp_path: Path) -> None:
+    diags = _check(tmp_path, {
+        "sup.vera": _SUP,
+        "main.vera": "import sup(Eff);\n" + _fn("1", row="<Eff>")
+                     + _caller(REFUSED["effect"], "pure", "go(())").replace(
+                         "fn go", "fn top")})
+    assert _where(diags) == [("E192", "main.vera", 1)]
+
+
+def test_repro_2150_a_caller_of_another_row(tmp_path: Path) -> None:
+    diags = _check(tmp_path, {
+        "sup.vera": _SUP,
+        "main.vera": "import sup(Eff);\n" + _fn("1", row="<Eff>")
+                     + _caller(REFUSED["effect"], "<IO>", "go(())").replace(
+                         "fn go", "fn top")})
+    assert _where(diags) == [("E192", "main.vera", 1)]
+
+
+def test_repro_2150_the_declared_effects_of_the_row_are_still_held(
+    tmp_path: Path,
+) -> None:
+    """The entry that names nothing is passed over, and no other: the `IO`
+    beside it is E125 and E122 at a pure caller, and the message prints the
+    row as it is written."""
+    k = REFUSED["effect beside a declared one"]
+    diags = _check(tmp_path, {
+        "sup.vera": _SUP,
+        "main.vera": "import sup(Eff);\n" + _user(k) + _caller(k, "pure")})
+    assert [d.error_code for d in diags] == ["E192", "E125", "E122"]
+    assert "requires effects(<Eff, IO>)" in diags[1].description
+    assert diags[2].description.endswith("performs effect operations: IO.")
+
+
+@pytest.mark.parametrize("below", [False, True])
+@pytest.mark.parametrize("holder", ["entry", "module"])
+def test_repro_2150_a_declared_effect_is_held_to_the_callers_row(
+    tmp_path: Path, holder: str, below: bool,
+) -> None:
+    """An effect the file declares names something, above the function or
+    below it, so its callers owe it, in the file and in an importer."""
+    k = REFUSED["effect"]
+    effect = "effect Eff { op ping(Unit -> Unit); }\n"
+    caller = _caller(k, "pure")
+    text = _user(k, "public")
+    text = text + effect if below else effect + text
+    files = ({"main.vera": text + caller} if holder == "entry" else
+             {"mid.vera": text, "main.vera": "import mid(f);\n" + caller})
+    diags = _check(tmp_path, files)
+    assert [d.error_code for d in diags] == ["E340", "E125", "E122"]
+
+
+def test_repro_2150_a_qualified_effect_name_is_reported_once(
+    tmp_path: Path,
+) -> None:
+    """No effect has a qualified name, so this entry names nothing too."""
+    k = Refused("Sup.Eff", row="<Sup.Eff>")
+    diags = _check(tmp_path, {
+        "main.vera": _user(k) + _caller(k, "pure")})
+    assert [d.error_code for d in diags] == ["E338"]
+
+
+def test_repro_2150_the_row_is_rendered_as_it_is_written(
+    tmp_path: Path,
+) -> None:
+    """A caller that lists the refused effect owes the `IO`, and both rows
+    are printed whole."""
+    k = REFUSED["effect beside a declared one"]
+    diags = _check(tmp_path, {
+        "sup.vera": _SUP,
+        "main.vera": "import sup(Eff);\n" + _user(k) + _caller(k, "<Eff>")})
+    assert [d.error_code for d in diags] == ["E192", "E125"]
+    assert ("requires effects(<Eff, IO>) but call site only allows "
+            "effects(<Eff>)") in diags[1].description
+
+
+
+def test_repro_2150_the_editor_and_the_formatter_print_the_row() -> None:
+    """A hover shows the row the checker resolved, and `vera fmt` the row
+    the file has, with the entry that names nothing in both."""
+    from lsprotocol import types as lsp
+
+    from vera.formatter import format_source
+    from vera.lsp.features import analyze, hover_at
+    from vera.obligations.session import VerificationSession
+
+    row = "effects(<IO, NoEff>)"
+    text = (f"type Fx = fn(Unit -> Int) {row};\n"
+            f"public fn go(@Fx -> @Fx)\n"
+            f"  requires(true) ensures(true) effects(pure)\n"
+            f"{{ @Fx.0 }}\n")
+    analysis = analyze(VerificationSession(), "file:///t.vera", text)
+    shown = hover_at(analysis, lsp.Position(line=3, character=3))
+    assert shown is not None
+    assert row in shown.contents.value
+    assert row in format_source(text)
 
 
 # =====================================================================

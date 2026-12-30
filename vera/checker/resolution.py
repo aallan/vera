@@ -41,6 +41,7 @@ from vera.types import (
     TypeVar,
     UnknownType,
     UnresolvedAdtType,
+    UnresolvedEffectInstance,
     base_type,
     contains_fresh_typevar,
     contains_literal_hole,
@@ -810,7 +811,7 @@ class ResolutionMixin:
         if isinstance(er, ast.PureEffect):
             return PureEffectRow(), ()
         if isinstance(er, ast.EffectSet):
-            instances = []
+            instances: list[EffectInstance] = []
             row_var = None
             variables: list[ast.EffectRef] = []
             for ref in er.effects:
@@ -825,16 +826,19 @@ class ResolutionMixin:
                     ) if ref.type_args else ()
                     # #1489: the row's twin of E136.  A declaration further
                     # down this namespace is a forward reference, not an
-                    # unknown name.  The instance is built exactly as before,
-                    # for the renderer's sake (see `_resolve_named_type`).
+                    # unknown name.  An unknown one keeps its place in the
+                    # row, which a message prints as it is written, as the
+                    # placeholder no rule holds a caller to.
                     if (self.env.lookup_effect(ref.name) is None
                             and self._own_effect(ref.name) is None):
                         self._report_unknown_row_effect(ref)
+                        instances.append(
+                            UnresolvedEffectInstance(ref.name, args))
                     else:
                         # `vera.lowering` rule 6 (#1681), at each entry of
                         # every row: a declaration's, a closure's, a type's.
                         self._check_row_entry_lowerable(ref)
-                    instances.append(EffectInstance(ref.name, args))
+                        instances.append(EffectInstance(ref.name, args))
                 elif isinstance(ref, ast.QualifiedEffectRef):
                     args = tuple(
                         self._resolve_type(a) for a in ref.type_args
@@ -844,8 +848,8 @@ class ResolutionMixin:
                     # reference names nothing — and code generation dropped
                     # a function whose row carried one without a word.
                     self._report_unknown_row_effect(ref)
-                    instances.append(
-                        EffectInstance(f"{ref.module}.{ref.name}", args))
+                    instances.append(UnresolvedEffectInstance(
+                        f"{ref.module}.{ref.name}", args))
             # Rule 6's row-variable leg, once the row's other entries are
             # resolved, which the fix names.
             for ref in variables:
