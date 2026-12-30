@@ -313,7 +313,7 @@ class _TestEngine:
     def run(self) -> TestResult:
         """Execute the full test pipeline."""
         from vera.codegen import compile as codegen_compile
-        from vera.codegen import unhandled_state_refusal
+        from vera.codegen import host_refusal
         from vera.verifier import verify
 
         # 1. Classify functions via the verifier
@@ -497,7 +497,7 @@ class _TestEngine:
             if unrunnable is not None:
                 _record_unrun(
                     results, summary, fn_name, unrunnable, proved, distrusted)
-                refusal = unhandled_state_refusal(compile_result, fn_name)
+                refusal = host_refusal(compile_result, fn_name)
                 if refusal is not None:
                     # #2112: the refusal every command gives, a warning here
                     # because the other functions are still tested.
@@ -872,12 +872,12 @@ def _not_exported_reason(
     visibility explanation, the only other way a classified target can be
     missing from the export list.
     """
-    from vera.codegen import unhandled_state_refusal
+    from vera.codegen import host_refusal
 
     if fn_name not in compile_result.dropped_fns:
         return "not exported (private)"
     diag = compile_result.dropped_fns[fn_name]
-    if unhandled_state_refusal(compile_result, fn_name) is not None:
+    if host_refusal(compile_result, fn_name) is not None:
         return "leaves State<T> unhandled, so no handler gives its cell a " \
             "first value — see the [E914] warning"
     if diag is None:  # pragma: no cover — every drop records its diagnostic

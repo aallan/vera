@@ -26,6 +26,7 @@ which source ran.
 """
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -34,10 +35,13 @@ import pytest
 import wasmtime
 
 from tests import pipeline
+from tests.node_helpers import needs_node, run_harness
+from vera.codegen import execute
 
 pytestmark = pytest.mark.matrix(decides=[
     "vera/types.py",
     "vera/codegen/api.py",
+    "vera/command_errors.py",
     "vera/codegen/closures.py",
     "vera/codegen/compilability.py",
     "vera/codegen/contracts.py",
@@ -819,18 +823,71 @@ def test_refused_at_check(source: str, code: str) -> None:
         [(d.error_code, d.description) for d in checked.diagnostics], source)
 
 
-def test_the_host_cannot_call_a_function_that_takes_never(
-    tmp_path: Path,
+NEVER_MAIN = fn("main", "@Never -> @Unit", "()", vis="public")
+
+#: A public function that takes a `Never`, in each spelling, and the text of
+#: the parameter's type.
+NO_ARGUMENT = {
+    "plain": ("", "Never"), "alias": (ALIAS, "A"), "refined": (REFINED, "N"),
+    "future": ("", "Future<Never>"),
+}
+
+
+@pytest.mark.parametrize("spelling", NO_ARGUMENT)
+def test_no_host_can_call_a_function_that_takes_never(
+    spelling: str, tmp_path: Path,
 ) -> None:
-    """No argument exists to give, and the module's function declares no
-    parameter for one: the call is refused, not made with nothing."""
+    """No argument exists to give, and the signature declares no parameter
+    for one, so a host's call would enter the body.  The module does not
+    export the function, which is what every host reads (spec §12.3.3)."""
+    declared, written = NO_ARGUMENT[spelling]
+    source = declared + fn("absurd", f"@{written}, @Int -> @Int",
+                           "@Int.0 + 200", vis="public")
+    made = pipeline.compile(source)
+    assert made.ok and made.result.exports == [], source
+    said = f"[E909] Function 'absurd' takes a parameter of type `{written}`"
+    with pytest.raises(RuntimeError, match=re.escape("[E909]")):
+        execute(made.result, "absurd", [5])
     path = tmp_path / "m.vera"
-    path.write_text(ABSURD.replace("private", "public"), encoding="utf-8")
+    path.write_text(source, encoding="utf-8")
     for given in ([], ["--", "5"]):
         result = pipeline.cli("run", str(path), "--fn", "absurd", *given)
         assert result.returncode != 0, result
         assert "[E909]" in result.stderr, result
-        assert "a parameter of type Never" in result.stderr, result
+        assert said.split("] ")[1] in result.stderr, result
+
+
+@pytest.mark.parametrize("flags", [
+    ("--target", "wasi-p2"), ("--target", "browser")])
+def test_a_target_whose_main_takes_never_is_refused(
+    flags: tuple[str, str], tmp_path: Path,
+) -> None:
+    """The adapter read the text `(param` of main's line, which a `Never`
+    leaves out, and entered the body."""
+    path, out = tmp_path / "m.vera", tmp_path / "out"
+    path.write_text(NEVER_MAIN, encoding="utf-8")
+    built = pipeline.cli("compile", *flags, str(path), "-o", str(out))
+    assert (built.returncode, out.exists()) == (1, False), built
+    assert built.stderr.startswith("[E909] Error at "), built
+
+
+@needs_node
+def test_the_browser_runtime_cannot_call_it(tmp_path: Path) -> None:
+    """It gave 205 for `absurd` called with 5."""
+    source = fn("absurd", "@Never, @Int -> @Int", "@Int.0 + 200",
+                vis="public")
+    wasm = tmp_path / "m.wasm"
+    wasm.write_bytes(pipeline.compile(source).result.wasm_bytes)
+    given = tmp_path / "args.json"
+    given.write_text("[5]", encoding="utf-8")
+    done = run_harness(wasm, "--fn", "absurd", "--fn-args-file", str(given))
+    report = json.loads(done.stdout)
+    assert str(report["error"]).startswith("[E909] Function 'absurd'"), report
+
+
+def test_the_program_calls_a_public_function_that_takes_never() -> None:
+    source = ABSURD.replace("private", "public") + handled("absurd(stop(()))")
+    assert pipeline.run(compiled(source)).value == 41
 
 
 def test_a_program_whose_main_never_returns() -> None:

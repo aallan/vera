@@ -313,7 +313,7 @@ def no_exports_refusal(
     `State<T>` cell to their caller's handler (E914).
     """
     from vera.ast import FnDecl
-    from vera.codegen import unhandled_state_refusal
+    from vera.codegen import host_refusal
 
     entry_candidates = [
         tld.decl.name
@@ -321,7 +321,7 @@ def no_exports_refusal(
         if isinstance(tld.decl, FnDecl)
         and tld.visibility == "public"
         and not tld.decl.forall_vars
-        and unhandled_state_refusal(result, tld.decl.name) is None
+        and host_refusal(result, tld.decl.name) is None
     ]
     if not (entry_candidates and not result.exports):
         return None
@@ -934,7 +934,7 @@ def cmd_compile(
             compile as codegen_compile,
             dropped_entry_message,
             private_entry,
-            unhandled_state_refusal,
+            host_refusal,
         )
         from vera.resolver import ModuleResolver
 
@@ -1018,7 +1018,7 @@ def cmd_compile(
                   or (target == "wasi-p2" and world == "cli")
                   else "handle" if target == "wasi-p2" else None)
         if called is not None:
-            unhandled = unhandled_state_refusal(result, called)
+            unhandled = host_refusal(result, called)
             if unhandled is not None:
                 return _report_compile_failure(
                     path, unhandled, all_warnings, as_json=as_json)

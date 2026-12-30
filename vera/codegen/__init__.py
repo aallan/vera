@@ -10,7 +10,7 @@ from vera.codegen.api import (
     no_entry,
     private_entry,
     refused_entry,
-    unhandled_state_refusal,
+    host_refusal,
     why_not_exported,
 )
 from vera.codegen.memory import (
@@ -36,6 +36,6 @@ __all__ = [
     "no_entry",
     "private_entry",
     "refused_entry",
-    "unhandled_state_refusal",
+    "host_refusal",
     "why_not_exported",
 ]

@@ -584,9 +584,10 @@ class CodeGenerator(
         # dropped" from "this entry was never written" instead of silently
         # substituting whatever export happens to be first.
         self._dropped_fn_diags: dict[str, Diagnostic | None] = {}
-        # #2112: each public function whose row leaves a State cell
-        # unhandled -> the refusal to run it (`_is_exported`).
-        self._unhandled_state_fns: dict[str, Diagnostic] = {}
+        # Each public function no host can call -> the refusal to run it
+        # (`_is_exported`): its row leaves a State cell unhandled (#2112),
+        # or it takes a `Never` (#1909).
+        self._host_refusals: dict[str, Diagnostic] = {}
         # The two together, narrowed to what the user can ask to run
         # (`_user_dropped_fns`): `CompileResult.dropped_fns`.
         self._dropped_fns: dict[str, Diagnostic | None] = {}
@@ -2051,7 +2052,7 @@ class CodeGenerator(
         nowhere (`_is_exported`).  A text with no link name is left alone,
         so a second run changes nothing."""
         self._unmangle_fn_names(
-            [*self.diagnostics, *self._unhandled_state_fns.values()])
+            [*self.diagnostics, *self._host_refusals.values()])
 
     def _unmangle_fn_names(self, diagnostics: list[Diagnostic]) -> None:
         """Spell every link name in *diagnostics* as it is declared (#1694):
@@ -2883,18 +2884,25 @@ class CodeGenerator(
         from outside the program, which every front end reads (#2112).
 
         A public function is exported unless its row leaves a ``State<T>``
-        cell unhandled: no handler has written such a cell's first value when
-        a host makes the call.  The function is compiled all the same, since
-        the program calls it under a handler, and the reason it has no export
+        cell unhandled, since no handler has written such a cell's first
+        value when a host makes the call, or it takes a parameter that no
+        value exists for (`Never`, #1909), which its signature does not
+        declare, so a host's call would enter the body.  The function is
+        compiled all the same, since the program may call it, and the reason
+        it has no export
         is kept for `CompileResult.dropped_fns`.
         """
         if visibility != "public":
             return False
-        refusal = command_errors.unhandled_state(
-            decl, locate_at(self.file, self.source, decl.span))
+        placed = locate_at(self.file, self.source, decl.span)
+        refusal = next(
+            (command_errors.takes_never(decl, param, placed)
+             for param in decl.params
+             if self._type_expr_to_wasm_type(param) == NEVER_REPRESENTATION),
+            None) or command_errors.unhandled_state(decl, placed)
         if refusal is None:
             return True
-        self._unhandled_state_fns[decl.name] = refusal
+        self._host_refusals[decl.name] = refusal
         return False
 
     def _user_dropped_fns(
@@ -2902,8 +2910,8 @@ class CodeGenerator(
     ) -> dict[str, Diagnostic | None]:
         """The functions of *public*, the program's own and the instances of
         its generic ones, that the module does not export (#1183): code
-        generation dropped the function, or it leaves a ``State<T>`` cell
-        unhandled (`_is_exported`).  A private function is never one: that
+        generation dropped the function, or no host can call it
+        (`_is_exported`).  A private function is never one: that
         it is private is why no host calls it (#2112).
 
         ``_dropped_fn_diags`` is the raw codegen bookkeeping: it also holds
@@ -2931,8 +2939,8 @@ class CodeGenerator(
             if name in exported or name in self._prelude_fn_names:
                 continue
             if name not in self._dropped_fn_diags:
-                if name in self._unhandled_state_fns:
-                    dropped[name] = self._unhandled_state_fns[name]
+                if name in self._host_refusals:
+                    dropped[name] = self._host_refusals[name]
                 continue
             diag = self._dropped_fn_diags[name]
             if diag is not None and id(diag) not in surviving:

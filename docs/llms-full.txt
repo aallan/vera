@@ -253,7 +253,7 @@ private fn use_fn(@IntToInt, @Int -> @Int)
 
 Every top-level `fn` and `data` declaration **must** have an explicit visibility modifier. There is no default visibility -- omitting it is an error.
 
-- `public` -- the declaration is visible to other modules that import this one. Only `public` functions are exported as WASM entry points (callable via `vera run`), and one whose row names `State<T>` is not (`E914`). Use for library APIs, exported functions, and program entry points.
+- `public` -- the declaration is visible to other modules that import this one. Only `public` functions are exported as WASM entry points (callable via `vera run`), and one whose row names `State<T>` (`E914`) or that takes a `@Never` (`E909`) is not. Use for library APIs, exported functions, and program entry points.
 - `private` -- the declaration is only visible within the current file/module. Private functions compile but are not WASM exports. Use for internal helpers.
 
 ```vera
