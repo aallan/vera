@@ -176,10 +176,11 @@ After merge, CI's run on the merge commit does not run the full test matrix
 again when the release PR's own run tested the same files. The run must be a
 successful one of this repository's with every cell of the matrix passed, the
 merge commit must have the git tree of the PR's head, and that head must hold
-the `main` it was merged into. The PR must go into `main`. Each cell must have
-finished no more than 24 hours before the push run started, because a cell
-installs the newest release of each dependency (`PROOF_HOURS` in
-`scripts/matrix_gate.py` is the number). `matrix-gate` finds that run and
+the `main` it was merged into. The PR must go into `main`. A proof is
+refused when its oldest blocking cell finished more than 24 hours before the
+push run's current attempt started (`PROOF_HOURS` in
+`scripts/matrix_gate.py`), because a cell tests the dependency releases it
+installed when it ran. `matrix-gate` finds that run and
 prints its number (`scripts/matrix_gate.py`; TESTING.md § CI Pipeline). When
 nothing proves it, such as a PR merged behind `main` or a day after its cells
 ran, the push run runs the matrix itself, with every cell. `release.yml` starts when the push run completes. It
@@ -230,8 +231,8 @@ correct: the run's own commit is `main`'s tip when CI's run completed.
   A push run whose matrix stood down has no cells of its own to drop. When
   its `matrix-gate` fails because it could not find the release PR's run,
   which `plan` had found, re-run the failed jobs, and the gate looks again.
-  If the run is gone for good, or its cells are by then more than 24 hours
-  old, re-run all the jobs: `plan` then finds no run, and the matrix runs.
+  If the run is gone for good, or the proof is too old by then, re-run all
+  the jobs of the push run: `plan` then finds no run, and the matrix runs.
   When it fails any other way, or is still red after the second re-run,
   fix the cause or re-run its failed jobs by hand. matrix-gate fails when it
   cannot read the run's job listing whole, and its message says so; it makes

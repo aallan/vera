@@ -179,8 +179,9 @@ FULL_CELLS = 52
 WORKFLOW = "ci.yml"
 WORKFLOW_PATH = f".github/workflows/{WORKFLOW}"
 
-#: How old a proof may be, in hours: the cells of a pull request's run installed
-#: the dependencies' newest releases, and a release since then is untested.
+#: A proof is refused when its oldest blocking cell finished more than this many
+#: hours before the push run's current attempt started.  A cell tests the
+#: dependency releases it installed when it ran, and none made since.
 PROOF_HOURS = 24
 
 #: The branch a proving run's pull request goes into.
