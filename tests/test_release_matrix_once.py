@@ -68,6 +68,12 @@ PUSH_RUN = "52488201741"
 STARTED = "2026-12-29T09:09:30Z"
 FINISHED = "2026-12-29T07:19:54Z"
 
+#: When the pull request's run was created, when its latest attempt started,
+#: and when the merge was committed.
+CREATED = "2026-12-29T03:23:39Z"
+RERUN = "2026-12-29T08:10:05Z"
+MERGED = "2026-12-29T09:09:27Z"
+
 NAMES = [render(str(JOBS[job_id]["name"]), cell) for job_id in FULL for cell in _matrix_cells(JOBS[job_id])]
 
 
@@ -110,19 +116,22 @@ LISTINGS: dict[str, tuple[dict[int, list[dict[str, Any]]], bool]] = {
 class GitHub:
     """`gh api` as `prove` calls it, over one run, and any `first` that a
     listing gives before it.  It applies none of the filters a request names,
-    so a check that leans on one is seen."""
+    so a check that leans on one is seen, and it gives a time only where the
+    request's own `--jq` asks for it, from the field that names."""
 
     def __init__(
         self, *, parents: tuple[str, ...] = (MAIN, HEAD), run: dict[str, Any] | None = None,
         fork_point: str = MAIN, listing: str | list[dict[str, Any]] = "every cell passed", before: int = 0,
         pulls: list[dict[str, Any]] | None = None, started: str | None = STARTED, first: tuple[GitHub, ...] = (),
+        merged: str | None = MERGED,
         fail: Callable[[int], Exception | None] = lambda _call: None,
     ) -> None:
         self.parents, self.fork_point, self.fail = parents, fork_point, fail
         self.attempts = LISTINGS[listing][0] if isinstance(listing, str) else {2: listing}
-        self.started, self.first = started, first
+        self.started, self.first, self.merged = started, first, merged
         self.run = {"id": RUN, "run_attempt": 2, "path": ".github/workflows/ci.yml", "event": "pull_request",
-                    "conclusion": "success", "repository": REPO, "head": HEAD, "tree": TREE, **(run or {})}
+                    "conclusion": "success", "repository": REPO, "head": HEAD, "tree": TREE,
+                    "created_at": CREATED, "run_started_at": RERUN, **(run or {})}
         self.pulls = [{"head": self.run["head"], "base": "main"}] if pulls is None else pulls
         #: Newer runs of other pull requests, which a listing gives first.
         self.newer = [{**self.run, "id": n + 1, "head": OTHER, "tree": OTHER} for n in range(before)]
@@ -137,11 +146,16 @@ class GitHub:
         assert path.startswith(prefix), path
         path = path[len(prefix):]
         if path == f"git/commits/{MERGE}":
-            return json.dumps({"tree": TREE, "parents": list(self.parents)})
+            commit = {"committer.date": self.merged, "author.date": _at(1000)}
+            return json.dumps({"tree": TREE, "parents": list(self.parents), **_time_asked("committed", args, commit)})
         if path.startswith("actions/workflows/ci.yml/runs?"):
             page = int(path.rsplit("&page=", 1)[1])
             runs = [*self.newer, *(one.run for one in self.first), self.run]
-            return json.dumps(runs[(page - 1) * mg.PAGE:page * mg.PAGE])
+            return json.dumps([
+                {**{key: value for key, value in run.items() if key not in ("created_at", "run_started_at")},
+                 **_time_asked("created", args, run)}
+                for run in runs[(page - 1) * mg.PAGE:page * mg.PAGE]
+            ])
         if path == f"actions/runs/{PUSH_RUN}/attempts/1":
             return f"{self.started}\n"
         for one in (*self.first, self):
@@ -156,6 +170,13 @@ class GitHub:
 
     def prove(self) -> Any:
         return mg.prove(REPO, MERGE, PUSH_RUN, "1", _reads(self))
+
+
+def _time_asked(key: str, args: tuple[str, ...], fields: dict[str, Any]) -> dict[str, Any]:
+    """The time a request's `--jq` puts under `key`, from the field it names:
+    nothing where it asks for none, or GitHub gives no such field."""
+    asked = re.search(rf"\b{key}: \.([a-z_.]+)", args[-1])
+    return {key: fields[asked[1]]} if asked and asked[1] in fields else {}
 
 
 def _page(jobs: list[dict[str, Any]], page: int) -> str:
@@ -229,6 +250,18 @@ def test_repro_the_predicate_names_v0_2_12_s_run() -> None:
     assert found.run == RUN, found.why
     assert HEAD in found.why and TREE in found.why and MERGE in found.why
     assert "48 cells" in found.why, found.why
+
+
+def test_repro_a_run_created_after_the_merge_does_not_prove_it() -> None:
+    """A later pull request from the same head: its run has the commit's tree,
+    its head and every cell green, and its cells tested a merge into a `main`
+    that already held the commit and what came after it."""
+    found = GitHub(run={"created_at": "2026-12-29T11:30:00Z"}).prove()
+    assert found.run is None, found.why
+    assert (
+        f"run {RUN} was created at 2026-12-29 11:30:00 UTC, not before {MERGE} was committed"
+        " at 2026-12-29 09:09:27 UTC, so it may have tested a later main"
+    ) in found.why
 
 
 # ---------------------------------------------------------------------------
@@ -357,6 +390,47 @@ def test_a_push_run_it_cannot_name_is_not_excused(run: str, attempt: str) -> Non
     assert mg.prove(REPO, MERGE, run, attempt, _reads(GitHub())).run is None
 
 
+#: When a run was created, and whether it was before the merge at MERGED:
+#: None where the time cannot be read, so the answer is not known.
+CREATIONS: dict[str, tuple[Any, bool | None]] = {
+    "hours before": (CREATED, True), "a second before": ("2026-12-29T09:09:26Z", True),
+    "the same second": (MERGED, False), "a second after": ("2026-12-29T09:09:28Z", False),
+    "a day after": ("2026-12-30T09:09:27Z", False), "null": (None, None), "empty": ("", None),
+    "a word": ("yesterday", None), "no zone": ("2026-12-29T03:23:39", None), "a number": (1, None),
+}
+
+
+@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize("creation", CREATIONS)
+def test_a_run_proves_only_a_commit_made_after_it(creation: str, kind: str) -> None:
+    created, before = CREATIONS[creation]
+    found = GitHub(parents=KINDS[kind], run={"created_at": created}).prove()
+    assert found.run == (RUN if before else None), found.why
+    assert ("is not known" in found.why) is (before is None), found.why
+    assert ("so it may have tested a later main" in found.why) is (before is False), found.why
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_listing_with_no_creation_time_proves_nothing(kind: str) -> None:
+    github = GitHub(parents=KINDS[kind])
+    del github.run["created_at"]
+    found = github.prove()
+    assert found.run is None and "is not known" in found.why, found.why
+
+
+@pytest.mark.parametrize("merged", [None, "", "yesterday", "2026-12-29T09:09:27"])
+def test_a_commit_with_no_committer_date_is_not_proved(merged: str | None) -> None:
+    found = GitHub(merged=merged).prove()
+    assert found.run is None and "is not known" in found.why, found.why
+
+
+def test_a_re_run_after_the_merge_keeps_the_run_s_creation() -> None:
+    """A re-run attempt checks out the commit the first attempt did, so the
+    run's creation is read and not its latest attempt's start."""
+    found = GitHub(run={"run_started_at": "2026-12-29T09:30:00Z"}).prove()
+    assert found.run == RUN, found.why
+
+
 #: Runs on the commit's own tree that prove nothing, each for one reason.
 TURNED_DOWN: dict[str, Callable[[], GitHub]] = {
     "its head lacks the base": lambda: GitHub(run={"id": 1, "head": "1" * 40}, fork_point=OTHER),
@@ -365,6 +439,8 @@ TURNED_DOWN: dict[str, Callable[[], GitHub]] = {
         run={"id": 3, "head": "3" * 40}, pulls=[{"head": "3" * 40, "base": "next"}]),
     "it is too old": lambda: GitHub(
         run={"id": 4, "head": "4" * 40}, listing=_listing(**{CELL: _job(CELL, completed=_at(25))})),
+    "it was created after the merge": lambda: GitHub(
+        run={"id": 5, "head": "5" * 40, "created_at": "2026-12-29T09:09:28Z"}),
 }
 
 

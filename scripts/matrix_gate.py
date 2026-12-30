@@ -93,23 +93,27 @@ passed.  For the pushed commit C, a proving run is
    of H;
 5. whose pull request, and every other one GitHub lists at H, is into
    :data:`BASE`;
-6. each of whose blocking cells finished no more than :data:`PROOF_HOURS`
+6. created before C was committed;
+7. each of whose blocking cells finished no more than :data:`PROOF_HOURS`
    hours before the push run's attempt started.
 
 A cell of a pull request's run checks out GitHub's merge of H into the base
 as the base stood when the run was created, and every attempt of the run
 checks out that same commit.  By 5 the base is ``main``, which only moves
-forward, so that base is an
-ancestor of C's first parent, and by 4 of H, and a merge of H with its own
-ancestor has H's tree, which by 3 is C's.  The tree holds ci.yml, so the run
-used C's own, whose cells run every cell of every class-instrument matrix.
+forward, and by 6 the run was created before ``main`` could hold C, so that
+base is C's first parent or an ancestor of it, and by 4 an ancestor of H.  A
+merge of H with its own ancestor has H's tree, which by 3 is C's.  The tree
+holds ci.yml, so the run used C's own, whose cells run every cell of every
+class-instrument matrix.
 
 The same files are not the same tests for ever: a cell installs the newest
-release of each runtime dependency, and 6 bounds what can have changed since.
+release of each runtime dependency, and 7 bounds what can have changed since.
 It reads the cells' own times, since a re-run attempt lists a cell that
 passed in an earlier one with the time it passed there.  5 is read from the
 pull requests at H, because GitHub empties a run's own list of them once the
-pull request is merged.
+pull request is merged.  6 reads the run's ``created_at`` from the listing of
+runs, where a re-run leaves it as it was and moves ``run_started_at``, and C's
+committer date.
 
 For a merge commit H is C's second parent.  A squash has none, so each of the
 last :data:`PAGE` x :data:`RUN_PAGES` successful pull-request runs is a
@@ -216,18 +220,20 @@ class Proof(NamedTuple):
 
 
 class Commit(NamedTuple):
-    """A commit's tree and its parents."""
+    """A commit's tree, its parents and when it was committed."""
 
     tree: str
     parents: tuple[str, ...]
+    committed: datetime
 
 
 class Candidate(NamedTuple):
-    """A workflow run as the REST API lists it, its fields `None` where the
-    listing gives none."""
+    """A workflow run as the REST API lists it, its fields after the first
+    three `None` where the listing gives none."""
 
     id: int
     attempt: int
+    created: datetime
     path: str | None
     event: str | None
     conclusion: str | None
@@ -453,13 +459,14 @@ def _sha(value: object, what: str) -> str:
 
 
 def parse_commit(text: str) -> Commit:
-    """A commit's tree and parents, or ApiError."""
+    """A commit's tree, parents and committer date, or ApiError."""
     data = _json(text)
     if not isinstance(data, dict) or not isinstance(data.get("parents"), list):
         raise ApiError(f"the commit has no list of parents: {text[:200]!r}")
     return Commit(
         _sha(data.get("tree"), "the commit's tree"),
         tuple(_sha(parent, "a parent") for parent in data["parents"]),
+        _time(data.get("committed"), "the commit's committer date"),
     )
 
 
@@ -471,6 +478,7 @@ def parse_candidates(text: str) -> list[Candidate]:
     return [
         Candidate(
             number(run.get("id"), "a run's id"), number(run.get("run_attempt"), "a run's attempt"),
+            _time(run.get("created"), "a run's creation"),
             *(run.get(key) for key in ("path", "event", "conclusion", "repository", "head", "tree")),
         )
         for run in data
@@ -505,7 +513,8 @@ def candidates(reads: Reads, repository: str, commit: Commit) -> Iterator[Candid
         runs = reads.read(
             parse_candidates, f"repos/{repository}/actions/workflows/{WORKFLOW}/runs?{query}&page={page}",
             "--jq", "[.workflow_runs[] | {id, run_attempt, path, event, conclusion,"
-            " repository: .head_repository.full_name, head: .head_sha, tree: .head_commit.tree_id}]",
+            " repository: .head_repository.full_name, head: .head_sha, tree: .head_commit.tree_id,"
+            " created: .created_at}]",
         )
         for run in runs:
             if (
@@ -531,7 +540,7 @@ def prove(repository: str, sha: str, push_run: str, attempt: str, reads: Reads |
     try:
         commit = reads.read(
             parse_commit, f"repos/{repository}/git/commits/{_sha(sha, 'the commit')}",
-            "--jq", "{tree: .tree.sha, parents: [.parents[].sha]}",
+            "--jq", "{tree: .tree.sha, parents: [.parents[].sha], committed: .committer.date}",
         )
         if len(commit.parents) not in (1, 2):
             return Proof(None, f"{sha} has {len(commit.parents)} parents, so it is no merge of a pull request")
@@ -559,6 +568,12 @@ def prove(repository: str, sha: str, push_run: str, attempt: str, reads: Reads |
                 turned_down.append(
                     f"run {run.id}'s head {head} is the head of"
                     f" {'a pull request into ' + ', '.join(into) if into else 'no pull request'}, not of one into {BASE}"
+                )
+                continue
+            if run.created >= commit.committed:
+                turned_down.append(
+                    f"run {run.id} was created at {run.created:%Y-%m-%d %H:%M:%S} UTC, not before {sha} was"
+                    f" committed at {commit.committed:%Y-%m-%d %H:%M:%S} UTC, so it may have tested a later {BASE}"
                 )
                 continue
             jobs = job_listing(reads, f"repos/{repository}/actions/runs/{run.id}/attempts/{run.attempt}")

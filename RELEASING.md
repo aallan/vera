@@ -176,7 +176,8 @@ After merge, CI's run on the merge commit does not run the full test matrix
 again when the release PR's own run tested the same files. The run must be a
 successful one of this repository's with every cell of the matrix passed, the
 merge commit must have the git tree of the PR's head, and that head must hold
-the `main` it was merged into. The PR must go into `main`. A proof is
+the `main` it was merged into. The PR must go into `main`, and the run must have
+been created before the merge commit was committed. A proof is
 refused when its oldest blocking cell finished more than 24 hours before the
 push run's current attempt started (`PROOF_HOURS` in
 `scripts/matrix_gate.py`), because a cell tests the dependency releases it
