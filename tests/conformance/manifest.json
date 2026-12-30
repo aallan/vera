@@ -2318,7 +2318,7 @@
     "title": "JSON typed accessors (#366)",
     "level": "run",
     "spec_ref": "Section 9.6.23",
-    "expected_stdout": "as string hi 1\nas bool 1\nas int 42 1\nas number 1\nas array 3\nas object 1\nget string Alice\nget number 1\nget bool 1\nget int 30 1 1\nget array 3\n",
+    "expected_stdout": "as string hi 1\nas bool 1\nas int 42 none none 1\nas number 1\nas array 3\nas object 1\nget string Alice\nget number 1\nget bool 1\nget int 30 1 1\nget int of a fraction none, truncated 82\nget array 3\n",
     "expected_exit": 0,
     "features": [
       "json_as_string",

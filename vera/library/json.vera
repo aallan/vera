@@ -152,18 +152,21 @@ private fn json_as_bool(@Json -> @Option<Bool>)
   }
 }
 
+-- Some(n) exactly when the value is a number equal to the `Int` n: a program
+-- that wants a fraction dropped writes json_as_number, then float_to_int.
 private fn json_as_int(@Json -> @Option<Int>)
   requires(true)
-  ensures(true)
+  ensures(match @Json.0 { JNumber(@Float64) -> @Float64.0 % 1.0 == 0.0 && @Float64.0 >= -9223372036854776000.0 && @Float64.0 < 9223372036854776000.0, _ -> false } == match @Option<Int>.result { Some(@Int) -> true, None -> false })
+  ensures(match @Option<Int>.result { Some(@Int) -> match @Json.0 { JNumber(@Float64) -> @Int.0 == float_to_int(@Float64.0), _ -> false }, None -> true })
   effects(pure)
 {
   match @Json.0 {
     JNull -> None,
     JBool(@Bool) -> None,
-    JNumber(@Float64) -> if @Float64.0 >= 9223372036854776000.0 || @Float64.0 < -9223372036854776000.0 then {
-      None
-    } else {
+    JNumber(@Float64) -> if @Float64.0 % 1.0 == 0.0 && @Float64.0 >= -9223372036854776000.0 && @Float64.0 < 9223372036854776000.0 then {
       Some(float_to_int(@Float64.0))
+    } else {
+      None
     },
     JString(@String) -> None,
     JArray(@Array<Json>) -> None,

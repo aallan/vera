@@ -1007,7 +1007,7 @@ For the common case of "unwrap `Option<Json>` and match on a specific constructo
 json_as_string(@Json.0)   -- Option<String>
 json_as_number(@Json.0)   -- Option<Float64>
 json_as_bool(@Json.0)     -- Option<Bool>
-json_as_int(@Json.0)      -- Option<Int>     (truncates; None for f < -2^63 or f >= 2^63)
+json_as_int(@Json.0)      -- Option<Int>     (Some(42) for 42.0; None for 42.7, and outside Int's range)
 json_as_array(@Json.0)    -- Option<Array<Json>>
 json_as_object(@Json.0)   -- Option<Map<String, Json>>
 
@@ -1019,6 +1019,8 @@ json_get_int(@Json.0, "age")       -- Option<Int>
 json_get_array(@Json.0, "tags")    -- Option<Array<Json>>
 ```
 
+`json_as_int` gives `Some(n)` exactly when the JSON value is a number equal to the `Int` `n`, and `None` otherwise. It never traps and never converts (no clamp, no truncation, no NaN to 0), so `json_get_int` gives `None` for `{"score": 82.5}`. To drop a fraction, write the conversion: `json_get_number`, then `float_to_int`. `None` means either that the value is not a number or that no `Int` equals it; to tell these apart, match on the JSON value first. A JSON number is a `Float64`, so an integer above 2^53 in JSON text is rounded when the text is parsed, before `json_as_int` reads it.
+
 The Layer-2 accessors return `None` both when the field is missing AND when the field is present but of the wrong type, which is what most API-consuming code wants. The example above collapses to:
 
 ```vera
@@ -1026,7 +1028,7 @@ match json_parse("{\"x\":42}") {
   Err(@String) -> Err(@String.0),
   Ok(@Json) -> match json_get_int(@Json.0, "x") {
     Some(@Int) -> Ok(@Int.0),
-    None -> Err("x missing or not a number")
+    None -> Err("x missing or not a whole number")
   }
 }
 ```

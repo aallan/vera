@@ -1147,7 +1147,7 @@ Trap-freedom is two signals, as `check_examples.py` also applies, because an exi
 | `http_server.vera` | `test_wasi_target.py` serves the emitted component under stock `wasmtime serve` and pins three request round-trips | skip: non-scalar-entry |
 | `increment.vera` | browser parity (return value + State); `test_codegen_effects.py` | runs |
 | `inference.vera` | nothing | skip: api-key |
-| `inference_json.vera` | `test_codegen_host_effects.py` pins five score renderings and the bad-response arm against a mocked provider | skip: api-key |
+| `inference_json.vera` | `test_codegen_host_effects.py` pins seven score renderings and the bad-response arm against a mocked provider | skip: api-key |
 | `io_operations.vera` | nothing | skip: stdin |
 | `json.vera` | the harness gate alone | runs |
 | `life.vera` | nothing | skip: long-running |
