@@ -33,7 +33,7 @@ from vera.wasm import float_print
 
 if TYPE_CHECKING:
     from vera.ast import Program
-    from vera.codegen.api import ExecuteResult
+    from vera.codegen.api import CompileResult, ExecuteResult
     from vera.resolver import ResolvedModule
     from vera.tester import FunctionTestResult, TrialResult
     from vera.verifier import VerifyResult
@@ -299,21 +299,23 @@ def compile_failure_envelope(
 
 
 def no_exports_refusal(
-    path: str | None, program: Program, exports: list[str],
+    path: str | None, program: Program, result: CompileResult,
 ) -> Diagnostic | None:
     """E905, the refusal of a module that declares a public entry point and
-    exports nothing, or ``None`` when *program* and *exports* are not that
+    exports nothing, or ``None`` when *program* and its *result* are not that
     (#1183).
 
     Such a module is a failed compile: the artifact cannot be called at all,
     and reporting "Compiled: out.wasm (0 functions exported)" over it is a
     green light on an unusable output.  Gated on a public NON-GENERIC
-    declaration existing, because two shapes export nothing by design and
-    must stay successful: a file of private helpers, and a cross-module
-    generic library (a `forall` template has no monomorphic body to export —
-    its importers instantiate it).
+    declaration existing, because three shapes export nothing by design and
+    must stay successful: a file of private helpers, a cross-module generic
+    library (a `forall` template has no monomorphic body to export: its
+    importers instantiate it), and a library whose public functions leave a
+    `State<T>` cell to their caller's handler (E914).
     """
     from vera.ast import FnDecl
+    from vera.codegen import unhandled_state_refusal
 
     entry_candidates = [
         tld.decl.name
@@ -321,8 +323,9 @@ def no_exports_refusal(
         if isinstance(tld.decl, FnDecl)
         and tld.visibility == "public"
         and not tld.decl.forall_vars
+        and unhandled_state_refusal(result, tld.decl.name) is None
     ]
-    if not (entry_candidates and not exports):
+    if not (entry_candidates and not result.exports):
         return None
     declared = "".join(f"  - {n}\n" for n in entry_candidates)
     return command_errors.no_exports(path, (
@@ -997,6 +1000,8 @@ def cmd_compile(
         from vera.codegen import (
             compile as codegen_compile,
             dropped_entry_message,
+            private_entry,
+            unhandled_state_refusal,
         )
         from vera.resolver import ModuleResolver
 
@@ -1066,12 +1071,24 @@ def cmd_compile(
         # which modules export nothing by design).  The accumulated
         # warnings — the [E602]/[E620] drops, when that is why the exports
         # went away — travel with the failure.
-        no_exports = no_exports_refusal(path, ast, result.exports)
+        no_exports = no_exports_refusal(path, ast, result)
         if no_exports is not None:
             return _report_compile_failure(
                 path, no_exports, all_warnings, as_json=as_json,
                 extra={"exports": []},
             )
+
+        # #2112: a target that calls one function of the module is refused
+        # where the module does not export it for a State cell no handler
+        # starts.
+        called = ("main" if target == "browser"
+                  or (target == "wasi-p2" and world == "cli")
+                  else "handle" if target == "wasi-p2" else None)
+        if called is not None:
+            unhandled = unhandled_state_refusal(result, called)
+            if unhandled is not None:
+                return _report_compile_failure(
+                    path, unhandled, all_warnings, as_json=as_json)
 
         # #1183: the browser shell calls `main` unconditionally, so any
         # bundle without a `main` export is a page that fails at load —
@@ -1083,9 +1100,11 @@ def cmd_compile(
                 core = dropped_entry_message("main", result, suggest_fn=False)
             else:
                 exports = ", ".join(result.exports) if result.exports else "(none)"
+                private = private_entry(result, "main")
                 core = (
                     "no 'main' function is exported, so there is nothing "
                     f"for the page to call.  Exports: {exports}."
+                    + (f"  {private}." if private else "")
                 )
             refusal = command_errors.target_requirement(path, (
                 "--target browser: " + core
@@ -1222,6 +1241,7 @@ def cmd_serve(
     """
     from vera.checker import typecheck_with_artifacts
     from vera.codegen import compile as codegen_compile
+    from vera.codegen import entry_refusal, refused_entry
     from vera.resolver import ModuleResolver
     from vera.runtime.server import make_server
 
@@ -1251,6 +1271,11 @@ def cmd_serve(
                 print(e.format(), file=sys.stderr)
             return 1
 
+        if refused_entry(result, "handle") is not None:
+            print(entry_refusal(
+                path, "handle", result, suggest_fn=False).format(),
+                file=sys.stderr)
+            return 1
         try:
             httpd = make_server(result, host=host, port=port)
         except ValueError as err:
@@ -1337,8 +1362,12 @@ def cmd_run(
         from vera.checker import typecheck_with_artifacts
         from vera.codegen import (
             compile as codegen_compile,
-            dropped_entry_message,
+            entry_refusal,
             execute,
+            no_entry,
+            private_entry,
+            refused_entry,
+            why_not_exported,
         )
         from vera.resolver import ModuleResolver
 
@@ -1406,20 +1435,15 @@ def cmd_run(
         # `main` and this construct is why it isn't there" is a strictly
         # better answer than "no exported functions; try declaring one
         # public" — which is actively misleading when `main` IS public.
-        requested_entry = fn_name
-        auto_selected_entry: str | None = None
-        if requested_entry is None and "main" not in result.exports:
-            if "main" in result.dropped_fns:
-                requested_entry = "main"
-            elif result.exports:
-                auto_selected_entry = result.exports[0]
-        if (
-            requested_entry is not None
-            and requested_entry not in result.exports
-            and requested_entry in result.dropped_fns
-        ):
-            dropped = command_errors.entry_dropped(
-                path, dropped_entry_message(requested_entry, result))
+        # A function that leaves a State cell unhandled is refused here too
+        # (E914, #2112).
+        refused = refused_entry(result, fn_name)
+        auto_selected_entry = (
+            result.exports[0]
+            if fn_name is None and refused is None and result.exports
+            and "main" not in result.exports else None)
+        if refused is not None:
+            dropped = entry_refusal(path, refused, result)
             if as_json:
                 dropped_envelope = run_refusal_envelope(path, [dropped])
                 if codegen_warnings:
@@ -1431,54 +1455,11 @@ def cmd_run(
             print(dropped.format(), file=sys.stderr)
             return 1
 
-        # Check for no-exports or private-fn-targeted cases
-        if result.ok and not result.exports:
-            # Build a summary of declared functions and their visibility
-            fn_lines: list[str] = []
-            for tld in ast.declarations:
-                if isinstance(tld.decl, FnDecl):
-                    vis = tld.visibility or "private"
-                    fn_lines.append(f"  {vis} fn {tld.decl.name}")
-            msg = "No exported functions to call.\n"
-            if fn_lines:
-                msg += "\nDeclared functions:\n"
-                msg += "\n".join(fn_lines)
-                msg += "\n"
-            msg += (
-                "\nOnly public functions are exported as WASM entry points."
-                "\nTo make a function callable, declare it as public:\n"
-                "\n  public fn main(-> @Int)"
-                "\n    requires(true)"
-                "\n    ensures(true)"
-                "\n    effects(pure)"
-                "\n  {\n    0\n  }"
-                "\n\nAlternatively, use 'vera check' or 'vera verify' "
-                "to validate without running."
-            )
-            nothing = command_errors.no_exports(path, msg)
-            if as_json:
-                no_exports_envelope = run_refusal_envelope(path, [nothing])
-                if codegen_warnings:
-                    no_exports_envelope["warnings"] = [
-                        w.to_dict() for w in codegen_warnings
-                    ]
-                print(dump_envelope(no_exports_envelope, indent=2))
-                return 1
-            print(nothing.format(), file=sys.stderr)
-            return 1
-
         if result.ok and fn_name and fn_name not in result.exports:
-            # Check if function exists but is private
-            is_private = any(
-                isinstance(tld.decl, FnDecl)
-                and tld.decl.name == fn_name
-                and tld.visibility == "private"
-                for tld in ast.declarations
-            )
-            if is_private:
+            private = private_entry(result, fn_name)
+            if private is not None:
                 msg = (
-                    f"Function '{fn_name}' is declared private "
-                    f"and cannot be called directly.\n"
+                    f"Function {private} and cannot be called directly.\n"
                     f"\nTo make it callable, change its declaration to:\n"
                     f"\n  public fn {fn_name}"
                 )
@@ -1499,12 +1480,52 @@ def cmd_run(
             print(unexported.format(), file=sys.stderr)
             return 1
 
+        # Nothing to call: each function the program declares, and why
+        # no host can call it (#2112).
+        if result.ok and not result.exports:
+            fn_lines: list[str] = []
+            for tld in ast.declarations:
+                if isinstance(tld.decl, FnDecl):
+                    vis = tld.visibility or "private"
+                    name = tld.decl.name
+                    fn_lines.append(
+                        f"  {vis} fn {name}: {why_not_exported(result, name)}")
+            msg = no_entry(result) + "\n"
+            if fn_lines:
+                msg += "\nDeclared functions:\n"
+                msg += "\n".join(fn_lines)
+                msg += "\n"
+            msg += (
+                "\nOnly public functions are exported as WASM entry points."
+                "\nTo make a private function callable, declare it as public:\n"
+                "\n  public fn main(-> @Int)"
+                "\n    requires(true)"
+                "\n    ensures(true)"
+                "\n    effects(pure)"
+                "\n  {\n    0\n  }"
+                "\n\nAlternatively, use 'vera check' or 'vera verify' "
+                "to validate without running."
+            )
+            nothing = command_errors.no_exports(path, msg)
+            if as_json:
+                no_exports_envelope = run_refusal_envelope(path, [nothing])
+                if codegen_warnings:
+                    no_exports_envelope["warnings"] = [
+                        w.to_dict() for w in codegen_warnings
+                    ]
+                print(dump_envelope(no_exports_envelope, indent=2))
+                return 1
+            print(nothing.format(), file=sys.stderr)
+            return 1
+
         # #1183: auto-selection survives only for the never-declared case
         # (the single-function convenience), and announces itself so the
         # choice is never invisible.
         if auto_selected_entry is not None:
             print(
-                f"Note: no 'main' declared — running public function "
+                f"Note: no 'main' declared"
+                f"{' public' if private_entry(result, 'main') else ''}"
+                " — running public function "
                 f"'{auto_selected_entry}'.",
                 file=sys.stderr,
             )
@@ -1728,7 +1749,8 @@ def cmd_run(
     except ArgumentRefusal as exc:
         # `execute()` would not make the call: the arguments after `--` do
         # not fit the function's parameters (E909).
-        unfit = command_errors.arguments_do_not_fit(path, str(exc))
+        unfit = command_errors.arguments_do_not_fit(
+            path, str(exc), no_text=exc.no_text)
         if as_json:
             print(dump_envelope(run_refusal_envelope(path, [unfit]), indent=2))
             return 1

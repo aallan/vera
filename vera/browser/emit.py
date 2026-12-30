@@ -77,7 +77,7 @@ _INDEX_HTML_TEMPLATE = """\
   <pre id="output">Loading...</pre>
   <p class="meta">Compiled with <a href="https://veralang.dev">Vera</a></p>
   <script type="module">
-    import init, {{ call, getStdout, getState, getExitCode }} from './runtime.mjs';
+    import init, {{ call, getStdout, getExitCode }} from './runtime.mjs';
 
     const output = document.getElementById('output');
     try {{
@@ -85,13 +85,9 @@ _INDEX_HTML_TEMPLATE = """\
       call('main');
 
       const stdout = getStdout();
-      const state = getState();
       const exitCode = getExitCode();
 
       let text = stdout || '';
-      if (state && Object.keys(state).length > 0) {{
-        text += '\\nState: ' + JSON.stringify(state);
-      }}
       if (exitCode !== null && exitCode !== undefined) {{
         text += '\\nExit code: ' + exitCode;
       }}

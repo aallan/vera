@@ -95,9 +95,9 @@ The same effect with the same type parameters MUST NOT appear twice (it would be
 
 Within a function that declares an effect, operations are called like regular functions:
 
-<!-- vera:run fn="increment" stdout="" -->
+<!-- vera:run fn="main" stdout="42" -->
 ```
-public fn increment(@Unit -> @Unit)
+private fn increment(@Unit -> @Unit)
   requires(true)
   ensures(true)
   effects(<State<Int>>)
@@ -105,6 +105,20 @@ public fn increment(@Unit -> @Unit)
   let @Int = get(());
   put(@Int.0 + 1);
   ()
+}
+
+public fn main(@Unit -> @Int)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  handle[State<Int>](@Int = 41) {
+    get(@Unit) -> { resume(@Int.0) },
+    put(@Int) -> { resume(()) }
+  } in {
+    increment(());
+    get(())
+  }
 }
 ```
 
@@ -174,14 +188,16 @@ handle[EffectName<TypeArgs>](initial_state) {
 Components:
 
 - `[EffectName<TypeArgs>]`: the effect being handled
-- `(initial_state)`: initial value for stateful effects (optional; only for effects that carry state)
+- `(initial_state)`: the initial value of the handler's state, `(@T = expr)`. A `handle[State<T>]` MUST give one: it is the first value of the cell. It is optional for a user-declared effect, and an `Exn<E>` handler has no state
 - Operation clauses: one per operation in the effect, each providing an implementation as a block
 - `resume(value)`: a built-in that continues execution of the handled body with a return value
 - `in { ... }`: the body in which the effect is handled
 
-The builtin parameterised effects take exactly one type argument at the handle: `handle[State]`, `handle[State<A, B>]`, and the `Exn` twins are checker errors (E337). The handler state is in scope as a `@T` slot **only inside the operation clauses**: for example `get(@Unit) -> { resume(@Int.0) }` reads the current `Int` state as `@Int.0`. Inside a clause the state slot holds the value **captured before the operation's intrinsic effect** (see §7.5.2): in a `put` clause, `@Int.0` is the state as it was *before* the store, and the put **argument** is `@Int.1` (operation parameters bind first, state last; most-recent wins). A handler **without** a state declaration binds no state slot: its clause scope holds only the operation parameters (in a stateless `put` clause, `@Int.0` is the argument). An operation parameter is a binder: `throw(@T)` and `put(@T)` bind the value the operation is performed with at the type `T` the clause writes, and that value is held to it as a `let` binding's is (Chapter 4, Section 4.7): the operation's parameter type MUST be a subtype of `T` (Chapter 2, Section 2.8). An alias of the operation's type and a wider type bind it; a `@Nat` or refined parameter over an `Int` binds it and is checked where it binds (Chapter 11, Section 11.17); a parameter at any other type is a checker error (`E342`), and one at a function type the operation's fits only by a narrowing is `E190`. A clause declaring **fewer parameters than the operation** binds none of them: a patternless `put()` clause still stores its argument intrinsically, but the value has no name in the clause scope. Clause bodies resolve outer slot references against the **handler-declaration scope**, not the operation call site's; a binding the handled body makes before performing an operation is never visible to the clause. The **handled body reaches state only through the typed operations** `get(())` and `put(...)`; it has no state slot. A slot reference to the state type in the handled body (e.g. `@Int.0` where the only `Int` in scope would be the state) is a checker error (E130); state access there must go through `get(())`. A `get` clause's `@Unit` operation parameter is declaration-only, like every zero-size binding (§2.2.2): reading it (`@Unit.0`) is a checker error (E182).
+The builtin parameterised effects take exactly one type argument at the handle: `handle[State]`, `handle[State<A, B>]`, and the `Exn` twins are checker errors (E337). The handler state is in scope as a `@T` slot **only inside the operation clauses**: for example `get(@Unit) -> { resume(@Int.0) }` reads the current `Int` state as `@Int.0`. Inside a clause the state slot holds the value **captured before the operation's intrinsic effect** (see §7.5.2): in a `put` clause, `@Int.0` is the state as it was *before* the store, and the put **argument** is `@Int.1` (operation parameters bind first, state last; most-recent wins). A handler **without** a state declaration, which only an effect other than `State` may have, binds no state slot: its clause scope holds only the operation parameters. An operation parameter is a binder: `throw(@T)` and `put(@T)` bind the value the operation is performed with at the type `T` the clause writes, and that value is held to it as a `let` binding's is (Chapter 4, Section 4.7): the operation's parameter type MUST be a subtype of `T` (Chapter 2, Section 2.8). An alias of the operation's type and a wider type bind it; a `@Nat` or refined parameter over an `Int` binds it and is checked where it binds (Chapter 11, Section 11.17); a parameter at any other type is a checker error (`E342`), and one at a function type the operation's fits only by a narrowing is `E190`. A clause declaring **fewer parameters than the operation** binds none of them: a patternless `put()` clause still stores its argument intrinsically, but the value has no name in the clause scope. Clause bodies resolve outer slot references against the **handler-declaration scope**, not the operation call site's; a binding the handled body makes before performing an operation is never visible to the clause. The **handled body reaches state only through the typed operations** `get(())` and `put(...)`; it has no state slot. A slot reference to the state type in the handled body (e.g. `@Int.0` where the only `Int` in scope would be the state) is a checker error (E130); state access there must go through `get(())`. A `get` clause's `@Unit` operation parameter is declaration-only, like every zero-size binding (§2.2.2): reading it (`@Unit.0`) is a checker error (E182).
 
 For the builtin `State` effect the state declaration **is** the `State<T>` cell: its declared type must structurally equal the effect's `T` after alias resolution (for refined types, predicate included), or the handle is a checker error (E336). A type alias that resolves to `T` is accepted (including a refined alias on both sides, or two textually identical refinement declarations); a declaration that widens (`@Int` on `State<Nat>`), narrows (`@Nat` on `State<Int>`), or carries a refinement predicate the effect argument does not (or a different one) is rejected: verification obligations and runtime guards key off `T`, so a divergent declaration would be documentation the toolchain contradicts. Any refinement on the cell belongs in the `State<T>` argument itself **via a named refinement alias** (`type Small = { @Nat | ... }; handle[State<Small>](@Small = ...)`); a handler keys its cell by a type name, so an inline refinement literal as a handler's `State<T>` or `Exn<E>` argument is a checker error (E340). A user-declared effect's handler state is the handler's own accumulator and may take any type.
+
+**No cell has a default value.** The first value of a `State<T>` cell is the one its handler gives, `handle[State<Int>](@Int = 0)`, for every `T`. A `handle[State<T>]` that gives none is a checker error (`E343`). A function whose effect row names `State<T>` leaves the cell to a handler around its call, so nothing outside the program runs it, whatever its visibility: a command, a host or an API that is asked to refuses it (`E914`, Chapter 12, Section 12.3.3). Run a function that calls it inside a handler.
 
 **A cell holds one word.** A `State<T>` cell is one global of the module (Chapter 11, Section 11.7.2), and a global holds one WebAssembly value, so a cell whose value is a `(ptr, len)` pair (`String`, `Array<T>`, and a refinement or alias of either) or has no representation (`Unit`, `Never`) is a checker error (E340), in a handler and in a declared row alike. Scalar, compound, `data` and `Map` cells are lowered; a one-constructor wrapper makes any value one: `private data Text { T(String) }` and `State<Text>`. An `Exn<E>` payload is refused the same way when it has no representation; a pair payload is thrown, since the tag takes two words. A cell typed by a type parameter is lowered at most instantiations and is accepted at the generic; an instantiation at a type no cell can hold is a checker error at the call that chooses it (E607), as an `Exn<E>` payload instantiated at a type with no representation is (E612), and so is a handler whose declared state differs from its cell at the instantiation (E533). The message names the chain of instances from that call.
 
@@ -498,6 +514,68 @@ These are contract-only syntax forms that do not perform effects.
 The argument to `old` and `new` MUST be an *effect reference* (the name of a stateful effect together with its type arguments), not an arbitrary expression. There is no `old(<expression>)` form. Vera has no mutable variables, so a parameter slot or a let binding holds one value for the whole call and has no separate before-value to name; effect state is the only thing a call can change.  An effect with no state, such as `IO` or `Exn<Int>`, has no value for the form to name, and `old(IO)` is refused (**E189**).
 
 `old` and `new` MUST appear inside an `ensures` clause. A `requires` or `decreases` clause is evaluated before the body runs, so every expression in it already observes the pre-state, and the after-state that `new` names does not yet exist.
+
+Both forms name the cell of the function's **own** row. The row the function declares MUST hold the effect (**E177**); a cell that only a handler in the clause has is not one. A form is refused (**E191**) wherever the clause cannot read the function's cell:
+
+- in a type written in the clause, a refinement's predicate included: a predicate reads the value it refines and nothing else (Section 2.6);
+- in the body of an anonymous function, a quantifier's predicate included: the body runs under the row the anonymous function declares;
+- in the handled body or a clause of a `handle[State<T>]` for the same `T`: the handler's cell hides the function's until the handler ends. The same holds in a clause of another `State` handler whose handled body contains such a handler, because a clause runs where its operation is performed (Section 7.5.2), and it holds for the whole clause: an operation performed before the nested handler starts does not exempt it.
+
+A cell named by a type parameter may be any cell its type can become, as in Section 7.5.2, so inside a `handle[State<T>]` with `T` a type parameter both forms are refused for `State<Int>` too: a generic function is checked once for every instantiation, and at `T = Int` the handler's cell hides the function's. This function is refused, even where it is only called with a `Bool`:
+
+<!-- vera:skip-check category="WRONG" code="E191" reason="new(State<Int>) inside a handler of State<T>, whose cell is the function's at T = Int" -->
+```
+private forall<T> fn set_five(@T -> @Unit)
+  requires(true)
+  ensures(handle[State<T>](@T = @T.0) {
+    get(@Unit) -> { resume(@T.0) },
+    put(@T) -> { resume(()) }
+  } in {
+    new(State<Int>) == 5
+  })
+  effects(<State<Int>>)
+{
+  put(5)
+}
+```
+
+A handler's initial value is evaluated before the handler's cell exists, so either form may be written there. In a handled body, a handler's clause or an anonymous function, bind the value outside and use the binding:
+
+<!-- vera:run fn="main" stdout="5" -->
+```
+private fn add_two(@Unit -> @Unit)
+  requires(true)
+  ensures({
+    let @Int = new(State<Int>);
+    handle[State<Int>](@Int = old(State<Int>)) {
+      get(@Unit) -> { resume(@Int.0) },
+      put(@Int) -> { resume(()) }
+    } in {
+      put(get(()) + 2);
+      get(()) == @Int.0
+    }
+  })
+  effects(<State<Int>>)
+{
+  put(get(()) + 2)
+}
+
+public fn main(@Unit -> @Int)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  handle[State<Int>](@Int = 3) {
+    get(@Unit) -> { resume(@Int.0) },
+    put(@Int) -> { resume(()) }
+  } in {
+    add_two(());
+    get(())
+  }
+}
+```
+
+A type's predicate cannot read such a binding, so a condition that would stand in one is written in the clause itself, beside the `let` that has the type.
 
 ## 7.10 Effect Composition
 

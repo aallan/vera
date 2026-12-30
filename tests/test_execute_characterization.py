@@ -19,11 +19,11 @@ The contract has three *asymmetric* completion modes:
   broken when the closures move into a package.
 * **Interrupt / exit** — returns ``ExecuteResult(value=None,
   exit_code=<n>)``; ``IO.exit(n)`` → ``n``, Ctrl-C → ``130``; stdout /
-  stderr / state captured before the exit are preserved.
+  stderr captured before the exit are preserved.
 
 Crossed with the five ``ExecuteResult`` fields the issue scopes —
 ``value`` (int / float / str / heap-pointer / None), ``stdout``,
-``state``, ``exit_code``, ``stderr`` — plus the positional-constructor
+``exit_code``, ``stderr`` — plus the positional-constructor
 compatibility shape and ``capture_stderr`` True-vs-default.
 
 Reuse, not duplication: many of these cells were already exercised
@@ -272,47 +272,6 @@ class TestExecuteStdoutField734:
 
 
 # =====================================================================
-# state — final State<T> snapshot
-# =====================================================================
-
-
-class TestExecuteStateField734:
-    """``ExecuteResult.state`` is the post-run State<T> snapshot."""
-
-    def test_state_reflects_final_put(self) -> None:
-        """state holds the final State<Int> value after a put."""
-        # overlaps test_codegen_effects.py::TestStateEffect::test_increment_pattern.
-        result = _compile(
-            "public fn increment(@Unit -> @Unit) requires(true) ensures(true) "
-            "effects(<State<Int>>) { let @Int = get(()); put(@Int.0 + 1); () }"
-        )
-        r = execute(result, fn_name="increment")  # @Unit param takes no arg
-        assert r.state["Int"] == 1
-        assert r.value is None  # Unit return, alongside the state mutation
-
-    def test_initial_state_round_trips(self) -> None:
-        """initial_state seeds the starting State<Int> value."""
-        # overlaps test_codegen_effects.py::test_state_initial_value.  10 is
-        # distinct from the State<Int> default of 0, so this fails if the
-        # initial_state seam is ignored.
-        result = _compile(
-            "public fn f(-> @Int) requires(true) ensures(true) "
-            "effects(<State<Int>>) { get(()) }"
-        )
-        r = execute(result, fn_name="f", initial_state={"Int": 10})
-        assert r.value == 10
-
-    def test_state_empty_when_pure(self) -> None:
-        """A pure program leaves state empty."""
-        result = _compile(
-            "public fn f(-> @Int) requires(true) ensures(true) "
-            "effects(pure) { 7 }"
-        )
-        r = execute(result, fn_name="f")
-        assert r.state == {}
-
-
-# =====================================================================
 # exit_code — None on normal return, set on IO.exit
 # =====================================================================
 
@@ -482,19 +441,16 @@ class TestExecuteInterruptMode734:
 
 
 class TestExecutePositionalShape734:
-    """The dataclass's documented external shape: (value, stdout, state,
-    exit_code), with stderr appended last so the pre-#463 positional
-    constructor still works for external callers."""
+    """The dataclass's documented external shape: (value, stdout,
+    exit_code, stderr)."""
 
     def test_positional_constructor_compat(self) -> None:
-        """The (value, stdout, state, exit_code) positional shape still works."""
-        # The four-positional shape the dataclass comment promises.
-        r = ExecuteResult(7, "out", {"Int": 1}, 3)
+        """The (value, stdout, exit_code) positional shape still works."""
+        r = ExecuteResult(7, "out", 3)
         assert r.value == 7
         assert r.stdout == "out"
-        assert r.state == {"Int": 1}
         assert r.exit_code == 3
-        assert r.stderr == ""  # 5th field, defaulted
+        assert r.stderr == ""  # 4th field, defaulted
 
     def test_field_order_matches_documented_shape(self) -> None:
         """The declared ExecuteResult field order matches the documented shape."""
@@ -502,6 +458,4 @@ class TestExecutePositionalShape734:
         # that reorders the dataclass fields (silently breaking every
         # positional caller) flips RED.
         names = [f.name for f in fields(ExecuteResult)]
-        assert names[:5] == [
-            "value", "stdout", "state", "exit_code", "stderr",
-        ]
+        assert names[:4] == ["value", "stdout", "exit_code", "stderr"]

@@ -88,10 +88,13 @@ On a pull request CI sets it for the shards and the test matrix from the `plan` 
 
 ## `VERA_Z3_TIMEOUT_MS`
 
-The per-query budget Z3 is given for a single proof obligation, in
-milliseconds.  Defaults to `10000`.  `vera verify --timeout-ms N` takes
+The per-query budget Z3 is given for one question about a proof obligation,
+in milliseconds.  Defaults to `10000`.  `vera verify --timeout-ms N` takes
 precedence over it, and an explicit `timeout_ms=` argument takes precedence
-over both.
+over both.  An obligation the verifier does not prove at first may be asked
+again, with other premises or in a second pass over the program, and each
+question has the budget to itself: a `timeout` can take twice as long as the
+budget, or longer.
 
 ```bash
 VERA_Z3_TIMEOUT_MS=60000 vera verify program.vera
@@ -103,9 +106,8 @@ fall back to the default, because a mistyped budget that quietly reverted
 would be indistinguishable from the host-sensitivity this setting exists to
 remove.
 
-An obligation can take several questions, each under this budget.  When the
-solver has worked on one obligation for more than two seconds, `vera verify`
-and `vera test` name it in one line on stderr while they wait
+When the solver has worked on one obligation for more than two seconds,
+`vera verify` and `vera test` name it in one line on stderr while they wait
 ([TOOLCHAIN.md](TOOLCHAIN.md#recipe-verify-contracts)).
 
 **When to use it.**  The budget decides more than how long a run takes.  An

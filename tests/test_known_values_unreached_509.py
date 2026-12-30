@@ -31,6 +31,7 @@ to a query and nothing else.
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any, NamedTuple
@@ -744,20 +745,27 @@ def test_repro_no_premise_makes_a_call_one_no_value_makes_right(
     assert _calls(source) == ["verified"]
 
 
+def _asker(solver: z3.Solver) -> str:
+    """The name of the function that put the question a stub of
+    `z3.Solver.check` was called with: the nearest caller that is not a
+    method of *solver*, which may ask one question in several checks."""
+    frame = sys._getframe(2)
+    while frame.f_locals.get("self") is solver:
+        assert frame.f_back is not None
+        frame = frame.f_back
+    return frame.f_code.co_name
+
+
 def test_repro_whether_a_value_meets_a_precondition_is_asked_once(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Not of one that is plainly true, and once of one written twice.  A
     question with no answer refuses nothing."""
-    import sys
-
-    import z3
-
     check = z3.Solver.check
     asked = []
 
     def counted(self: Any, *extra: Any) -> Any:
-        if sys._getframe(1).f_code.co_name == "_no_value_meets":
+        if _asker(self) == "_no_value_meets":
             asked.append(extra)
             return z3.unknown
         return check(self, *extra)
@@ -828,20 +836,22 @@ def test_repro_a_call_its_own_guard_makes_right_is_proved(
     the length its guard names, and wrong for every input at the known one,
     3: no value of the parameter in the guard's range meets it there.
     Whether the premises hold together with the values is not asked."""
-    import sys
-
-    import z3
-
     check = z3.Solver.check
-    monkeypatch.setattr(z3.Solver, "check", lambda self, *extra: (
-        z3.unknown if sys._getframe(1).f_code.co_name == "_known_verdict"
-        else check(self, *extra)))
+    askers = []
+
+    def noted(self: Any, *extra: Any) -> Any:
+        askers.append(_asker(self))
+        return check(self, *extra)
+
+    monkeypatch.setattr(z3.Solver, "check", noted)
     source = _fn(
         'let @Int = nat_to_int(string_length(string_lower("abc"))); '
         "if @Int.0 > 5 && @Int.0 < 9 && @Int.1 < 1 && @Int.1 > 0 - 2 then "
         '{ string_char_code("abcdefghij", @Int.0 - 4 + @Int.1) } '
         "else { 0 }", "Int")
     assert _calls(source) == ["verified"]
+    assert "_attempt_refutation" in askers
+    assert "_known_verdict" not in askers
 
 
 def test_repro_a_call_some_argument_makes_right_keeps_its_dead_branch() -> None:
@@ -928,15 +938,11 @@ def test_repro_premises_the_solver_does_not_settle_decide_nothing(
 ) -> None:
     """Whether they hold together is one question, and a goal proved with the
     values alone is neither proved nor refused where it has no answer."""
-    import sys
-
-    import z3
-
     check = z3.Solver.check
     asked = []
 
     def unanswered(self: Any, *extra: Any) -> Any:
-        if sys._getframe(1).f_code.co_name == "_known_verdict":
+        if _asker(self) == "_known_verdict":
             asked.append(extra)
             return z3.unknown
         return check(self, *extra)
@@ -946,10 +952,10 @@ def test_repro_premises_the_solver_does_not_settle_decide_nothing(
               'nat_to_int(string_length(string_lower("abc")))) ensures(true) '
               "effects(pure) { 100 / (@Int.0 - 3) }\n")
     result = pipeline.verify(source)
+    assert asked, "the stub answered nothing"
     assert not result.errors
     assert {o.status for o in result.obligations if o.kind == "div_zero"} == {
         "timeout"}
-    assert asked
 
 
 @pytest.mark.parametrize(("goal", "code"), [

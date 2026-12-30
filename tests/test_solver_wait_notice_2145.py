@@ -532,7 +532,7 @@ ANSWERING = {
     "_known_verdict", "_no_value_meets", "_never_reached",
     "_attempt_refutation", "_chosen_for_a_stand_in", "refined_check",
     "_model_at_a_met_point", "_refined_in_fresh_context",
-    "_reproduced_counterexample",
+    "_reproduced_counterexample", "_in_its_share",
 }
 
 #: The kinds no question is asked of, with the reason.

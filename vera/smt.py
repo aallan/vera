@@ -19,6 +19,7 @@ import math
 import os
 import struct
 import sys
+import time
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from fractions import Fraction
@@ -266,7 +267,342 @@ WITHHELD_COUNTEREXAMPLE = (
     "could not be reproduced.")
 
 
-class FreshSolver(WatchedSolver):
+#: A pure call's result, and its symbol applied to the call's arguments.
+_Call: TypeAlias = "tuple[z3.ExprRef, z3.ExprRef]"
+
+
+def _is_operator(term: z3.ExprRef) -> bool:
+    """Whether *term*, a number, is a numeral, an operator of the solver's
+    arithmetic over other terms, or an `if` between two: whether what it
+    reads says what it is."""
+    kind = term.decl().kind()
+    return bool(
+        kind == z3.Z3_OP_ITE
+        or z3.Z3_OP_ANUM <= kind <= z3.Z3_OP_POWER
+        or z3.Z3_OP_FPA_RM_NEAREST_TIES_TO_EVEN <= kind
+        <= z3.Z3_OP_FPA_TO_IEEE_BV)
+
+
+def _reads_a_bound_variable(term: z3.ExprRef) -> bool:
+    """Whether *term* reads a variable a quantifier around it, or in it,
+    binds."""
+    seen: set[int] = set()
+    stack = [term]
+    while stack:
+        cur = stack.pop()
+        if z3.is_var(cur):
+            return True
+        if cur.get_id() not in seen:
+            seen.add(cur.get_id())
+            stack.extend(cur.children())
+    return False
+
+
+#: The stages of a question that reads two calls of one function
+#: (`CallSolver._answer`), in the order they are asked, each with its share of
+#: the question's one budget.  A stage may run until its share and those of
+#: the stages before it are spent, so what one leaves goes to the next, and no
+#: stage can use the share of a later one.
+#:
+#: "whole" has the last share because its answer is always the question's, so
+#: it must be asked whatever the others do: with nothing kept for it, five
+#: programs whose question is hard without the equations and takes some
+#: milliseconds with them were refused.  "without" has the largest, because a
+#: hard question that it proves is often harder with the equations.  The
+#: points are asked only where "without" ended with a model, mostly early, and
+#: take what it left.
+#:
+#: Measured at 2 s over 94 programs, 30 of them with hard premises: the rows
+#: proved were 478 with "without" at 1/4 or 1/3, 483 at 1/2, 487 and 489 at
+#: 2/3 and 485 at 3/4.  From 2/3 up, the rows that differ are answered at the
+#: budget itself and differ between two runs of one division.  So this is the
+#: division of those that keeps the most for "whole".
+STAGE_SHARES: dict[str, Fraction] = {
+    "without": Fraction(16, 24),
+    "point": Fraction(1, 24),
+    "apart": Fraction(1, 24),
+    "point_apart": Fraction(1, 24),
+    "whole": Fraction(5, 24),
+}
+
+
+class CallSolver(WatchedSolver):
+    """A solver that is told of each pure call's result beside its
+    assertions (`note_call`, #2107), and puts what it was told to a question
+    only where the question needs it: THE one place that decides that.
+
+    ``result == symbol(arguments)`` puts the arguments' terms in a question
+    that reads the result, and the solver has to decide whether they are
+    equal.  Three `Float64` divisions took a question from under a
+    millisecond to its whole budget, and the question was of the results
+    alone.  So the equations are not assertions, and `check` asks for less
+    first.
+
+    An equation can matter only where the question reads two results of one
+    symbol (`_read`): a single one says what a constant is that nothing else
+    limits.  Of those that can:
+
+    1. The question is asked without them.  `unsat` is the answer, since
+       they are premises, and fewer premises proved it.
+    2. A model of that question is a model of the whole one where the
+       results agree with some values of the arguments.  The question is
+       asked with the equations at a point, or two: each input of the
+       arguments' arithmetic (`_inputs_of`) is held to a value (`_point`,
+       `_point_apart`), so that arithmetic is over constants.  `sat` is the
+       answer, since a point only adds premises.
+    3. Otherwise the whole question is asked, and its answer is the answer.
+
+    A point is never left among the assertions, so no `unsat` rests on one.
+
+    So an answer of `sat` or `unsat` is the one a solver that holds every
+    equation as an assertion would give, and never the other.
+
+    The stages are one question and share its budget (`set`'s `timeout`) as
+    `STAGE_SHARES` says.  The whole question has at least the last share of
+    it, less what the solver ran past the limit of the stage before, and no
+    stage is given time past the budget.  An `unknown` says that the stages
+    did not answer in their shares: a solver that holds every equation may
+    answer that question in the same budget.
+    """
+
+    def __init__(self, ctx: z3.Context | None = None) -> None:
+        super().__init__(ctx=ctx)
+        #: Each symbol's calls, by the id of the symbol and of the result:
+        #: the result, with the symbol applied to the call's arguments.
+        self._calls: dict[int, dict[int, _Call]] = {}
+        #: The constants a term reads (`_constants`), by its id, with it.
+        self._constants_of: dict[
+            int, tuple[z3.ExprRef, dict[int, z3.ExprRef]]] = {}
+        #: The model of the last `sat`, where a scope `check` left held it.
+        self._found: z3.ModelRef | None = None
+        #: The budget of one question in milliseconds; None for no limit.
+        self._budget_ms: int | None = None
+        #: When the question being asked was put.
+        self._asked_at = 0.0
+
+    def set(self, *args: Any, **keys: Any) -> None:
+        super().set(*args, **keys)
+        given = {**dict(zip(args[::2], args[1::2], strict=True)), **keys}
+        if "timeout" in given:
+            self._budget_ms = given["timeout"]
+
+    def note_call(
+        self, result: z3.ExprRef, applied: z3.ExprRef,
+    ) -> list[_Call]:
+        """Record that *result*, a constant, is *applied*, a symbol applied
+        to the terms of a call's arguments.  It holds at every point, and
+        `reset` forgets it.  The calls whose equations this one makes
+        premises (`assertions`): none at a symbol's first, both at its
+        second."""
+        calls = self._calls.setdefault(applied.decl().get_id(), {})
+        if result.get_id() in calls:
+            return []
+        calls[result.get_id()] = (result, applied)
+        return (list(calls.values()) if len(calls) == 2
+                else [(result, applied)] if len(calls) > 2 else [])
+
+    def reset(self) -> None:
+        super().reset()
+        self._calls.clear()
+        self._constants_of.clear()
+        self._found = None
+
+    def noted_calls(self) -> list[_Call]:
+        """Every call of a symbol that has two."""
+        return [call for calls in self._calls.values() if len(calls) > 1
+                for call in calls.values()]
+
+    def own_assertions(self) -> z3.AstVector:
+        """What was asserted, without the calls noted beside it."""
+        return super().assertions()
+
+    def assertions(self) -> z3.AstVector:
+        """The premises: what was asserted, and the equation of every call
+        that has a second beside it."""
+        held = super().assertions()
+        for result, applied in self.noted_calls():
+            held.push(result == applied)
+        return held
+
+    def model(self) -> z3.ModelRef:
+        return super().model() if self._found is None else self._found
+
+    def check(self, *assumptions: z3.ExprRef) -> z3.CheckSatResult:
+        self._asked_at = time.monotonic()
+        try:
+            return self._answer(assumptions)
+        finally:
+            if self._budget_ms is not None:
+                super().set("timeout", self._budget_ms)
+
+    def _answer(
+        self, assumptions: Sequence[z3.ExprRef],
+    ) -> z3.CheckSatResult:
+        """`check`'s answer, by its stages."""
+        self._found = None
+        calls = self._read(assumptions)
+        if not calls:
+            return self._in_its_share("whole", assumptions)
+        answer = self._in_its_share("without", assumptions)
+        if answer == z3.unsat:
+            return answer
+        inputs = self._inputs_of(calls) if answer == z3.sat else []
+        if inputs:
+            point = self._point(inputs)
+            if self._ask("point", calls, point, assumptions) == z3.sat:
+                return z3.sat
+            point = self._point_apart(inputs, assumptions)
+            if point and self._ask(
+                    "point_apart", calls, point, assumptions) == z3.sat:
+                return z3.sat
+        return self._ask("whole", calls, [], assumptions)
+
+    def _in_its_share(
+        self, stage: str, assumptions: Sequence[z3.ExprRef],
+    ) -> z3.CheckSatResult:
+        """The solver's answer in the time *stage* has: until the shares of
+        the stages up to it, its own with them, are spent (`STAGE_SHARES`)."""
+        if self._budget_ms is not None:
+            share = Fraction(0)
+            for name, part in STAGE_SHARES.items():
+                share += part
+                if name == stage:
+                    break
+            spent = (time.monotonic() - self._asked_at) * 1000
+            left = int(float(share * self._budget_ms) - spent)
+            if left < 1:
+                return z3.unknown
+            super().set("timeout", left)
+        return super().check(*assumptions)
+
+    def _ask(
+        self, stage: str, calls: list[_Call], point: list[z3.ExprRef],
+        assumptions: Sequence[z3.ExprRef],
+    ) -> z3.CheckSatResult:
+        """*stage*'s answer with the equations of *calls*, at *point*, and the
+        model of a `sat`.  Neither is an assertion afterwards."""
+        self.push()
+        try:
+            self.add(*(result == applied for result, applied in calls),
+                     *point)
+            answer = self._in_its_share(stage, assumptions)
+            if answer == z3.sat:
+                self._found = super().model()
+            return answer
+        finally:
+            self.pop()
+
+    def _read(self, assumptions: Sequence[z3.ExprRef]) -> list[_Call]:
+        """The calls whose equations can matter to the question: those of a
+        symbol two of whose results it reads.  An equation put to it brings
+        the arguments' terms, which may read more results."""
+        several = [c for c in self._calls.values() if len(c) > 1]
+        if not several:
+            return []
+        read: set[int] = set()
+        for term in (*super().assertions(), *assumptions):
+            read.update(self._constants(term))
+        while True:
+            calls = [call for noted in several
+                     if len(inside := noted.keys() & read) > 1
+                     for at, call in noted.items() if at in inside]
+            more = {at for _, applied in calls
+                    for at in self._constants(applied)} - read
+            if not more:
+                return calls
+            read |= more
+
+    def _constants(self, term: z3.ExprRef) -> dict[int, z3.ExprRef]:
+        """The uninterpreted constants *term* reads, by id, in the order
+        they are met."""
+        kept = self._constants_of.get(term.get_id())
+        if kept is None:
+            found: dict[int, z3.ExprRef] = {}
+            seen: set[int] = set()
+            stack = [term]
+            while stack:
+                cur = stack.pop()
+                if cur.get_id() in seen:
+                    continue
+                seen.add(cur.get_id())
+                if z3.is_quantifier(cur):
+                    stack.append(cast(z3.QuantifierRef, cur).body())
+                elif z3.is_const(cur):
+                    if cur.decl().kind() == z3.Z3_OP_UNINTERPRETED:
+                        found[cur.get_id()] = cur
+                else:
+                    stack.extend(reversed(cur.children()))
+            # Held with its term, so the id is no other's while it stands.
+            kept = self._constants_of[term.get_id()] = (term, found)
+        return kept[1]
+
+    def _inputs_of(self, calls: list[_Call]) -> list[z3.ExprRef]:
+        """The leaves of the arithmetic in the arguments of *calls*: every
+        number they read that is not an operator applied to others
+        (`_is_operator`).
+
+        It is a rule of structure, and names no kind of leaf: a parameter, a
+        field, an element, a length and another call's result are alike.
+        None has to be named.  Holding any term to a value only adds a
+        premise, so a `sat` with it held is a `sat` of the question without,
+        whatever the term is; and one that is missed costs time alone.
+
+        The arguments are read as the solver simplifies them, where a field
+        of a value built in place is what the value was built from.  A term
+        over a variable a quantifier binds has no one value to hold."""
+        found: dict[int, z3.ExprRef] = {}
+        seen: set[int] = set()
+        stack = [z3.simplify(argument) for _, applied in reversed(calls)
+                 for argument in reversed(applied.children())]
+        while stack:
+            cur = stack.pop()
+            if cur.get_id() in seen or z3.is_var(cur):
+                continue
+            seen.add(cur.get_id())
+            if z3.is_quantifier(cur):
+                stack.append(cast(z3.QuantifierRef, cur).body())
+                continue
+            if (cur.sort_kind() in (
+                    z3.Z3_FLOATING_POINT_SORT, z3.Z3_INT_SORT)
+                    and not _is_operator(cur)
+                    and not _reads_a_bound_variable(cur)):
+                found[cur.get_id()] = cur
+            stack.extend(reversed(cur.children()))
+        return list(found.values())
+
+    def _point(self, inputs: list[z3.ExprRef]) -> list[z3.ExprRef]:
+        """*inputs* at the model just found.  One it leaves free is held to
+        a number of its own, a square from 4 up: the sums, differences and
+        quotients of these in pairs differ, and results may differ where
+        their arguments do."""
+        model = super().model()
+        held = []
+        for n, term in enumerate(inputs, 2):
+            value = model.eval(term)
+            held.append(term == (
+                value if z3.is_int_value(value) or z3.is_fp_value(value)
+                else term.sort().cast(n * n)))
+        return held
+
+    def _point_apart(
+        self, inputs: list[z3.ExprRef], assumptions: Sequence[z3.ExprRef],
+    ) -> list[z3.ExprRef]:
+        """*inputs* at a model that gives no two of one sort one value, for a
+        question whose own premises limit them; empty where none is found."""
+        self.push()
+        try:
+            for kind in (z3.Z3_FLOATING_POINT_SORT, z3.Z3_INT_SORT):
+                alike = [c for c in inputs if c.sort_kind() == kind]
+                if len(alike) > 1:
+                    self.add(z3.Distinct(*alike))
+            if self._in_its_share("apart", assumptions) != z3.sat:
+                return []
+            return self._point(inputs)
+        finally:
+            self.pop()
+
+
+class FreshSolver(CallSolver):
     """A solver in a context of its own, and the crossing its assertions came
     by, which reads a model it finds in the context they came from."""
 
@@ -296,7 +632,8 @@ def solver_in_fresh_context(
     solver: z3.Solver, timeout_ms: int,
 ) -> FreshSolver:
     """A solver in a new `z3.Context` holding *solver*'s assertions, each
-    built again there, with the budget *timeout_ms* (#1785).
+    built again there, with the budget *timeout_ms* (#1785), and told of the
+    calls *solver* was told of, where it is a `CallSolver`.
 
     Z3 numbers each term from its context's id generator, which hands
     freed ids back first, so in the shared context the ids a query's terms
@@ -318,7 +655,12 @@ def solver_in_fresh_context(
     fresh = FreshSolver(ctx=ctx)
     fresh.set("timeout", timeout_ms)
     fresh.crossing = Crossing(solver.ctx, ctx)
-    fresh.add(*fresh.crossing.there(solver.assertions()))
+    if not isinstance(solver, CallSolver):
+        fresh.add(*fresh.crossing.there(solver.assertions()))
+        return fresh
+    fresh.add(*fresh.crossing.there(solver.own_assertions()))
+    for call in solver.noted_calls():
+        fresh.note_call(*fresh.crossing.there(call))
     return fresh
 
 
@@ -1042,6 +1384,17 @@ class CallKey(NamedTuple):
     state: tuple[Any, ...] | None
 
 
+@dataclass
+class PureCalls:
+    """One pure function's symbol (:meth:`SmtContext._one_result`, #2107).
+    What it was applied to is told to the solver (`CallSolver.note_call`)."""
+
+    #: The function, held so that its id, the key, is no other's.
+    callee: Any
+    #: The solver's symbol for it, of its arguments' sorts and its result's.
+    symbol: z3.FuncDeclRef
+
+
 @dataclass(frozen=True)
 class CalleeScope:
     """How a callee's OWN contract has to be read (#1208, #1225).
@@ -1465,7 +1818,7 @@ class SmtContext:
         fn_lookup: Callable[[str], Any] | None = None,
         alias_env: AliasEnv = EMPTY_ALIAS_ENV,
     ) -> None:
-        self.solver = WatchedSolver()
+        self.solver = CallSolver()
         # #1208: the naming environment this context renders slot names and
         # State/Exn families against.  Defaulted empty for the WARM session,
         # which builds one context before any program is known and rebinds
@@ -1610,8 +1963,12 @@ class SmtContext:
         #: the value the built-in returns, by the stand-in's id
         #: (`_known_call`, #509).
         self._known_values: dict[int, tuple[z3.ExprRef, z3.ExprRef]] = {}
-        #: The ids of those a fact of the base context reads (`assume`).
+        #: The ids of those a fact of the base context reads
+        #: (`_note_known_in_base`).
         self._known_in_base: set[int] = set()
+        # #2107: each pure callee's symbol and the calls read of it
+        # (`_one_result`), by the callee and the sorts it is applied at.
+        self._pure_calls: dict[Any, PureCalls] = {}
         #: Whether a query is being asked with no known value stated
         #: (`_values_withheld`).
         self._withholding = False
@@ -4785,7 +5142,9 @@ class SmtContext:
         args: tuple[ast.Expr, ...],
         call_node: ast.FnCall | ast.ModuleCall,
         env: SlotEnv,
-    ) -> None:
+        *,
+        for_result: bool = False,
+    ) -> tuple[Any, list[z3.ExprRef]] | None:
         """The precondition half of `_translate_call_with_info`, for a call
         the walk reaches whether or not translation does.
 
@@ -4794,14 +5153,19 @@ class SmtContext:
         no clone to read, and an argument that does not translate (#882),
         demote (E532); otherwise each precondition is checked against the
         translated arguments.
+
+        Returns the callee the call instantiates and its arguments' terms,
+        or None where one of them cannot be read.  A callee with nothing to
+        check is read only *for_result*, where the caller names the result
+        by them (#2107).
         """
         has_nontrivial_pre = any(
             isinstance(c, ast.Requires)
             and not (isinstance(c.expr, ast.BoolLit) and c.expr.value)
             for c in callee_info.contracts
         )
-        if not has_nontrivial_pre:
-            return
+        if not (has_nontrivial_pre or for_result):
+            return None
         written = callee_info
         shown: dict[int, ast.Requires] | None = None
         if callee_info.forall_vars:
@@ -4812,26 +5176,32 @@ class SmtContext:
             # clause its runtime check is emitted for.
             concrete = self._instantiated_callee(callee_info, call_node)
             if concrete is None:
-                self._record_call_demotion(callee_info, callee_name, call_node)
-                return
-            shown = dict(zip(
-                (id(c) for c in concrete.contracts
-                 if isinstance(c, ast.Requires)),
-                (c for c in callee_info.contracts
-                 if isinstance(c, ast.Requires)), strict=True))
+                if has_nontrivial_pre:
+                    self._record_call_demotion(
+                        callee_info, callee_name, call_node)
+                return None
+            if has_nontrivial_pre:
+                shown = dict(zip(
+                    (id(c) for c in concrete.contracts
+                     if isinstance(c, ast.Requires)),
+                    (c for c in callee_info.contracts
+                     if isinstance(c, ast.Requires)), strict=True))
             callee_info = concrete
         if len(args) != len(callee_info.param_type_exprs):
-            return
+            return None
         zero_size = self._zero_size_params(callee_info)
         z3_args = self._translate_call_args(args, env, zero_size)
         if z3_args is None:
-            self._record_call_demotion(written, callee_name, call_node)
-            return
-        with self.at_run_point(call_node):  # #1925
-            self._check_call_preconditions(
-                callee_info, callee_name, z3_args, call_node, zero_size,
-                shown=shown, env=env,
-            )
+            if has_nontrivial_pre:
+                self._record_call_demotion(written, callee_name, call_node)
+            return None
+        if has_nontrivial_pre:
+            with self.at_run_point(call_node):  # #1925
+                self._check_call_preconditions(
+                    callee_info, callee_name, z3_args, call_node, zero_size,
+                    shown=shown, env=env,
+                )
+        return callee_info, z3_args
 
     def _instantiated_callee(
         self, generic: Any, call_node: ast.FnCall | ast.ModuleCall,
@@ -5385,10 +5755,13 @@ class SmtContext:
         if callee_info.forall_vars:
             # #1468: the precondition is checked against the call's clone
             # (`_check_callee_precondition`), and the result stays opaque.
-            if has_nontrivial_pre:
-                self._check_callee_precondition(
-                    callee_info, callee_name, args, call_node, env)
-            return None
+            # It is that clone's result for these arguments (#2107), which
+            # are translated once for both.
+            called = self._check_callee_precondition(
+                callee_info, callee_name, args, call_node, env,
+                for_result=True)
+            return None if called is None else self._unmodelled_result(
+                *called, call_node, env)
 
         # Must have matching arity
         if len(args) != len(callee_info.param_type_exprs):
@@ -5424,7 +5797,8 @@ class SmtContext:
                 env=env,
             )
         if not held:
-            return None
+            return self._unmodelled_result(
+                callee_info, z3_args, call_node, env)
 
         # Rebuild the callee env for the ensures-assumption step below (the
         # postcondition may reference the callee's own parameters).
@@ -5509,6 +5883,8 @@ class SmtContext:
         else:
             ret_var = self.declare_int(fresh)
 
+        self._one_result(callee_info, z3_args, ret_var)
+
         # #1406/#1407: this call's RESULT is the disclosed value.  Recorded
         # here — the one place a call's term is minted — so every later
         # reader of that term (a `let` binding, a projection, a branch join,
@@ -5539,6 +5915,72 @@ class SmtContext:
                 callee_info, call_node, call, callee_env, ret_var,
                 refined_chain)
         return ret_var
+
+    def _one_result(
+        self, callee_info: Any, z3_args: list[z3.ExprRef],
+        result: z3.ExprRef,
+    ) -> None:
+        """State that *result* is what *callee_info* returns for *z3_args*:
+        THE one place that says which two calls have one result (#2107,
+        spec §6.4.2).
+
+        A pure function returns one value for one list of arguments, so it
+        has one symbol, and each call's result is the symbol applied to the
+        terms of the call's arguments.  The call's node is no part of that:
+        two calls on equal terms have equal results, wherever they are
+        written.  A function whose row is not pure has no symbol, and
+        nothing ties its calls together.  An instance of a generic is a
+        function of its own (`_instantiated_callee`), so there is one symbol
+        for each choice of type arguments.
+
+        A function is its declaration, never its name.  The solver reads two
+        symbols of one label and one signature as one, so a symbol's label
+        starts with a number of its own.
+
+        It holds because equal terms are equal values.  The solver's
+        equality of two `Float64` is identity, which tells `0.0` from
+        `-0.0`; a program's `==` on them is `fpEQ`, and states no such
+        equality (`_datatype_value_eq`).  A type with no `==` (an `Array`,
+        a `Map`, a `Decimal`, a function) is modelled by constants nothing
+        equates, so its values are equal only as one term.  A stand-in is
+        one value, since its key is all that its node reads (#2097).  A
+        closure written as an argument has no term, and its call does not
+        come here.
+
+        The result keeps a constant of its own, which is what taint,
+        disclosure and a call's lineage are recorded of, and which
+        `ContractVerifier._per_element` finds in a fact that cannot be
+        stated of every element (#1929).  The equation says what the
+        constant is and nothing of its arguments, so it holds at every
+        point.  The solver is told of it, and puts it to the questions that
+        need it (`CallSolver`).
+        """
+        if not isinstance(callee_info.effect, PureEffectRow):
+            return
+        sorts = (*(a.sort() for a in z3_args), result.sort())
+        key = (id(callee_info), sorts)
+        calls = self._pure_calls.get(key)
+        if calls is None:
+            # The number is no other symbol's and ends at the first "_" after
+            # it, so no name, whatever it holds, spells another's label.
+            name = f"_result_{len(self._pure_calls)}_of_{callee_info.name}"
+            calls = self._pure_calls[key] = PureCalls(
+                callee_info, z3.Function(name, *sorts))
+        stated = self.solver.note_call(
+            result, self.over_projections(calls.symbol(*z3_args)))
+        self._note_known_in_base([applied for _, applied in stated])
+
+    def _unmodelled_result(
+        self, callee_info: Any, z3_args: list[z3.ExprRef],
+        call_node: ast.FnCall | ast.ModuleCall, env: SlotEnv,
+    ) -> z3.ExprRef | None:
+        """The stand-in of a call whose callee's facts are not assumed: a
+        generic's, or one whose precondition is not established.  It is
+        still the callee's result for those arguments (`_one_result`)."""
+        term = self._stand_in(call_node, env)
+        if term is not None:
+            self._one_result(callee_info, z3_args, term)
+        return term
 
     @contextlib.contextmanager
     def _call_bound(self, binding: z3.ExprRef | None) -> Iterator[None]:
@@ -6849,9 +7291,7 @@ class SmtContext:
         if of_type is not None:
             self.note_type_facts(of_type, [fact])
         fact = self.over_projections(fact)
-        if self._known_values:
-            self._known_in_base |= self._ids_in(
-                [fact], set(self._known_values))
+        self._note_known_in_base([fact])
         stamp = ENTRY if everywhere else self._current_stamp()
         if stamp == ENTRY:
             self.solver.add(fact)
@@ -6861,6 +7301,15 @@ class SmtContext:
             tracker = z3.Bool(f"_at_{stamp.at}")
             self._trackers[stamp] = tracker
         self.solver.add(z3.Implies(tracker, fact))
+
+    def _note_known_in_base(self, facts: list[z3.ExprRef]) -> None:
+        """Record the known calls that *facts*, premises of every query,
+        read, so `known_facts` gives each query their values: THE one writer
+        of the record.  A fact is one the solver holds (`assume`) or was
+        told of (`_one_result`)."""
+        if facts and self._known_values:
+            self._known_in_base |= self._ids_in(
+                facts, set(self._known_values))
 
     def assume_everywhere(
         self, fact: z3.ExprRef, *, of_type: z3.ExprRef | None = None,
@@ -8157,6 +8606,7 @@ class SmtContext:
         self._known_values.clear()
         self._known_in_base.clear()
         self._known_only.clear()
+        self._pure_calls.clear()  # #2107: with the links just reset
         self._entered.clear()
         self._facts_of_type.clear()
         self._unmeetable.clear()
