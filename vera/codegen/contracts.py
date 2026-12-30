@@ -10,7 +10,7 @@ from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from typing import ClassVar
 
-from vera import ast, carriers, naming
+from vera import ast, carriers, fold, naming
 from vera.codegen.assembly import heap_trap
 from vera.heap_layout import ELEMENT_BYTES
 from vera.monomorphize import mangle_type_name
@@ -19,7 +19,6 @@ from vera.skip import CodegenSkip
 from vera.types import BOOL, INT, NAT
 from vera.wasm import WasmContext, WasmSlotEnv
 from vera.wasm.helpers import (
-    CellNames,
     bind_slot_value_from_field,
     bind_slot_value_from_stack,
     element_sequence_loop,
@@ -1196,7 +1195,9 @@ class ContractsMixin:
         Walks ensures clauses to find old(State<T>) references.
         For each unique State<T>, reads the cell's global and saves the
         value to a temp local. Registers the mapping on ctx so
-        translate_expr can resolve OldExpr later.
+        translate_expr can resolve OldExpr later.  The cell is the one the
+        function's row declares, as `_translate_new_expr` reads it: a family
+        the row lacks has no value at entry, and gets no snapshot.
 
         Returns WASM instructions to insert after preconditions and before
         the function body.  The snapshot reads the cell, so it records the
@@ -1205,85 +1206,53 @@ class ContractsMixin:
         cell that holds a heap pointer is pushed onto the shadow stack where
         it is taken (#2105); the function's epilogue pops it.
         """
-        old_types = self._find_old_state_types(decl)
-        if not old_types:
+        old_families = self._find_old_state_families(decl)
+        if not old_families:
             return []
 
         instrs: list[str] = []
         old_locals: dict[str, int] = {}
 
-        for type_name in sorted(old_types):
-            type_arg = old_types[type_name]
-            cell = ctx._use_cell(CellNames(
-                family=type_name, base=self._family_base_te(type_arg),
-                type_expr=type_arg))
+        for family in sorted(old_families):
+            names = ctx._row_cells.get(family)
+            if names is None:
+                continue
+            cell = ctx._use_cell(names)
             local_idx = ctx.alloc_local(cell.wasm_type)
             instrs.append(f"global.get {cell.symbol}")
             instrs.append(f"local.set {local_idx}")
             if cell.pointer:
                 ctx.needs_alloc = True
                 instrs.extend(gc_shadow_push(local_idx))
-            old_locals[type_name] = local_idx
+            old_locals[family] = local_idx
 
         if old_locals:
             ctx.set_old_state_locals(old_locals)
 
         return instrs
 
-    def _find_old_state_types(
-        self, decl: ast.FnDecl,
-    ) -> dict[str, ast.TypeExpr]:
-        """Find every State<T> cell old() reads in the ensures clauses.
+    def _find_old_state_families(self, decl: ast.FnDecl) -> set[str]:
+        """The family, e.g. ``"Int"``, of every State<T> cell an old() in a
+        non-trivial ensures clause reads.
 
-        Walks each non-trivial ensures expression looking for OldExpr nodes.
-        Returns each cell's family, e.g. ``"Int"``, with the type the first
-        `old()` of it names.
+        `fold.walk` reads a node's children from its fields, so an old() is
+        found under every expression kind (#2113).
         """
-        types: dict[str, ast.TypeExpr] = {}
-        for contract in decl.contracts:
-            if not isinstance(contract, ast.Ensures):
-                continue
-            if self._is_trivial_contract(contract):
-                continue
-            self._collect_old_types(contract.expr, types)
-        return types
-
-    def _collect_old_types(
-        self, expr: ast.Expr, types: dict[str, ast.TypeExpr],
-    ) -> None:
-        """Recursively collect State<T> cells from OldExpr nodes."""
-        if isinstance(expr, ast.OldExpr):
-            # Key the snapshot set by the resolved cell FAMILY — matches
-            # the `_translate_old_expr` read and the cell's declaration, so
-            # `old(State<Count>)` snapshots (and finds) the `Nat` family
-            # (#1205) and `old(State<MaybeInt>)` the `Option<Int>` one
-            # (#1209).  The fallback for a resolution that names no family is
-            # derived inside `_family_name_te`, so the two sides cannot pass
-            # different ones.
-            type_arg = state_type_arg(expr.effect_ref)
-            types.setdefault(self._family_name_te(type_arg), type_arg)
-            return
-        # Walk child expressions
-        for child in self._expr_children(expr):
-            self._collect_old_types(child, types)
-
-    @staticmethod
-    def _expr_children(expr: ast.Expr) -> list[ast.Expr]:
-        """Return direct child expressions for AST walking."""
-        children: list[ast.Expr] = []
-        if isinstance(expr, ast.BinaryExpr):
-            children.extend([expr.left, expr.right])
-        elif isinstance(expr, ast.UnaryExpr):
-            children.append(expr.operand)
-        elif isinstance(expr, ast.FnCall):
-            children.extend(expr.args)
-        elif isinstance(expr, ast.IfExpr):
-            children.append(expr.condition)
-        elif isinstance(expr, ast.NewExpr):
-            pass  # No child expressions to walk
-        elif isinstance(expr, ast.OldExpr):
-            pass  # Already handled by caller
-        return children
+        # The snapshots are keyed by the resolved cell FAMILY — matches
+        # the `_translate_old_expr` read and the cell's declaration, so
+        # `old(State<Count>)` snapshots (and finds) the `Nat` family
+        # (#1205) and `old(State<MaybeInt>)` the `Option<Int>` one
+        # (#1209).  The fallback for a resolution that names no family is
+        # derived inside `_family_name_te`, so the two sides cannot pass
+        # different ones.
+        return {
+            self._family_name_te(state_type_arg(node.effect_ref))
+            for contract in decl.contracts
+            if isinstance(contract, ast.Ensures)
+            and not self._is_trivial_contract(contract)
+            for node in fold.walk(contract.expr)
+            if isinstance(node, ast.OldExpr)
+        }
 
     # -----------------------------------------------------------------
     # Runtime decreases guard (#1172)

@@ -24,6 +24,7 @@ from vera.lowering import (
     shadowing_cell,
     state_cell_type_lowerable,
     state_clause_refusal,
+    instantiation_text,
 )
 from vera.prelude import is_opaque
 from vera.slots import (
@@ -2311,6 +2312,28 @@ class ControlFlowMixin:
         # The refinements the handled effect's type arguments carry (#861).
         self._check_effect_refinements(expr.effect)
 
+        # #2112: a State cell has no default, so its handler writes the
+        # first value.  No other effect a handler lowers for holds a cell.
+        if (effect_inst.name == "State" and expr.state is None
+                and isinstance(expr.effect, ast.EffectRef)
+                and expr.effect.type_args):
+            cell = ast.format_type(expr.effect.type_args[0])
+            self._error(
+                expr.effect,
+                f"handle[State<{cell}>] gives its cell no first value.",
+                rationale="A State<T> cell has no default value, for any T: "
+                          "the handler writes its first one, before the "
+                          "handled body reads the cell.",
+                fix=f"Give the first value after the effect:\n\n"
+                    f"  {ast.state_handler_head(expr.effect.type_args[0])}"
+                    f" {{ ... }} in {{ ... }}\n\n"
+                    f"The state is then in scope in the clauses as "
+                    f"`@{cell}.0`, so an index of a clause's own parameter, "
+                    f"or of an outer binding, of that type goes up by one.",
+                spec_ref='Chapter 7, Section 7.5.1 "Handler Syntax"',
+                error_code="E343",
+            )
+
         # Check handler state
         state_type: Type | None = None
         # The state's type as the handler writes it, for a fix (#1778).
@@ -3064,7 +3087,7 @@ class ControlFlowMixin:
                     shadow_base = (pretty_type(shadow.type)
                                    if shadow.type is not None
                                    else shadow.family)
-                    at = _instantiation_text(cell.type, shadow.type)
+                    at = instantiation_text(cell.type, shadow.type)
                     self._error(
                         node,
                         f"This '{name}' in a handler clause body cannot reach "
@@ -3298,16 +3321,6 @@ def _where_the_cell_is_reached(cell: _ClauseCell) -> str:
                 f"effects declare")
     return (f"into the handled body of the handle[State<{cell.written}>] "
             f"whose cell it reaches, outside the handlers nested in it")
-
-
-def _instantiation_text(a: Type | None, b: Type | None) -> str:
-    """The binding that makes cells of types *a* and *b* one family, for
-    E339's message: ``T = Int`` when one is a bare type parameter."""
-    if isinstance(a, TypeVar) and b is not None:
-        return f"{a.name} = {pretty_type(b)}"
-    if isinstance(b, TypeVar) and a is not None:
-        return f"{b.name} = {pretty_type(a)}"
-    return "an instantiation that makes the two types one"
 
 
 def _descendants(node: object) -> list[object]:

@@ -29,7 +29,6 @@ import re
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 
 import pytest
 
@@ -64,9 +63,6 @@ class Ending:
     exit_code: int | None = None
     kind: str | None = None
     message: str | None = None
-    state: tuple[tuple[str, Any], ...] | None = None
-    """Each cell type's last value, where the run ended without a failure:
-    the native host reports none for a failed one."""
 
 
 def _compile(source: str) -> CompileResult:
@@ -80,8 +76,7 @@ def _native(result: CompileResult) -> Ending:
     if ran.trap is not None:
         return Ending(ran.trap.stdout, kind=ran.trap.kind,
                       message=str(ran.trap))
-    return Ending(ran.stdout, ran.exit_code,
-                  state=tuple(sorted(ran.execution.state.items())))
+    return Ending(ran.stdout, ran.exit_code)
 
 
 def _browser(result: CompileResult, tmp_path: Path) -> Ending:
@@ -91,8 +86,7 @@ def _browser(result: CompileResult, tmp_path: Path) -> Ending:
     if out["error"] is not None:
         return Ending(out["stdout"], out["exitCode"], out["trapKind"],
                       out["error"])
-    return Ending(out["stdout"], out["exitCode"],
-                  state=tuple(sorted(out["state"].items())))
+    return Ending(out["stdout"], out["exitCode"])
 
 
 # =====================================================================
@@ -131,7 +125,7 @@ HOST_CALL_IN_EXN_ROW = _entry(
     f"let @Int = {CALLS_THE_HOST};\n"
     "  if @Int.0 > 5 then { throw(3) } else { () }")
 
-EXITED = Ending("in\n", 7, state=())
+EXITED = Ending("in\n", 7)
 
 
 def test_repro_2099_native_exits_through_the_boundary() -> None:
@@ -179,7 +173,7 @@ def test_repro_2099_a_host_bindings_failure_keeps_its_kind(
     `uncaught_exception` in the browser and `host_error` under wasmtime."""
     whole = _compile(HOST_CALL_IN_EXN_ROW)
     assert _native(whole) == _browser(whole, tmp_path) == Ending(
-        "in\n", state=())  # the control: the failure below is the edit's
+        "in\n")  # the control: the failure below is the edit's
     result = broken(whole, WITHOUT_ALLOCATOR)
     for host in (_native(result), _browser(result, tmp_path)):
         assert (host.stdout, host.exit_code, host.kind) == (
@@ -294,11 +288,6 @@ def program(place: str, row: str, stop: str, before: str = "") -> str:
         f"{{\n  {before}{PLACES[place].replace('STOP', stop)}\n}}\n")
 
 
-#: The last cell where the program ends inside a `State` handler: that
-#: handler's own, which nothing removes, for an exit is not a way out of a
-#: handled body.  A `put` stores before its clause runs (spec §11.11.2).
-_CELLS = {place: (("Int", 9),) for place in PLACES if "state" in place}
-
 EXITS = [(p, r, c, b) for p in PLACES for r in ROWS for c in CODES
          for b in BEFORE]
 
@@ -309,7 +298,7 @@ def test_an_exit_ends_the_program_on_both_hosts(
         place: str, row: str, code: int, before: str, tmp_path: Path) -> None:
     run_first, printed = BEFORE[before]
     result = _compile(program(place, row, f"IO.exit({code})", run_first))
-    expected = Ending(printed, code, state=_CELLS.get(place, ()))
+    expected = Ending(printed, code)
     assert _native(result) == expected
     assert _browser(result, tmp_path) == expected
     assert intercepting_clauses(result.wat) == []
@@ -562,5 +551,5 @@ def test_repro_2099_an_exit_runs_no_clause_that_cleans_up(
     result = CompileResult(
         wat=_CLEANS_UP, wasm_bytes=bytes(wasmtime.wat2wasm(_CLEANS_UP)),
         exports=["main"], diagnostics=[])
-    exited = Ending("", 7, state=())
+    exited = Ending("", 7)
     assert _native(result) == _browser(result, tmp_path) == exited

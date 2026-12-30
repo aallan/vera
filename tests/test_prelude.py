@@ -7,7 +7,7 @@ import re
 from tests import pipeline
 from vera import ast
 from vera.prelude import in_library_namespace
-from vera.prelude import inject_prelude
+from vera.prelude import inject_prelude, prelude_data_decls
 
 
 def test_builtin_constructor_names_are_the_ones_two_stages_register() -> None:
@@ -32,6 +32,148 @@ def test_builtin_constructor_names_are_the_ones_two_stages_register() -> None:
              if not in_library_namespace(name)}
     assert builtin_constructor_names() == named
     assert {c.parent_type for c in env.constructors.values()} <= reserved_type_names()
+
+
+def test_the_markdown_types_are_declared_once() -> None:
+    """`MdInline` and `MdBlock` are declared in `library/markdown.vera` and
+    written nowhere else (#2102).  The checker's record is the one read off
+    the declaration, constructor by constructor and field by field, and code
+    generation holds no layout of its own before the declaration is
+    registered."""
+    from vera.codegen.core import CodeGenerator
+    from vera.environment import TypeEnv
+    from vera.prelude import library_adt_info, prelude_data_decls
+
+    env = TypeEnv()
+    generator = CodeGenerator(pipeline.typed())
+    generator._register_builtin_adts()
+    for name in ("MdInline", "MdBlock"):
+        assert name in prelude_data_decls()
+        assert env.data_types[name] == library_adt_info(name)
+        for ctor in prelude_data_decls()[name].constructors:
+            assert env.constructors[ctor.name] is (
+                env.data_types[name].constructors[ctor.name])
+        assert name not in generator._adt_layouts
+
+
+#: One value of each Markdown constructor, and what the program below prints
+#: for it: every field, so a field read at another's offset prints
+#: something else.
+_MD_VALUES = (
+    ("inline", 'MdText("t1")', "text t1"),
+    ("inline", 'MdCode("c1")', "code c1"),
+    ("inline", 'MdEmph([MdText("e1")])', "emph 1 e1"),
+    ("inline", 'MdStrong([MdText("s1"), MdText("s2")])', "strong 2 s1"),
+    ("inline", 'MdLink([MdText("l1")], "u1")', "link 1 l1 u1"),
+    ("inline", 'MdImage("alt1", "src1")', "image alt1 src1"),
+    ("block", 'MdParagraph([MdText("p1")])', "paragraph 1 p1"),
+    ("block", 'MdHeading(4, [MdText("h1"), MdText("h2")])', "heading 4 2 h1"),
+    ("block", 'MdCodeBlock("vera", "x1")', "codeblock vera x1"),
+    ("block", 'MdBlockQuote([MdParagraph([MdText("q1")])])', "quote 1 q1"),
+    ("block", 'MdList(true, [[MdParagraph([MdText("i1")])], '
+              '[MdParagraph([MdText("i2")])]])', "list true 2 i1"),
+    ("block", "MdThematicBreak", "break"),
+    ("block", 'MdTable([[[MdText("a1")], [MdText("b1")], [MdText("b2")]], '
+              '[[MdText("a2")]]])', "table 2 3 a1"),
+    ("block", 'MdDocument([MdParagraph([MdText("d1")]), MdThematicBreak])',
+     "document 2 d1"),
+)
+
+_MD_READER = """\
+private fn text(@Array<MdInline> -> @String)
+  requires(array_length(@Array<MdInline>.0) > 0)
+  ensures(true)
+  effects(pure)
+{
+  match @Array<MdInline>.0[0] {
+    MdText(@String) -> "\\(array_length(@Array<MdInline>.0)) \\(@String.0)",
+    _ -> "not text"
+  }
+}
+
+private fn paragraph(@Array<MdBlock> -> @String)
+  requires(array_length(@Array<MdBlock>.0) > 0)
+  ensures(true)
+  effects(pure)
+{
+  match @Array<MdBlock>.0[0] {
+    MdParagraph(@Array<MdInline>) -> match @Array<MdInline>.0[0] {
+      MdText(@String) -> @String.0,
+      _ -> "not text"
+    },
+    _ -> "not a paragraph"
+  }
+}
+
+private fn inline(@MdInline -> @String)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  match @MdInline.0 {
+    MdText(@String) -> "text \\(@String.0)",
+    MdCode(@String) -> "code \\(@String.0)",
+    MdEmph(@Array<MdInline>) -> "emph \\(text(@Array<MdInline>.0))",
+    MdStrong(@Array<MdInline>) -> "strong \\(text(@Array<MdInline>.0))",
+    MdLink(@Array<MdInline>, @String) ->
+      "link \\(text(@Array<MdInline>.0)) \\(@String.0)",
+    MdImage(@String, @String) -> "image \\(@String.1) \\(@String.0)"
+  }
+}
+
+private fn block(@MdBlock -> @String)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  match @MdBlock.0 {
+    MdParagraph(@Array<MdInline>) -> "paragraph \\(text(@Array<MdInline>.0))",
+    MdHeading(@Nat, @Array<MdInline>) ->
+      "heading \\(@Nat.0) \\(text(@Array<MdInline>.0))",
+    MdCodeBlock(@String, @String) -> "codeblock \\(@String.1) \\(@String.0)",
+    MdBlockQuote(@Array<MdBlock>) ->
+      "quote \\(array_length(@Array<MdBlock>.0)) \\(paragraph(@Array<MdBlock>.0))",
+    MdList(@Bool, @Array<Array<MdBlock>>) ->
+      "list \\(@Bool.0) \\(array_length(@Array<Array<MdBlock>>.0)) \\(paragraph(@Array<Array<MdBlock>>.0[0]))",
+    MdThematicBreak -> "break",
+    MdTable(@Array<Array<Array<MdInline>>>) ->
+      "table \\(array_length(@Array<Array<Array<MdInline>>>.0)) \\(array_length(@Array<Array<Array<MdInline>>>.0[0])) \\(cell(@Array<Array<Array<MdInline>>>.0[0][0]))",
+    MdDocument(@Array<MdBlock>) ->
+      "document \\(array_length(@Array<MdBlock>.0)) \\(paragraph(@Array<MdBlock>.0))"
+  }
+}
+
+private fn cell(@Array<MdInline> -> @String)
+  requires(array_length(@Array<MdInline>.0) > 0)
+  ensures(true)
+  effects(pure)
+{
+  match @Array<MdInline>.0[0] {
+    MdText(@String) -> @String.0,
+    _ -> "not text"
+  }
+}
+"""
+
+
+def test_every_markdown_constructor_is_built_and_matched() -> None:
+    """A value of each of the 14 constructors is built, matched in one
+    `match` over its type and printed field by field.  The corpus names few
+    of them, so no corpus program holds the others' layouts."""
+    prints = ";\n".join(
+        f'  IO.print(string_concat({reader}({value}), "\\n"))'
+        for reader, value, _printed in _MD_VALUES)
+    source = (_MD_READER + "\npublic fn main(@Unit -> @Unit)\n"
+              "  requires(true)\n  ensures(true)\n  effects(<IO>)\n"
+              f"{{\n{prints}\n}}\n")
+    ran = pipeline.run(source)
+    assert ran.stdout == "".join(
+        f"{printed}\n" for _reader, _value, printed in _MD_VALUES)
+    built = [re.match(r"\w+", value).group()  # type: ignore[union-attr]
+             for _reader, value, _printed in _MD_VALUES]
+    assert built == [
+        ctor.name for name in ("MdInline", "MdBlock")
+        for ctor in prelude_data_decls()[name].constructors]
 
 
 def _make_program(src: str) -> ast.Program:

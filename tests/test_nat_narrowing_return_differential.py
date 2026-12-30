@@ -35,7 +35,7 @@ import re
 import pytest
 
 from tests import pipeline
-from tests.codegen_helpers import wat_cell, wat_fn_names
+from tests.codegen_helpers import under_handler, wat_cell, wat_fn_names
 from tests.pipeline import checks
 from vera.codegen.api import CompileResult
 
@@ -1666,15 +1666,15 @@ public fn go(@Int -> @Bool) requires(true) ensures(true) effects(<State<Nat>>)
     get(())
   }
 }
-"""
+""" + under_handler("go(@Int.0)", cell="Nat", params="@Int", returns="Bool")
 
     def test_clause_body_put_negative_traps(self) -> None:
         """A put INSIDE another clause's body takes the bare path too
         (the clause body compiles against the handler's DECLARATION scope,
         whose `put` here is the declared row's) — same guard."""
-        assert _run(self._PUT_IN_CLAUSE_BODY, "go", -5) is None
+        assert _run(self._PUT_IN_CLAUSE_BODY, "main", -5) is None
     def test_clause_body_put_non_negative_passes(self) -> None:
-        assert _run(self._PUT_IN_CLAUSE_BODY, "go", 9) == 0
+        assert _run(self._PUT_IN_CLAUSE_BODY, "main", 9) == 0
 
     def test_clause_body_put_zero_survives(self) -> None:
         """Zero is the guard's boundary, and every sibling pair pins it.
@@ -1684,7 +1684,7 @@ public fn go(@Int -> @Bool) requires(true) ensures(true) effects(<State<Nat>>)
         stay green — the one input that separates the correct comparison from
         the off-by-one (round-5 review; this pair was the only boundary
         differential in the class missing it)."""
-        assert _run(self._PUT_IN_CLAUSE_BODY, "go", 0) == 0
+        assert _run(self._PUT_IN_CLAUSE_BODY, "main", 0) == 0
 
 
 class TestHandlerStateWidenDifferential1203:
@@ -1952,11 +1952,11 @@ public fn go(@Nat -> @Int) requires(true) ensures(true) effects(pure)
     def test_alias_widen_init_in_range_passes(self) -> None:
         assert _run(self._ALIAS_WIDEN_INIT, "go", 42) == 42
 
-    _STATELESS_CLAUSE_ARG = """\
+    _CLAUSE_OP_ARG = """\
 public fn go(@Int -> @Int) requires(true) ensures(true) effects(pure)
 {
-  handle[State<Int>] {
-    put(@Int) -> { assert(@Int.0 == 7); resume(()) }
+  handle[State<Int>](@Int = 3) {
+    put(@Int) -> { assert(@Int.1 == 7); resume(()) }
   } in {
     put(7);
     get(())
@@ -1964,19 +1964,17 @@ public fn go(@Int -> @Int) requires(true) ensures(true) effects(pure)
 }
 """
 
-    def test_stateless_clause_binds_op_arg(self) -> None:
-        """A STATELESS handler's clause scope has no state binding — the
-        checker binds `@Int.0` to put's ARGUMENT.  Pre-fix codegen
-        pushed the pre-store cell capture anyway, so the assert read the
-        cell (0), not the argument (7): silently wrong values wherever
-        the types align, this trap where the assert caught it."""
-        assert _run(self._STATELESS_CLAUSE_ARG, "go", 0) == 7
+    def test_clause_binds_op_arg_under_the_state(self) -> None:
+        """A `put` clause binds its argument first and the state last, so
+        `@Int.1` is the ARGUMENT (7) and `@Int.0` the cell's value before
+        the store (3)."""
+        assert _run(self._CLAUSE_OP_ARG, "go", 0) == 7
 
-    _STATELESS_CLAUSE_ARG_NEG = """\
+    _CLAUSE_OP_ARG_NEG = """\
 public fn go(@Int -> @Int) requires(true) ensures(true) effects(pure)
 {
-  handle[State<Int>] {
-    put(@Int) -> { assert(@Int.0 == 0); resume(()) }
+  handle[State<Int>](@Int = 3) {
+    put(@Int) -> { assert(@Int.1 == 3); resume(()) }
   } in {
     put(7);
     get(())
@@ -2007,11 +2005,10 @@ public fn go(@Int -> @Int) requires(true) ensures(true) effects(pure)
         codegen must push under the same name or the ref dangles."""
         assert _run(self._PUT_PATTERN_NAME, "go", 0) == 7
 
-    def test_stateless_clause_arg_not_cell(self) -> None:
-        """The mirror pin: asserting the CELL's pre-store value (0) —
-        what the pre-fix skew read — must now trap, proving `@Int.0`
-        reaches the argument and not the capture."""
-        assert _run(self._STATELESS_CLAUSE_ARG_NEG, "go", 0) is None
+    def test_clause_op_arg_is_not_the_cell(self) -> None:
+        """The mirror pin: asserting the CELL's pre-store value (3) of
+        `@Int.1` must trap."""
+        assert _run(self._CLAUSE_OP_ARG_NEG, "go", 0) is None
 
     _EXN_ALIAS = """\
 type Code = Int;
@@ -2064,13 +2061,14 @@ public fn bump(@Nat -> @Int)
   put(get(()) + @Nat.0);
   nat_to_int(get(()))
 }
-"""
+""" + under_handler(
+        "bump(@Nat.0)", cell="Count", first="2", params="@Nat", returns="Int")
 
     def test_old_state_alias_snapshot(self) -> None:
         """`old(State<Count>)` snapshots (and the postcondition compares)
         through the collapsed family — the comparison previously typed
         its operands off the unresolved name (i32) against i64 reads."""
-        assert _run(self._OLD_ALIAS, "bump", 5) == 5
+        assert _run(self._OLD_ALIAS, "main", 5) == 7
 
 
 class TestClauseScopeCheckerParity:
@@ -2732,7 +2730,8 @@ public fn go(@Nat -> @Int)
   put(@Nat.0);
   nat_to_int(get(()))
 }
-"""
+""" + under_handler(
+        "go(@Nat.0)", cell="A33", first="1", params="@Nat", returns="Int")
 
     def test_deep_alias_chain_joins_the_base_family(self) -> None:
         """A 33-deep (legal, acyclic) alias chain as a State cell resolves.
@@ -2774,7 +2773,7 @@ public fn go(@Nat -> @Int)
                 "the chain minted its own family beside the base one: "
                 f"{result.wat[:400]}"
             )
-        assert _run(self._DEEP_CHAIN, "go", 7) == 7
+        assert _run(self._DEEP_CHAIN, "main", 7) == 7
 
     _QUAL_USER_SHADOW = """\
 private fn put(@Int -> @Unit) requires(true) ensures(true) effects(pure)
@@ -2790,7 +2789,7 @@ public fn go(@Int -> @Int)
   State.put(5);
   get(())
 }
-"""
+""" + under_handler("go(@Int.0)", first="1", params="@Int", returns="Int")
 
     def test_qualified_put_reaches_the_cell_past_a_user_shadow(self) -> None:
         """A user fn named `put` alongside a QUALIFIED `State.put(5)`.
@@ -2823,7 +2822,7 @@ public fn go(@Int -> @Int)
             # mangled name under a different emitter layout.
             emitted = wat_fn_names(result.wat)
             assert "put" in emitted, emitted
-        assert _run(self._QUAL_USER_SHADOW, "go", 7) == 5
+        assert _run(self._QUAL_USER_SHADOW, "main", 7) == 5
 
 
 class TestClauseClassCollisionBothDirections:

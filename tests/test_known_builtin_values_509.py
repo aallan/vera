@@ -47,6 +47,7 @@ from typing import Any
 import pytest
 
 from tests import pipeline
+from tests.codegen_helpers import under_handler
 from vera import evaluate
 from vera.codegen import CompileResult
 from vera.environment import TypeEnv
@@ -715,12 +716,6 @@ def test_repro_a_let_of_an_if_is_not_known() -> None:
     'private fn asks(@Nat -> @Bool) requires(nat_to_string(@Nat.0) == "65") '
     "ensures(true) effects(pure) { true }\n"
     + _one("let @Bool = asks(<a>); asks(<b>)"),
-    "private fn asks(@Nat -> @Bool) requires(is_a(@Nat.0)) "
-    "ensures(true) effects(pure) { true }\n"
-    "private fn is_a(@Nat -> @Bool) requires(true) "
-    'ensures(@Bool.result == (nat_to_string(@Nat.0) == "65")) effects(pure) '
-    '{ nat_to_string(@Nat.0) == "65" }\n'
-    + _one("let @Bool = asks(<a>); asks(<b>)"),
     'type Is = { @Nat | nat_to_string(@Nat.0) == "65" };\n'
     + _one("let @Is = <a>; let @Is = <b>; true"),
 ])
@@ -736,6 +731,29 @@ def test_repro_a_neighbour_s_known_value_is_not_another_reading_s(
         rows = [status for kind, status, _ in _rows(source)
                 if kind in ("call_pre", "refine_bind")]
         assert rows == statuses
+
+
+def test_repro_a_pure_call_s_result_is_another_s_on_an_equal_argument() -> None:
+    """The contract reads the text through a pure function, whose result for 65
+    is one value (#2107, spec §6.4.2): the first call's `ensures` says what it
+    is, and the block's term is 65 too.  The block is still not known, so
+    where no call before it is on the literal nothing says so."""
+    program = (
+        "private fn asks(@Nat -> @Bool) requires(is_a(@Nat.0)) "
+        "ensures(true) effects(pure) { true }\n"
+        "private fn is_a(@Nat -> @Bool) requires(true) "
+        'ensures(@Bool.result == (nat_to_string(@Nat.0) == "65")) '
+        'effects(pure) { nat_to_string(@Nat.0) == "65" }\n'
+        + _one("let @Bool = asks(<a>); asks(<b>)"))
+    for first, second, statuses in (
+            ("65", "{ 65 }", ["verified", "verified"]),
+            ("65", "{ 66 }", ["verified", "tier3"]),
+            ("{ 65 }", "65", ["tier3", "verified"]),
+            ("{ 65 }", "{ 65 }", ["tier3", "tier3"])):
+        source = program.replace("<a>", first).replace("<b>", second)
+        rows = [status for kind, status, _ in _rows(source)
+                if kind == "call_pre"]
+        assert rows == statuses, (first, second)
 
 
 def test_repro_two_calls_that_differ_in_an_argument_are_two_values() -> None:
@@ -898,7 +916,8 @@ def test_repro_a_program_with_no_known_argument_keeps_its_rows(
 
 def test_repro_two_steps_of_a_state_are_not_proved_equal() -> None:
     source, _ = UNKNOWN["state"]
-    assert pipeline.run(source, "f", []).trap is not None
+    handled = source + under_handler("f(())", cell="Nat", returns="Bool")
+    assert pipeline.run(handled, "main", []).trap is not None
     assert "verified" not in {
         o.status for o in pipeline.verify(source).obligations
         if o.fn_name == "f" and o.kind == "ensures"}

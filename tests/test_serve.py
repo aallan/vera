@@ -26,6 +26,7 @@ import urllib.request
 from pathlib import Path
 
 import pytest
+import wasmtime
 
 from tests.codegen_helpers import _compile_ok
 from tests.test_wasi_target import STATE_HANDLER
@@ -140,10 +141,25 @@ public fn handle(@Request -> @Response)
         payload = json.loads(body)
         assert payload["trap_kind"] == "contract_violation"
 
-    def test_requests_are_isolated_fresh_instance_each(self) -> None:
-        """Instance-per-request: State<Int> mutated inside one request
-        must not leak into the next (both requests observe the same
-        initial state and answer identically)."""
+    def test_requests_are_isolated_fresh_instance_each(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Instance-per-request: each request is answered by a module
+        instance of its own, so nothing one leaves in a global or in memory
+        is there for the next.  The answers alone cannot say so: a handler
+        writes the cell's first value (#2112), so both are `1` in one
+        instance too."""
+        made: list[wasmtime.Instance] = []
+        instantiate = wasmtime.Linker.instantiate
+
+        def recorded(
+            linker: wasmtime.Linker, store: wasmtime.Store,
+            module: wasmtime.Module,
+        ) -> wasmtime.Instance:
+            made.append(instantiate(linker, store, module))
+            return made[-1]
+
+        monkeypatch.setattr(wasmtime.Linker, "instantiate", recorded)
         source = """
 public fn bump(@Unit -> @Int)
   requires(true) ensures(true) effects(<State<Int>>)
@@ -153,16 +169,23 @@ public fn bump(@Unit -> @Int)
 }
 
 public fn handle(@Request -> @Response)
-  requires(true) ensures(true) effects(<HttpServer, State<Int>>)
-{ Response(200, map_new(), int_to_string(bump(()))) }
+  requires(true) ensures(true) effects(<HttpServer>)
+{
+  handle[State<Int>](@Int = 0) {
+    get(@Unit) -> { resume(@Int.0) },
+    put(@Int) -> { resume(()) }
+  } in {
+    Response(200, map_new(), int_to_string(bump(())))
+  }
+}
 """
         with _Server(source) as srv:
-            _s1, _h1, body1 = _request(srv.url("/a"))
-            _s2, _h2, body2 = _request(srv.url("/b"))
-        assert body1 == "1"
-        assert body2 == "1", (
-            "state leaked across requests — instance-per-request "
-            "isolation is broken"
+            answers = []
+            for path in ("/a", "/b"):
+                _status, _headers, body = _request(srv.url(path))
+                answers.append((body, len(made)))
+        assert answers == [("1", 1), ("1", 2)], (
+            "a request was answered without an instance of its own"
         )
 
     def test_a_pointer_cell_holds_its_value_in_a_handler(self) -> None:

@@ -63,6 +63,46 @@ def codegen_sources(root: Path | None = None) -> list[Path]:
     return found
 
 
+#: The statements of the code-generation layer that name instructions to
+#: READ them: module, then the top-level names each statement binds.  The
+#: local-reuse reader's table and its plain search (#2046) spell what every
+#: emitter may write, and write nothing.  A statement is listed and never a
+#: module, so an instruction written anywhere else in the same file is an
+#: emitter's to every scan.
+READER_TABLES: dict[str, tuple[str, ...]] = {
+    "wasm/local_reuse.py": ("_instructions", "_PLAIN"),
+}
+
+
+def _binds(node: ast.stmt) -> set[str]:
+    if isinstance(node, ast.FunctionDef):
+        return {node.name}
+    if isinstance(node, ast.Assign):
+        return {t.id for t in node.targets if isinstance(t, ast.Name)}
+    return set()
+
+
+def emitter_source(path: Path, root: Path | None = None) -> str:
+    """The source of *path* for a scan of what emitters write: the text of
+    the module with the statements :data:`READER_TABLES` names left blank,
+    each line under its own number.  A name listed there that the module
+    does not bind is an error."""
+    root = root or Path(vera.__file__).resolve().parent
+    source = path.read_text(encoding="utf-8")
+    names = READER_TABLES.get(
+        path.resolve().relative_to(root.resolve()).as_posix(), ())
+    if not names:
+        return source
+    lines = source.split("\n")
+    found = {name: node for node in ast.parse(source).body
+             for name in _binds(node)}
+    for name in names:
+        node = found[name]
+        for at in range(node.lineno - 1, node.end_lineno or node.lineno):
+            lines[at] = ""
+    return "\n".join(lines)
+
+
 #: The WAT type names a heap-field layout table is keyed by.  A table that
 #: mentions any of them and maps every key to a byte count IS one, whatever
 #: it is called and however it is written.

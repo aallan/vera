@@ -595,6 +595,17 @@ def cells_may_coincide(a: Cell, b: Cell) -> bool:
     return _may_unify(a.type, b.type)
 
 
+def instantiation_text(a: Type | None, b: Type | None) -> str:
+    """The binding that makes cells of types *a* and *b* one family, for
+    the messages of E339 and E191: ``T = Int`` when one is a bare type
+    parameter."""
+    if isinstance(a, TypeVar) and b is not None:
+        return f"{a.name} = {pretty_type(b)}"
+    if isinstance(b, TypeVar) and a is not None:
+        return f"{b.name} = {pretty_type(a)}"
+    return "an instantiation that makes the two types one"
+
+
 def _may_unify(a: Type, b: Type) -> bool:
     if isinstance(a, TypeVar) or isinstance(b, TypeVar):
         return True

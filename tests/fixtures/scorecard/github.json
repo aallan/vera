@@ -1,1936 +1,3857 @@
 {
- "https://api.github.com/repos/aallan/vera/actions/runs/37934923293/jobs?per_page=100&page=1": {
+ "https://api.github.com/repos/aallan/vera/actions/runs/37934923293/jobs?per_page=20&page=1": {
   "jobs": [
    {
     "completed_at": "2026-10-09T13:12:13Z",
-    "started_at": "2026-10-09T13:11:42Z"
+    "conclusion": "success",
+    "id": 113835084173,
+    "name": "typecheck",
+    "started_at": "2026-10-09T13:11:42Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T14:04:16Z",
-    "started_at": "2026-10-09T13:32:31Z"
+    "conclusion": "success",
+    "id": 113835084424,
+    "name": "test (macos-15, 3.11)",
+    "started_at": "2026-10-09T13:32:31Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T13:12:42Z",
-    "started_at": "2026-10-09T13:11:42Z"
+    "conclusion": "success",
+    "id": 113835084496,
+    "name": "browser-parity",
+    "started_at": "2026-10-09T13:11:42Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T13:34:19Z",
-    "started_at": "2026-10-09T13:12:25Z"
+    "conclusion": "success",
+    "id": 113835084517,
+    "name": "test (ubuntu-latest, 3.11)",
+    "started_at": "2026-10-09T13:12:25Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T13:55:10Z",
-    "started_at": "2026-10-09T13:33:40Z"
+    "conclusion": "success",
+    "id": 113835084525,
+    "name": "test (macos-26, 3.13)",
+    "started_at": "2026-10-09T13:33:40Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T14:01:11Z",
-    "started_at": "2026-10-09T13:36:59Z"
+    "conclusion": "success",
+    "id": 113835084548,
+    "name": "test (macos-26, 3.11)",
+    "started_at": "2026-10-09T13:36:59Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T13:12:00Z",
-    "started_at": "2026-10-09T13:11:43Z"
+    "conclusion": "success",
+    "id": 113835084561,
+    "name": "dependency-audit",
+    "started_at": "2026-10-09T13:11:43Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T14:02:00Z",
-    "started_at": "2026-10-09T13:37:36Z"
+    "conclusion": "success",
+    "id": 113835084563,
+    "name": "test (macos-15, 3.13)",
+    "started_at": "2026-10-09T13:37:36Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T13:17:17Z",
-    "started_at": "2026-10-09T13:11:46Z"
+    "conclusion": "success",
+    "id": 113835084571,
+    "name": "eager-gc",
+    "started_at": "2026-10-09T13:11:46Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T13:33:59Z",
-    "started_at": "2026-10-09T13:12:15Z"
+    "conclusion": "success",
+    "id": 113835084588,
+    "name": "test (windows-latest, 3.11)",
+    "started_at": "2026-10-09T13:12:15Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T14:13:34Z",
-    "started_at": "2026-10-09T13:56:51Z"
+    "conclusion": "success",
+    "id": 113835084594,
+    "name": "test (macos-15, 3.12)",
+    "started_at": "2026-10-09T13:56:51Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T13:12:23Z",
-    "started_at": "2026-10-09T13:12:02Z"
+    "conclusion": "success",
+    "id": 113835084614,
+    "name": "sbom",
+    "started_at": "2026-10-09T13:12:02Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T13:27:28Z",
-    "started_at": "2026-10-09T13:11:55Z"
+    "conclusion": "success",
+    "id": 113835084640,
+    "name": "test (ubuntu-24.04-arm, 3.12)",
+    "started_at": "2026-10-09T13:11:55Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T13:35:53Z",
-    "started_at": "2026-10-09T13:12:44Z"
+    "conclusion": "success",
+    "id": 113835084661,
+    "name": "test (windows-latest, 3.13)",
+    "started_at": "2026-10-09T13:12:44Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T13:13:09Z",
-    "started_at": "2026-10-09T13:12:58Z"
+    "conclusion": "success",
+    "id": 113835084663,
+    "name": "security",
+    "started_at": "2026-10-09T13:12:58Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T13:27:10Z",
-    "started_at": "2026-10-09T13:15:21Z"
+    "conclusion": "success",
+    "id": 113835084673,
+    "name": "lint",
+    "started_at": "2026-10-09T13:15:21Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T13:13:35Z",
-    "started_at": "2026-10-09T13:13:10Z"
+    "conclusion": "success",
+    "id": 113835084681,
+    "name": "wheel-preflight",
+    "started_at": "2026-10-09T13:13:10Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T13:45:51Z",
-    "started_at": "2026-10-09T13:13:36Z"
+    "conclusion": "success",
+    "id": 113835084701,
+    "name": "test (windows-latest, 3.12)",
+    "started_at": "2026-10-09T13:13:36Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T14:20:24Z",
-    "started_at": "2026-10-09T13:55:18Z"
+    "conclusion": "success",
+    "id": 113835084706,
+    "name": "test (macos-26, 3.12)",
+    "started_at": "2026-10-09T13:55:18Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T13:38:19Z",
-    "started_at": "2026-10-09T13:20:43Z"
-   },
+    "conclusion": "success",
+    "id": 113835084845,
+    "name": "test (ubuntu-latest, 3.13)",
+    "started_at": "2026-10-09T13:20:43Z",
+    "status": "completed"
+   }
+  ],
+  "total_count": 22
+ },
+ "https://api.github.com/repos/aallan/vera/actions/runs/37934923293/jobs?per_page=20&page=2": {
+  "jobs": [
    {
     "completed_at": "2026-10-09T13:35:57Z",
-    "started_at": "2026-10-09T13:17:19Z"
+    "conclusion": "success",
+    "id": 113835085237,
+    "name": "test (ubuntu-latest, 3.12) + coverage",
+    "started_at": "2026-10-09T13:17:19Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T13:27:06Z",
-    "started_at": "2026-10-09T13:26:43Z"
+    "conclusion": "success",
+    "id": 113835085553,
+    "name": "package-distribution",
+    "started_at": "2026-10-09T13:26:43Z",
+    "status": "completed"
    }
   ],
   "total_count": 22
  },
- "https://api.github.com/repos/aallan/vera/actions/runs/37947122099/jobs?per_page=100&page=1": {
+ "https://api.github.com/repos/aallan/vera/actions/runs/37947122099/jobs?per_page=20&page=1": {
   "jobs": [
    {
     "completed_at": "2026-10-09T14:52:08Z",
-    "started_at": "2026-10-09T14:51:40Z"
+    "conclusion": "success",
+    "id": 113876816399,
+    "name": "typecheck",
+    "started_at": "2026-10-09T14:51:40Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T14:52:00Z",
-    "started_at": "2026-10-09T14:51:33Z"
+    "conclusion": "success",
+    "id": 113876816582,
+    "name": "package-distribution",
+    "started_at": "2026-10-09T14:51:33Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T15:02:01Z",
-    "started_at": "2026-10-09T15:00:52Z"
+    "conclusion": "success",
+    "id": 113876816696,
+    "name": "eager-gc",
+    "started_at": "2026-10-09T15:00:52Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T15:05:42Z",
-    "started_at": "2026-10-09T15:05:31Z"
+    "conclusion": "success",
+    "id": 113876816731,
+    "name": "security",
+    "started_at": "2026-10-09T15:05:31Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T14:55:27Z",
-    "started_at": "2026-10-09T14:55:24Z"
+    "conclusion": "success",
+    "id": 113876816733,
+    "name": "plan",
+    "started_at": "2026-10-09T14:55:24Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T15:05:30Z",
-    "started_at": "2026-10-09T15:01:43Z"
+    "conclusion": "success",
+    "id": 113876816807,
+    "name": "lint",
+    "started_at": "2026-10-09T15:01:43Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T15:07:11Z",
-    "started_at": "2026-10-09T15:05:54Z"
+    "conclusion": "success",
+    "id": 113876816852,
+    "name": "browser-parity",
+    "started_at": "2026-10-09T15:05:54Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T14:55:51Z",
-    "started_at": "2026-10-09T14:55:28Z"
+    "conclusion": "success",
+    "id": 113876816925,
+    "name": "wheel-preflight",
+    "started_at": "2026-10-09T14:55:28Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T15:07:46Z",
-    "started_at": "2026-10-09T15:07:16Z"
+    "conclusion": "success",
+    "id": 113876816998,
+    "name": "sbom",
+    "started_at": "2026-10-09T15:07:16Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T15:07:32Z",
-    "started_at": "2026-10-09T15:07:13Z"
+    "conclusion": "success",
+    "id": 113876817011,
+    "name": "dependency-audit",
+    "started_at": "2026-10-09T15:07:13Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T14:51:27Z",
-    "started_at": "2026-10-09T14:51:27Z"
+    "conclusion": "skipped",
+    "id": 113876818237,
+    "name": "coverage",
+    "started_at": "2026-10-09T14:51:27Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T15:31:43Z",
-    "started_at": "2026-10-09T15:06:18Z"
+    "conclusion": "success",
+    "id": 113878544371,
+    "name": "test (macos-26, 3.13)",
+    "started_at": "2026-10-09T15:06:18Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T15:38:24Z",
-    "started_at": "2026-10-09T15:05:21Z"
+    "conclusion": "success",
+    "id": 113878544384,
+    "name": "test (windows-latest, 3.12)",
+    "started_at": "2026-10-09T15:05:21Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T15:31:54Z",
-    "started_at": "2026-10-09T15:07:16Z"
+    "conclusion": "success",
+    "id": 113878544386,
+    "name": "test (ubuntu-latest, 3.12) + coverage",
+    "started_at": "2026-10-09T15:07:16Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T15:30:54Z",
-    "started_at": "2026-10-09T15:07:47Z"
+    "conclusion": "success",
+    "id": 113878544412,
+    "name": "test (macos-15, 3.13)",
+    "started_at": "2026-10-09T15:07:47Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T15:58:11Z",
-    "started_at": "2026-10-09T15:31:52Z"
+    "conclusion": "success",
+    "id": 113878544441,
+    "name": "test (macos-15, 3.11)",
+    "started_at": "2026-10-09T15:31:52Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T15:35:55Z",
-    "started_at": "2026-10-09T15:07:34Z"
+    "conclusion": "success",
+    "id": 113878544446,
+    "name": "test (ubuntu-latest, 3.13)",
+    "started_at": "2026-10-09T15:07:34Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T15:37:06Z",
-    "started_at": "2026-10-09T15:15:28Z"
+    "conclusion": "success",
+    "id": 113878544454,
+    "name": "test (macos-26, 3.11)",
+    "started_at": "2026-10-09T15:15:28Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T15:36:38Z",
-    "started_at": "2026-10-09T15:05:25Z"
+    "conclusion": "success",
+    "id": 113878544473,
+    "name": "test (windows-latest, 3.13)",
+    "started_at": "2026-10-09T15:05:25Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T15:36:02Z",
-    "started_at": "2026-10-09T15:09:05Z"
-   },
+    "conclusion": "success",
+    "id": 113878544478,
+    "name": "test (macos-15, 3.12)",
+    "started_at": "2026-10-09T15:09:05Z",
+    "status": "completed"
+   }
+  ],
+  "total_count": 24
+ },
+ "https://api.github.com/repos/aallan/vera/actions/runs/37947122099/jobs?per_page=20&page=2": {
+  "jobs": [
    {
     "completed_at": "2026-10-09T15:35:25Z",
-    "started_at": "2026-10-09T15:07:45Z"
+    "conclusion": "success",
+    "id": 113878544482,
+    "name": "test (ubuntu-latest, 3.11)",
+    "started_at": "2026-10-09T15:07:45Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T15:58:34Z",
-    "started_at": "2026-10-09T15:32:59Z"
+    "conclusion": "success",
+    "id": 113878544495,
+    "name": "test (macos-26, 3.12)",
+    "started_at": "2026-10-09T15:32:59Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T15:34:35Z",
-    "started_at": "2026-10-09T15:05:44Z"
+    "conclusion": "success",
+    "id": 113878544531,
+    "name": "test (windows-latest, 3.11)",
+    "started_at": "2026-10-09T15:05:44Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T15:21:04Z",
-    "started_at": "2026-10-09T15:05:07Z"
+    "conclusion": "success",
+    "id": 113878544540,
+    "name": "test (ubuntu-24.04-arm, 3.12)",
+    "started_at": "2026-10-09T15:05:07Z",
+    "status": "completed"
    }
   ],
   "total_count": 24
  },
- "https://api.github.com/repos/aallan/vera/actions/runs/37949163415/jobs?per_page=100&page=1": {
+ "https://api.github.com/repos/aallan/vera/actions/runs/37949163415/jobs?per_page=20&page=1": {
   "jobs": [
    {
     "completed_at": "2026-10-09T15:25:19Z",
-    "started_at": "2026-10-09T15:24:55Z"
+    "conclusion": "success",
+    "id": 113883851846,
+    "name": "sbom",
+    "started_at": "2026-10-09T15:24:55Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T15:08:15Z",
-    "started_at": "2026-10-09T15:07:48Z"
+    "conclusion": "success",
+    "id": 113883851853,
+    "name": "wheel-preflight",
+    "started_at": "2026-10-09T15:07:48Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T15:15:55Z",
-    "started_at": "2026-10-09T15:14:39Z"
+    "conclusion": "success",
+    "id": 113883851877,
+    "name": "browser-parity",
+    "started_at": "2026-10-09T15:14:39Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T15:44:30Z",
-    "started_at": "2026-10-09T15:25:44Z"
+    "conclusion": "success",
+    "id": 113883851888,
+    "name": "test (macos-26, 3.12)",
+    "started_at": "2026-10-09T15:25:44Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T15:34:18Z",
-    "started_at": "2026-10-09T15:33:50Z"
+    "conclusion": "success",
+    "id": 113883851943,
+    "name": "typecheck",
+    "started_at": "2026-10-09T15:33:50Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T15:15:38Z",
-    "started_at": "2026-10-09T15:15:23Z"
+    "conclusion": "success",
+    "id": 113883851964,
+    "name": "security",
+    "started_at": "2026-10-09T15:15:23Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T15:24:52Z",
-    "started_at": "2026-10-09T15:24:28Z"
+    "conclusion": "success",
+    "id": 113883851977,
+    "name": "package-distribution",
+    "started_at": "2026-10-09T15:24:28Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T15:38:51Z",
-    "started_at": "2026-10-09T15:28:55Z"
+    "conclusion": "success",
+    "id": 113883851983,
+    "name": "lint",
+    "started_at": "2026-10-09T15:28:55Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T15:36:13Z",
-    "started_at": "2026-10-09T15:09:04Z"
+    "conclusion": "success",
+    "id": 113883852054,
+    "name": "test (ubuntu-latest, 3.13)",
+    "started_at": "2026-10-09T15:09:04Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T15:48:15Z",
-    "started_at": "2026-10-09T15:21:06Z"
+    "conclusion": "success",
+    "id": 113883852096,
+    "name": "test (ubuntu-latest, 3.11)",
+    "started_at": "2026-10-09T15:21:06Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T15:26:02Z",
-    "started_at": "2026-10-09T15:25:44Z"
+    "conclusion": "success",
+    "id": 113883852116,
+    "name": "dependency-audit",
+    "started_at": "2026-10-09T15:25:44Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T15:36:34Z",
-    "started_at": "2026-10-09T15:30:56Z"
+    "conclusion": "success",
+    "id": 113883852163,
+    "name": "eager-gc",
+    "started_at": "2026-10-09T15:30:56Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T15:47:14Z",
-    "started_at": "2026-10-09T15:15:29Z"
+    "conclusion": "success",
+    "id": 113883852235,
+    "name": "test (windows-latest, 3.12)",
+    "started_at": "2026-10-09T15:15:29Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T16:03:23Z",
-    "started_at": "2026-10-09T15:37:12Z"
+    "conclusion": "success",
+    "id": 113883852270,
+    "name": "test (macos-15, 3.11)",
+    "started_at": "2026-10-09T15:37:12Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T15:37:46Z",
-    "started_at": "2026-10-09T15:15:10Z"
+    "conclusion": "success",
+    "id": 113883852296,
+    "name": "test (windows-latest, 3.11)",
+    "started_at": "2026-10-09T15:15:10Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T16:05:57Z",
-    "started_at": "2026-10-09T15:44:37Z"
+    "conclusion": "success",
+    "id": 113883852335,
+    "name": "test (macos-26, 3.13)",
+    "started_at": "2026-10-09T15:44:37Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T16:02:27Z",
-    "started_at": "2026-10-09T15:31:56Z"
+    "conclusion": "success",
+    "id": 113883852361,
+    "name": "test (ubuntu-latest, 3.12) + coverage",
+    "started_at": "2026-10-09T15:31:56Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T16:18:31Z",
-    "started_at": "2026-10-09T16:00:21Z"
+    "conclusion": "success",
+    "id": 113883852426,
+    "name": "test (macos-15, 3.13)",
+    "started_at": "2026-10-09T16:00:21Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T16:27:08Z",
-    "started_at": "2026-10-09T15:58:43Z"
+    "conclusion": "success",
+    "id": 113883852435,
+    "name": "test (macos-15, 3.12)",
+    "started_at": "2026-10-09T15:58:43Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T15:39:26Z",
-    "started_at": "2026-10-09T15:15:31Z"
-   },
+    "conclusion": "success",
+    "id": 113883852448,
+    "name": "test (windows-latest, 3.13)",
+    "started_at": "2026-10-09T15:15:31Z",
+    "status": "completed"
+   }
+  ],
+  "total_count": 22
+ },
+ "https://api.github.com/repos/aallan/vera/actions/runs/37949163415/jobs?per_page=20&page=2": {
+  "jobs": [
    {
     "completed_at": "2026-10-09T16:00:12Z",
-    "started_at": "2026-10-09T15:36:09Z"
+    "conclusion": "success",
+    "id": 113883852491,
+    "name": "test (macos-26, 3.11)",
+    "started_at": "2026-10-09T15:36:09Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T15:24:26Z",
-    "started_at": "2026-10-09T15:08:25Z"
+    "conclusion": "success",
+    "id": 113883852746,
+    "name": "test (ubuntu-24.04-arm, 3.12)",
+    "started_at": "2026-10-09T15:08:25Z",
+    "status": "completed"
    }
   ],
   "total_count": 22
  },
- "https://api.github.com/repos/aallan/vera/actions/runs/37952632547/jobs?per_page=100&page=1": {
+ "https://api.github.com/repos/aallan/vera/actions/runs/37952632547/jobs?per_page=20&page=1": {
   "jobs": [
    {
     "completed_at": "2026-10-09T15:46:48Z",
-    "started_at": "2026-10-09T15:34:20Z"
+    "conclusion": "success",
+    "id": 113895173628,
+    "name": "lint",
+    "started_at": "2026-10-09T15:34:20Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T16:21:00Z",
-    "started_at": "2026-10-09T15:58:17Z"
+    "conclusion": "success",
+    "id": 113895174058,
+    "name": "test (macos-26, 3.11)",
+    "started_at": "2026-10-09T15:58:17Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T16:28:25Z",
-    "started_at": "2026-10-09T16:03:33Z"
+    "conclusion": "success",
+    "id": 113895174061,
+    "name": "test (macos-26, 3.12)",
+    "started_at": "2026-10-09T16:03:33Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T15:35:07Z",
-    "started_at": "2026-10-09T15:34:37Z"
+    "conclusion": "success",
+    "id": 113895174071,
+    "name": "typecheck",
+    "started_at": "2026-10-09T15:34:37Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T15:36:09Z",
-    "started_at": "2026-10-09T15:35:57Z"
+    "conclusion": "success",
+    "id": 113895174080,
+    "name": "security",
+    "started_at": "2026-10-09T15:35:57Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T15:35:29Z",
-    "started_at": "2026-10-09T15:35:09Z"
+    "conclusion": "success",
+    "id": 113895174096,
+    "name": "sbom",
+    "started_at": "2026-10-09T15:35:09Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T16:41:36Z",
-    "started_at": "2026-10-09T16:16:32Z"
+    "conclusion": "success",
+    "id": 113895174107,
+    "name": "test (macos-26, 3.13)",
+    "started_at": "2026-10-09T16:16:32Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T16:01:17Z",
-    "started_at": "2026-10-09T15:36:14Z"
+    "conclusion": "success",
+    "id": 113895174112,
+    "name": "test (windows-latest, 3.13)",
+    "started_at": "2026-10-09T15:36:14Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T15:57:46Z",
-    "started_at": "2026-10-09T15:35:27Z"
+    "conclusion": "success",
+    "id": 113895174114,
+    "name": "test (ubuntu-latest, 3.12) + coverage",
+    "started_at": "2026-10-09T15:35:27Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T15:58:22Z",
-    "started_at": "2026-10-09T15:37:00Z"
+    "conclusion": "success",
+    "id": 113895174120,
+    "name": "test (ubuntu-latest, 3.13)",
+    "started_at": "2026-10-09T15:37:00Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T16:09:11Z",
-    "started_at": "2026-10-09T15:36:40Z"
+    "conclusion": "success",
+    "id": 113895174177,
+    "name": "test (windows-latest, 3.12)",
+    "started_at": "2026-10-09T15:36:40Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T15:37:10Z",
-    "started_at": "2026-10-09T15:36:55Z"
+    "conclusion": "success",
+    "id": 113895174187,
+    "name": "dependency-audit",
+    "started_at": "2026-10-09T15:36:55Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T15:41:39Z",
-    "started_at": "2026-10-09T15:36:10Z"
+    "conclusion": "success",
+    "id": 113895174199,
+    "name": "eager-gc",
+    "started_at": "2026-10-09T15:36:10Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T16:44:17Z",
-    "started_at": "2026-10-09T16:21:06Z"
+    "conclusion": "success",
+    "id": 113895174208,
+    "name": "test (macos-15, 3.11)",
+    "started_at": "2026-10-09T16:21:06Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T15:36:53Z",
-    "started_at": "2026-10-09T15:35:20Z"
+    "conclusion": "success",
+    "id": 113895174214,
+    "name": "browser-parity",
+    "started_at": "2026-10-09T15:35:20Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T15:36:58Z",
-    "started_at": "2026-10-09T15:36:36Z"
+    "conclusion": "success",
+    "id": 113895174218,
+    "name": "package-distribution",
+    "started_at": "2026-10-09T15:36:36Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T16:44:13Z",
-    "started_at": "2026-10-09T16:18:37Z"
+    "conclusion": "success",
+    "id": 113895174222,
+    "name": "test (macos-15, 3.13)",
+    "started_at": "2026-10-09T16:18:37Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T16:51:15Z",
-    "started_at": "2026-10-09T16:27:15Z"
+    "conclusion": "success",
+    "id": 113895174246,
+    "name": "test (macos-15, 3.12)",
+    "started_at": "2026-10-09T16:27:15Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T16:05:05Z",
-    "started_at": "2026-10-09T15:37:48Z"
+    "conclusion": "success",
+    "id": 113895174247,
+    "name": "test (ubuntu-latest, 3.11)",
+    "started_at": "2026-10-09T15:37:48Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T15:51:42Z",
-    "started_at": "2026-10-09T15:35:33Z"
-   },
-   {
-    "completed_at": "2026-10-09T15:38:44Z",
-    "started_at": "2026-10-09T15:38:26Z"
-   },
-   {
-    "completed_at": "2026-10-09T16:07:20Z",
-    "started_at": "2026-10-09T15:37:13Z"
+    "conclusion": "success",
+    "id": 113895174259,
+    "name": "test (ubuntu-24.04-arm, 3.12)",
+    "started_at": "2026-10-09T15:35:33Z",
+    "status": "completed"
    }
   ],
   "total_count": 22
  },
- "https://api.github.com/repos/aallan/vera/actions/runs/37965548479/jobs?per_page=100&page=1": {
+ "https://api.github.com/repos/aallan/vera/actions/runs/37952632547/jobs?per_page=20&page=2": {
+  "jobs": [
+   {
+    "completed_at": "2026-10-09T15:38:44Z",
+    "conclusion": "success",
+    "id": 113895174319,
+    "name": "wheel-preflight",
+    "started_at": "2026-10-09T15:38:26Z",
+    "status": "completed"
+   },
+   {
+    "completed_at": "2026-10-09T16:07:20Z",
+    "conclusion": "success",
+    "id": 113895174356,
+    "name": "test (windows-latest, 3.11)",
+    "started_at": "2026-10-09T15:37:13Z",
+    "status": "completed"
+   }
+  ],
+  "total_count": 22
+ },
+ "https://api.github.com/repos/aallan/vera/actions/runs/37965548479/jobs?per_page=20&page=1": {
   "jobs": [
    {
     "completed_at": "2026-10-09T17:20:34Z",
-    "started_at": "2026-10-09T17:20:23Z"
+    "conclusion": "success",
+    "id": 113938867063,
+    "name": "security",
+    "started_at": "2026-10-09T17:20:23Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T17:20:42Z",
-    "started_at": "2026-10-09T17:20:23Z"
+    "conclusion": "success",
+    "id": 113938867437,
+    "name": "dependency-audit",
+    "started_at": "2026-10-09T17:20:23Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T17:20:46Z",
-    "started_at": "2026-10-09T17:20:23Z"
+    "conclusion": "success",
+    "id": 113938867492,
+    "name": "sbom",
+    "started_at": "2026-10-09T17:20:23Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T17:26:04Z",
-    "started_at": "2026-10-09T17:20:23Z"
+    "conclusion": "success",
+    "id": 113938867494,
+    "name": "lint",
+    "started_at": "2026-10-09T17:20:23Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T17:21:54Z",
-    "started_at": "2026-10-09T17:20:23Z"
+    "conclusion": "success",
+    "id": 113938867645,
+    "name": "eager-gc",
+    "started_at": "2026-10-09T17:20:23Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T17:21:11Z",
-    "started_at": "2026-10-09T17:20:44Z"
+    "conclusion": "success",
+    "id": 113938867653,
+    "name": "typecheck",
+    "started_at": "2026-10-09T17:20:44Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T17:20:52Z",
-    "started_at": "2026-10-09T17:20:48Z"
+    "conclusion": "success",
+    "id": 113938867692,
+    "name": "plan",
+    "started_at": "2026-10-09T17:20:48Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T17:21:03Z",
-    "started_at": "2026-10-09T17:20:36Z"
+    "conclusion": "success",
+    "id": 113938867769,
+    "name": "package-distribution",
+    "started_at": "2026-10-09T17:20:36Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T17:22:21Z",
-    "started_at": "2026-10-09T17:20:54Z"
+    "conclusion": "success",
+    "id": 113938867811,
+    "name": "browser-parity",
+    "started_at": "2026-10-09T17:20:54Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T17:20:54Z",
-    "started_at": "2026-10-09T17:20:23Z"
+    "conclusion": "success",
+    "id": 113938867819,
+    "name": "wheel-preflight",
+    "started_at": "2026-10-09T17:20:23Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T17:20:21Z",
-    "started_at": "2026-10-09T17:20:21Z"
+    "conclusion": "skipped",
+    "id": 113938869418,
+    "name": "coverage",
+    "started_at": "2026-10-09T17:20:21Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T17:46:41Z",
-    "started_at": "2026-10-09T17:21:19Z"
+    "conclusion": "success",
+    "id": 113939078059,
+    "name": "test (macos-15, 3.13)",
+    "started_at": "2026-10-09T17:21:19Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T17:48:57Z",
-    "started_at": "2026-10-09T17:21:30Z"
+    "conclusion": "success",
+    "id": 113939078123,
+    "name": "test (ubuntu-latest, 3.11)",
+    "started_at": "2026-10-09T17:21:30Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T17:50:35Z",
-    "started_at": "2026-10-09T17:22:29Z"
+    "conclusion": "success",
+    "id": 113939078125,
+    "name": "test (macos-15, 3.11)",
+    "started_at": "2026-10-09T17:22:29Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T17:41:57Z",
-    "started_at": "2026-10-09T17:22:27Z"
+    "conclusion": "success",
+    "id": 113939078142,
+    "name": "test (macos-26, 3.13)",
+    "started_at": "2026-10-09T17:22:27Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T17:44:20Z",
-    "started_at": "2026-10-09T17:21:12Z"
+    "conclusion": "success",
+    "id": 113939078175,
+    "name": "test (ubuntu-latest, 3.12) + coverage",
+    "started_at": "2026-10-09T17:21:12Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T17:52:24Z",
-    "started_at": "2026-10-09T17:20:56Z"
+    "conclusion": "success",
+    "id": 113939078195,
+    "name": "test (windows-latest, 3.12)",
+    "started_at": "2026-10-09T17:20:56Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T17:43:17Z",
-    "started_at": "2026-10-09T17:22:28Z"
+    "conclusion": "success",
+    "id": 113939078226,
+    "name": "test (macos-26, 3.12)",
+    "started_at": "2026-10-09T17:22:28Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T17:43:29Z",
-    "started_at": "2026-10-09T17:21:56Z"
+    "conclusion": "success",
+    "id": 113939078232,
+    "name": "test (ubuntu-latest, 3.13)",
+    "started_at": "2026-10-09T17:21:56Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T18:08:39Z",
-    "started_at": "2026-10-09T17:45:00Z"
-   },
+    "conclusion": "success",
+    "id": 113939078246,
+    "name": "test (macos-15, 3.12)",
+    "started_at": "2026-10-09T17:45:00Z",
+    "status": "completed"
+   }
+  ],
+  "total_count": 24
+ },
+ "https://api.github.com/repos/aallan/vera/actions/runs/37965548479/jobs?per_page=20&page=2": {
+  "jobs": [
    {
     "completed_at": "2026-10-09T17:48:12Z",
-    "started_at": "2026-10-09T17:22:24Z"
+    "conclusion": "success",
+    "id": 113939078253,
+    "name": "test (macos-26, 3.11)",
+    "started_at": "2026-10-09T17:22:24Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T17:45:14Z",
-    "started_at": "2026-10-09T17:22:04Z"
+    "conclusion": "success",
+    "id": 113939078332,
+    "name": "test (windows-latest, 3.13)",
+    "started_at": "2026-10-09T17:22:04Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T17:38:09Z",
-    "started_at": "2026-10-09T17:21:15Z"
+    "conclusion": "success",
+    "id": 113939078361,
+    "name": "test (ubuntu-24.04-arm, 3.12)",
+    "started_at": "2026-10-09T17:21:15Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T17:52:39Z",
-    "started_at": "2026-10-09T17:22:05Z"
+    "conclusion": "success",
+    "id": 113939078547,
+    "name": "test (windows-latest, 3.11)",
+    "started_at": "2026-10-09T17:22:05Z",
+    "status": "completed"
    }
   ],
   "total_count": 24
  },
- "https://api.github.com/repos/aallan/vera/actions/runs/37968377357/jobs?per_page=100&page=1": {
+ "https://api.github.com/repos/aallan/vera/actions/runs/37968377357/jobs?per_page=20&page=1": {
   "jobs": [
    {
     "completed_at": "2026-10-09T17:46:02Z",
-    "started_at": "2026-10-09T17:45:37Z"
+    "conclusion": "success",
+    "id": 113948911777,
+    "name": "package-distribution",
+    "started_at": "2026-10-09T17:45:37Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T17:47:13Z",
-    "started_at": "2026-10-09T17:45:38Z"
+    "conclusion": "success",
+    "id": 113948911964,
+    "name": "eager-gc",
+    "started_at": "2026-10-09T17:45:38Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T17:51:47Z",
-    "started_at": "2026-10-09T17:45:38Z"
+    "conclusion": "success",
+    "id": 113948912009,
+    "name": "lint",
+    "started_at": "2026-10-09T17:45:38Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T17:45:48Z",
-    "started_at": "2026-10-09T17:45:37Z"
+    "conclusion": "success",
+    "id": 113948912036,
+    "name": "security",
+    "started_at": "2026-10-09T17:45:37Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T17:45:55Z",
-    "started_at": "2026-10-09T17:45:38Z"
+    "conclusion": "success",
+    "id": 113948912041,
+    "name": "dependency-audit",
+    "started_at": "2026-10-09T17:45:38Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T17:46:04Z",
-    "started_at": "2026-10-09T17:45:42Z"
+    "conclusion": "success",
+    "id": 113948912084,
+    "name": "wheel-preflight",
+    "started_at": "2026-10-09T17:45:42Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T17:45:59Z",
-    "started_at": "2026-10-09T17:45:38Z"
+    "conclusion": "success",
+    "id": 113948912130,
+    "name": "sbom",
+    "started_at": "2026-10-09T17:45:38Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T17:46:21Z",
-    "started_at": "2026-10-09T17:45:51Z"
+    "conclusion": "success",
+    "id": 113948912176,
+    "name": "typecheck",
+    "started_at": "2026-10-09T17:45:51Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T17:46:06Z",
-    "started_at": "2026-10-09T17:45:57Z"
+    "conclusion": "success",
+    "id": 113948912225,
+    "name": "plan",
+    "started_at": "2026-10-09T17:45:57Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T17:47:26Z",
-    "started_at": "2026-10-09T17:46:01Z"
+    "conclusion": "success",
+    "id": 113948912231,
+    "name": "browser-parity",
+    "started_at": "2026-10-09T17:46:01Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T17:45:35Z",
-    "started_at": "2026-10-09T17:45:36Z"
+    "conclusion": "skipped",
+    "id": 113948913544,
+    "name": "coverage",
+    "started_at": "2026-10-09T17:45:36Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T18:07:25Z",
-    "started_at": "2026-10-09T17:46:08Z"
+    "conclusion": "success",
+    "id": 113949114667,
+    "name": "test (windows-latest, 3.11)",
+    "started_at": "2026-10-09T17:46:08Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T18:11:51Z",
-    "started_at": "2026-10-09T17:48:19Z"
+    "conclusion": "success",
+    "id": 113949114695,
+    "name": "test (macos-26, 3.12)",
+    "started_at": "2026-10-09T17:48:19Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T18:13:37Z",
-    "started_at": "2026-10-09T17:50:42Z"
+    "conclusion": "success",
+    "id": 113949114702,
+    "name": "test (macos-26, 3.13)",
+    "started_at": "2026-10-09T17:50:42Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T18:17:34Z",
-    "started_at": "2026-10-09T17:46:08Z"
+    "conclusion": "success",
+    "id": 113949114748,
+    "name": "test (windows-latest, 3.12)",
+    "started_at": "2026-10-09T17:46:08Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T18:02:11Z",
-    "started_at": "2026-10-09T17:46:25Z"
+    "conclusion": "success",
+    "id": 113949114773,
+    "name": "test (ubuntu-24.04-arm, 3.12)",
+    "started_at": "2026-10-09T17:46:25Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T18:59:01Z",
-    "started_at": "2026-10-09T18:34:57Z"
+    "conclusion": "success",
+    "id": 113949114809,
+    "name": "test (macos-15, 3.12)",
+    "started_at": "2026-10-09T18:34:57Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T18:07:29Z",
-    "started_at": "2026-10-09T17:46:09Z"
+    "conclusion": "success",
+    "id": 113949114817,
+    "name": "test (windows-latest, 3.13)",
+    "started_at": "2026-10-09T17:46:09Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T18:34:49Z",
-    "started_at": "2026-10-09T18:11:59Z"
+    "conclusion": "success",
+    "id": 113949114820,
+    "name": "test (macos-15, 3.13)",
+    "started_at": "2026-10-09T18:11:59Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T18:38:22Z",
-    "started_at": "2026-10-09T18:13:45Z"
-   },
+    "conclusion": "success",
+    "id": 113949114825,
+    "name": "test (macos-15, 3.11)",
+    "started_at": "2026-10-09T18:13:45Z",
+    "status": "completed"
+   }
+  ],
+  "total_count": 24
+ },
+ "https://api.github.com/repos/aallan/vera/actions/runs/37968377357/jobs?per_page=20&page=2": {
+  "jobs": [
    {
     "completed_at": "2026-10-09T18:36:22Z",
-    "started_at": "2026-10-09T18:12:07Z"
+    "conclusion": "success",
+    "id": 113949114876,
+    "name": "test (macos-26, 3.11)",
+    "started_at": "2026-10-09T18:12:07Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T18:18:59Z",
-    "started_at": "2026-10-09T17:49:36Z"
+    "conclusion": "success",
+    "id": 113949114895,
+    "name": "test (ubuntu-latest, 3.13)",
+    "started_at": "2026-10-09T17:49:36Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T18:14:03Z",
-    "started_at": "2026-10-09T17:47:28Z"
+    "conclusion": "success",
+    "id": 113949114938,
+    "name": "test (ubuntu-latest, 3.11)",
+    "started_at": "2026-10-09T17:47:28Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T18:05:30Z",
-    "started_at": "2026-10-09T17:47:14Z"
+    "conclusion": "success",
+    "id": 113949114948,
+    "name": "test (ubuntu-latest, 3.12) + coverage",
+    "started_at": "2026-10-09T17:47:14Z",
+    "status": "completed"
    }
   ],
   "total_count": 24
  },
- "https://api.github.com/repos/aallan/vera/actions/runs/37976839777/jobs?per_page=100&page=1": {
+ "https://api.github.com/repos/aallan/vera/actions/runs/37976839777/jobs?per_page=20&page=1": {
   "jobs": [
    {
     "completed_at": "2026-10-09T19:07:15Z",
-    "started_at": "2026-10-09T19:00:51Z"
+    "conclusion": "success",
+    "id": 113977175928,
+    "name": "lint",
+    "started_at": "2026-10-09T19:00:51Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T18:58:09Z",
-    "started_at": "2026-10-09T18:57:59Z"
+    "conclusion": "success",
+    "id": 113977176149,
+    "name": "security",
+    "started_at": "2026-10-09T18:57:59Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T18:58:46Z",
-    "started_at": "2026-10-09T18:58:17Z"
+    "conclusion": "success",
+    "id": 113977176184,
+    "name": "typecheck",
+    "started_at": "2026-10-09T18:58:17Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T18:58:11Z",
-    "started_at": "2026-10-09T18:58:08Z"
+    "conclusion": "success",
+    "id": 113977176266,
+    "name": "plan",
+    "started_at": "2026-10-09T18:58:08Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T18:59:12Z",
-    "started_at": "2026-10-09T18:58:49Z"
+    "conclusion": "success",
+    "id": 113977176267,
+    "name": "wheel-preflight",
+    "started_at": "2026-10-09T18:58:49Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T18:58:29Z",
-    "started_at": "2026-10-09T18:58:11Z"
+    "conclusion": "success",
+    "id": 113977176328,
+    "name": "sbom",
+    "started_at": "2026-10-09T18:58:11Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T18:59:54Z",
-    "started_at": "2026-10-09T18:58:29Z"
+    "conclusion": "success",
+    "id": 113977176337,
+    "name": "browser-parity",
+    "started_at": "2026-10-09T18:58:29Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T19:00:49Z",
-    "started_at": "2026-10-09T18:59:15Z"
+    "conclusion": "success",
+    "id": 113977176405,
+    "name": "eager-gc",
+    "started_at": "2026-10-09T18:59:15Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T18:59:48Z",
-    "started_at": "2026-10-09T18:59:23Z"
+    "conclusion": "success",
+    "id": 113977176436,
+    "name": "package-distribution",
+    "started_at": "2026-10-09T18:59:23Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T19:02:22Z",
-    "started_at": "2026-10-09T19:02:06Z"
+    "conclusion": "success",
+    "id": 113977176438,
+    "name": "dependency-audit",
+    "started_at": "2026-10-09T19:02:06Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T18:57:07Z",
-    "started_at": "2026-10-09T18:57:08Z"
+    "conclusion": "skipped",
+    "id": 113977178284,
+    "name": "coverage",
+    "started_at": "2026-10-09T18:57:08Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T19:26:40Z",
-    "started_at": "2026-10-09T19:07:04Z"
+    "conclusion": "success",
+    "id": 113977593074,
+    "name": "test (macos-26, 3.11)",
+    "started_at": "2026-10-09T19:07:04Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T19:20:54Z",
-    "started_at": "2026-10-09T19:02:24Z"
+    "conclusion": "success",
+    "id": 113977593078,
+    "name": "test (ubuntu-latest, 3.12) + coverage",
+    "started_at": "2026-10-09T19:02:24Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T19:30:46Z",
-    "started_at": "2026-10-09T19:07:21Z"
+    "conclusion": "success",
+    "id": 113977593085,
+    "name": "test (macos-15, 3.11)",
+    "started_at": "2026-10-09T19:07:21Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T19:50:45Z",
-    "started_at": "2026-10-09T19:26:46Z"
+    "conclusion": "success",
+    "id": 113977593090,
+    "name": "test (macos-26, 3.12)",
+    "started_at": "2026-10-09T19:26:46Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T19:54:33Z",
-    "started_at": "2026-10-09T19:29:45Z"
+    "conclusion": "success",
+    "id": 113977593094,
+    "name": "test (macos-15, 3.12)",
+    "started_at": "2026-10-09T19:29:45Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T19:22:44Z",
-    "started_at": "2026-10-09T19:07:22Z"
+    "conclusion": "success",
+    "id": 113977593095,
+    "name": "test (macos-26, 3.13)",
+    "started_at": "2026-10-09T19:07:22Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T19:22:38Z",
-    "started_at": "2026-10-09T18:59:50Z"
+    "conclusion": "success",
+    "id": 113977593105,
+    "name": "test (windows-latest, 3.11)",
+    "started_at": "2026-10-09T18:59:50Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T19:16:11Z",
-    "started_at": "2026-10-09T18:59:50Z"
+    "conclusion": "success",
+    "id": 113977593118,
+    "name": "test (ubuntu-24.04-arm, 3.12)",
+    "started_at": "2026-10-09T18:59:50Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T19:52:12Z",
-    "started_at": "2026-10-09T19:28:43Z"
-   },
+    "conclusion": "success",
+    "id": 113977593174,
+    "name": "test (macos-15, 3.13)",
+    "started_at": "2026-10-09T19:28:43Z",
+    "status": "completed"
+   }
+  ],
+  "total_count": 24
+ },
+ "https://api.github.com/repos/aallan/vera/actions/runs/37976839777/jobs?per_page=20&page=2": {
+  "jobs": [
    {
     "completed_at": "2026-10-09T19:30:26Z",
-    "started_at": "2026-10-09T18:59:03Z"
+    "conclusion": "success",
+    "id": 113977593175,
+    "name": "test (windows-latest, 3.13)",
+    "started_at": "2026-10-09T18:59:03Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T19:31:17Z",
-    "started_at": "2026-10-09T19:02:44Z"
+    "conclusion": "success",
+    "id": 113977593209,
+    "name": "test (ubuntu-latest, 3.11)",
+    "started_at": "2026-10-09T19:02:44Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T19:31:10Z",
-    "started_at": "2026-10-09T19:02:43Z"
+    "conclusion": "success",
+    "id": 113977593214,
+    "name": "test (ubuntu-latest, 3.13)",
+    "started_at": "2026-10-09T19:02:43Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T19:31:02Z",
-    "started_at": "2026-10-09T18:58:28Z"
+    "conclusion": "success",
+    "id": 113977593228,
+    "name": "test (windows-latest, 3.12)",
+    "started_at": "2026-10-09T18:58:28Z",
+    "status": "completed"
    }
   ],
   "total_count": 24
  },
- "https://api.github.com/repos/aallan/vera/actions/runs/37983730399/jobs?per_page=100&page=1": {
+ "https://api.github.com/repos/aallan/vera/actions/runs/37983730399/jobs?per_page=20&page=1": {
   "jobs": [
    {
     "completed_at": "2026-10-09T20:02:26Z",
-    "started_at": "2026-10-09T19:58:48Z"
+    "conclusion": "success",
+    "id": 114000848338,
+    "name": "lint",
+    "started_at": "2026-10-09T19:58:48Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T20:00:24Z",
-    "started_at": "2026-10-09T19:59:59Z"
+    "conclusion": "success",
+    "id": 114000848580,
+    "name": "package-distribution",
+    "started_at": "2026-10-09T19:59:59Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T20:01:06Z",
-    "started_at": "2026-10-09T20:00:44Z"
+    "conclusion": "success",
+    "id": 114000848615,
+    "name": "sbom",
+    "started_at": "2026-10-09T20:00:44Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T20:00:41Z",
-    "started_at": "2026-10-09T19:59:10Z"
+    "conclusion": "success",
+    "id": 114000848646,
+    "name": "eager-gc",
+    "started_at": "2026-10-09T19:59:10Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T20:00:43Z",
-    "started_at": "2026-10-09T20:00:26Z"
+    "conclusion": "success",
+    "id": 114000848682,
+    "name": "dependency-audit",
+    "started_at": "2026-10-09T20:00:26Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T20:00:53Z",
-    "started_at": "2026-10-09T20:00:26Z"
+    "conclusion": "success",
+    "id": 114000848688,
+    "name": "typecheck",
+    "started_at": "2026-10-09T20:00:26Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T20:00:24Z",
-    "started_at": "2026-10-09T20:00:14Z"
+    "conclusion": "success",
+    "id": 114000848694,
+    "name": "plan",
+    "started_at": "2026-10-09T20:00:14Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T20:00:12Z",
-    "started_at": "2026-10-09T19:58:49Z"
+    "conclusion": "success",
+    "id": 114000848737,
+    "name": "browser-parity",
+    "started_at": "2026-10-09T19:58:49Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T20:00:59Z",
-    "started_at": "2026-10-09T20:00:43Z"
+    "conclusion": "success",
+    "id": 114000848770,
+    "name": "security",
+    "started_at": "2026-10-09T20:00:43Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T20:01:17Z",
-    "started_at": "2026-10-09T20:00:55Z"
+    "conclusion": "success",
+    "id": 114000848906,
+    "name": "wheel-preflight",
+    "started_at": "2026-10-09T20:00:55Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T19:58:43Z",
-    "started_at": "2026-10-09T19:58:44Z"
+    "conclusion": "skipped",
+    "id": 114000850209,
+    "name": "coverage",
+    "started_at": "2026-10-09T19:58:44Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T20:36:07Z",
-    "started_at": "2026-10-09T20:14:12Z"
+    "conclusion": "success",
+    "id": 114001464831,
+    "name": "test (macos-15, 3.11)",
+    "started_at": "2026-10-09T20:14:12Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T20:32:47Z",
-    "started_at": "2026-10-09T20:01:01Z"
+    "conclusion": "success",
+    "id": 114001464871,
+    "name": "test (windows-latest, 3.11)",
+    "started_at": "2026-10-09T20:01:01Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T20:41:28Z",
-    "started_at": "2026-10-09T20:14:18Z"
+    "conclusion": "success",
+    "id": 114001464876,
+    "name": "test (macos-15, 3.12)",
+    "started_at": "2026-10-09T20:14:18Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T20:23:25Z",
-    "started_at": "2026-10-09T20:01:51Z"
+    "conclusion": "success",
+    "id": 114001464887,
+    "name": "test (ubuntu-latest, 3.13)",
+    "started_at": "2026-10-09T20:01:51Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T20:32:30Z",
-    "started_at": "2026-10-09T20:02:04Z"
+    "conclusion": "success",
+    "id": 114001464889,
+    "name": "test (ubuntu-latest, 3.12) + coverage",
+    "started_at": "2026-10-09T20:02:04Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T20:37:22Z",
-    "started_at": "2026-10-09T20:13:41Z"
+    "conclusion": "success",
+    "id": 114001464892,
+    "name": "test (macos-26, 3.12)",
+    "started_at": "2026-10-09T20:13:41Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T20:38:46Z",
-    "started_at": "2026-10-09T20:14:16Z"
+    "conclusion": "success",
+    "id": 114001465026,
+    "name": "test (macos-15, 3.13)",
+    "started_at": "2026-10-09T20:14:16Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T20:59:33Z",
-    "started_at": "2026-10-09T20:36:24Z"
+    "conclusion": "success",
+    "id": 114001465046,
+    "name": "test (macos-26, 3.13)",
+    "started_at": "2026-10-09T20:36:24Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T20:34:27Z",
-    "started_at": "2026-10-09T20:02:54Z"
-   },
+    "conclusion": "success",
+    "id": 114001465077,
+    "name": "test (windows-latest, 3.13)",
+    "started_at": "2026-10-09T20:02:54Z",
+    "status": "completed"
+   }
+  ],
+  "total_count": 24
+ },
+ "https://api.github.com/repos/aallan/vera/actions/runs/37983730399/jobs?per_page=20&page=2": {
+  "jobs": [
    {
     "completed_at": "2026-10-09T20:33:17Z",
-    "started_at": "2026-10-09T20:01:08Z"
+    "conclusion": "success",
+    "id": 114001465123,
+    "name": "test (windows-latest, 3.12)",
+    "started_at": "2026-10-09T20:01:08Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T20:16:53Z",
-    "started_at": "2026-10-09T20:00:47Z"
+    "conclusion": "success",
+    "id": 114001465188,
+    "name": "test (ubuntu-24.04-arm, 3.12)",
+    "started_at": "2026-10-09T20:00:47Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T20:38:03Z",
-    "started_at": "2026-10-09T20:14:35Z"
+    "conclusion": "success",
+    "id": 114001465205,
+    "name": "test (macos-26, 3.11)",
+    "started_at": "2026-10-09T20:14:35Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T20:27:47Z",
-    "started_at": "2026-10-09T20:09:59Z"
+    "conclusion": "success",
+    "id": 114001465216,
+    "name": "test (ubuntu-latest, 3.11)",
+    "started_at": "2026-10-09T20:09:59Z",
+    "status": "completed"
    }
   ],
   "total_count": 24
  },
- "https://api.github.com/repos/aallan/vera/actions/runs/37990902867/jobs?per_page=100&page=1": {
+ "https://api.github.com/repos/aallan/vera/actions/runs/37990902867/jobs?per_page=20&page=1": {
   "jobs": [
    {
     "completed_at": "2026-10-09T21:03:45Z",
-    "started_at": "2026-10-09T21:03:20Z"
+    "conclusion": "success",
+    "id": 114024986567,
+    "name": "typecheck",
+    "started_at": "2026-10-09T21:03:20Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T21:03:41Z",
-    "started_at": "2026-10-09T21:03:20Z"
+    "conclusion": "success",
+    "id": 114024986805,
+    "name": "sbom",
+    "started_at": "2026-10-09T21:03:20Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T21:09:02Z",
-    "started_at": "2026-10-09T21:03:20Z"
+    "conclusion": "success",
+    "id": 114024986867,
+    "name": "lint",
+    "started_at": "2026-10-09T21:03:20Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T21:03:43Z",
-    "started_at": "2026-10-09T21:03:20Z"
+    "conclusion": "success",
+    "id": 114024986907,
+    "name": "wheel-preflight",
+    "started_at": "2026-10-09T21:03:20Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T21:03:32Z",
-    "started_at": "2026-10-09T21:03:20Z"
+    "conclusion": "success",
+    "id": 114024986913,
+    "name": "plan",
+    "started_at": "2026-10-09T21:03:20Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T21:03:43Z",
-    "started_at": "2026-10-09T21:03:20Z"
+    "conclusion": "success",
+    "id": 114024986923,
+    "name": "package-distribution",
+    "started_at": "2026-10-09T21:03:20Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T21:03:40Z",
-    "started_at": "2026-10-09T21:03:20Z"
+    "conclusion": "success",
+    "id": 114024986975,
+    "name": "dependency-audit",
+    "started_at": "2026-10-09T21:03:20Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T21:03:31Z",
-    "started_at": "2026-10-09T21:03:20Z"
+    "conclusion": "success",
+    "id": 114024986990,
+    "name": "security",
+    "started_at": "2026-10-09T21:03:20Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T21:04:26Z",
-    "started_at": "2026-10-09T21:03:20Z"
+    "conclusion": "success",
+    "id": 114024987042,
+    "name": "browser-parity",
+    "started_at": "2026-10-09T21:03:20Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T21:04:31Z",
-    "started_at": "2026-10-09T21:03:20Z"
+    "conclusion": "success",
+    "id": 114024987157,
+    "name": "eager-gc",
+    "started_at": "2026-10-09T21:03:20Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T21:03:18Z",
-    "started_at": "2026-10-09T21:03:18Z"
+    "conclusion": "skipped",
+    "id": 114024987943,
+    "name": "coverage",
+    "started_at": "2026-10-09T21:03:18Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T21:28:47Z",
-    "started_at": "2026-10-09T21:03:35Z"
+    "conclusion": "success",
+    "id": 114025074149,
+    "name": "test (ubuntu-latest, 3.12) + coverage",
+    "started_at": "2026-10-09T21:03:35Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T21:22:48Z",
-    "started_at": "2026-10-09T21:03:35Z"
+    "conclusion": "success",
+    "id": 114025074187,
+    "name": "test (ubuntu-latest, 3.13)",
+    "started_at": "2026-10-09T21:03:35Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T21:23:54Z",
-    "started_at": "2026-10-09T21:03:46Z"
+    "conclusion": "success",
+    "id": 114025074190,
+    "name": "test (macos-26, 3.12)",
+    "started_at": "2026-10-09T21:03:46Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T21:28:38Z",
-    "started_at": "2026-10-09T21:03:34Z"
+    "conclusion": "success",
+    "id": 114025074199,
+    "name": "test (windows-latest, 3.13)",
+    "started_at": "2026-10-09T21:03:34Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T21:18:36Z",
-    "started_at": "2026-10-09T21:03:38Z"
+    "conclusion": "success",
+    "id": 114025074214,
+    "name": "test (macos-26, 3.13)",
+    "started_at": "2026-10-09T21:03:38Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T21:30:41Z",
-    "started_at": "2026-10-09T21:03:35Z"
+    "conclusion": "success",
+    "id": 114025074219,
+    "name": "test (windows-latest, 3.11)",
+    "started_at": "2026-10-09T21:03:35Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T21:17:47Z",
-    "started_at": "2026-10-09T21:03:43Z"
+    "conclusion": "success",
+    "id": 114025074221,
+    "name": "test (ubuntu-24.04-arm, 3.12)",
+    "started_at": "2026-10-09T21:03:43Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T21:26:54Z",
-    "started_at": "2026-10-09T21:03:45Z"
+    "conclusion": "success",
+    "id": 114025074255,
+    "name": "test (ubuntu-latest, 3.11)",
+    "started_at": "2026-10-09T21:03:45Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T21:22:48Z",
-    "started_at": "2026-10-09T21:03:53Z"
-   },
+    "conclusion": "success",
+    "id": 114025074279,
+    "name": "test (macos-15, 3.11)",
+    "started_at": "2026-10-09T21:03:53Z",
+    "status": "completed"
+   }
+  ],
+  "total_count": 24
+ },
+ "https://api.github.com/repos/aallan/vera/actions/runs/37990902867/jobs?per_page=20&page=2": {
+  "jobs": [
    {
     "completed_at": "2026-10-09T21:20:58Z",
-    "started_at": "2026-10-09T21:03:52Z"
+    "conclusion": "success",
+    "id": 114025074288,
+    "name": "test (macos-15, 3.12)",
+    "started_at": "2026-10-09T21:03:52Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T21:27:09Z",
-    "started_at": "2026-10-09T21:03:50Z"
+    "conclusion": "success",
+    "id": 114025074295,
+    "name": "test (macos-26, 3.11)",
+    "started_at": "2026-10-09T21:03:50Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T21:31:29Z",
-    "started_at": "2026-10-09T21:03:43Z"
+    "conclusion": "success",
+    "id": 114025074301,
+    "name": "test (windows-latest, 3.12)",
+    "started_at": "2026-10-09T21:03:43Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T21:40:00Z",
-    "started_at": "2026-10-09T21:18:43Z"
+    "conclusion": "success",
+    "id": 114025074449,
+    "name": "test (macos-15, 3.13)",
+    "started_at": "2026-10-09T21:18:43Z",
+    "status": "completed"
    }
   ],
   "total_count": 24
  },
- "https://api.github.com/repos/aallan/vera/actions/runs/37998902994/jobs?per_page=100&page=1": {
+ "https://api.github.com/repos/aallan/vera/actions/runs/37998902994/jobs?per_page=20&page=1": {
   "jobs": [
    {
     "completed_at": "2026-10-09T22:24:12Z",
-    "started_at": "2026-10-09T22:24:02Z"
+    "conclusion": "success",
+    "id": 114052170601,
+    "name": "plan",
+    "started_at": "2026-10-09T22:24:02Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T22:24:27Z",
-    "started_at": "2026-10-09T22:24:02Z"
+    "conclusion": "success",
+    "id": 114052170760,
+    "name": "wheel-preflight",
+    "started_at": "2026-10-09T22:24:02Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T22:24:31Z",
-    "started_at": "2026-10-09T22:24:02Z"
+    "conclusion": "success",
+    "id": 114052170787,
+    "name": "typecheck",
+    "started_at": "2026-10-09T22:24:02Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T22:25:23Z",
-    "started_at": "2026-10-09T22:24:02Z"
+    "conclusion": "success",
+    "id": 114052170829,
+    "name": "browser-parity",
+    "started_at": "2026-10-09T22:24:02Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T22:25:28Z",
-    "started_at": "2026-10-09T22:24:02Z"
+    "conclusion": "success",
+    "id": 114052170917,
+    "name": "eager-gc",
+    "started_at": "2026-10-09T22:24:02Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T22:24:17Z",
-    "started_at": "2026-10-09T22:24:02Z"
+    "conclusion": "success",
+    "id": 114052170924,
+    "name": "security",
+    "started_at": "2026-10-09T22:24:02Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T22:24:28Z",
-    "started_at": "2026-10-09T22:24:02Z"
+    "conclusion": "success",
+    "id": 114052170941,
+    "name": "package-distribution",
+    "started_at": "2026-10-09T22:24:02Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T22:28:44Z",
-    "started_at": "2026-10-09T22:24:03Z"
+    "conclusion": "success",
+    "id": 114052170992,
+    "name": "lint",
+    "started_at": "2026-10-09T22:24:03Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T22:24:17Z",
-    "started_at": "2026-10-09T22:24:02Z"
+    "conclusion": "success",
+    "id": 114052171017,
+    "name": "sbom",
+    "started_at": "2026-10-09T22:24:02Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T22:24:15Z",
-    "started_at": "2026-10-09T22:24:02Z"
+    "conclusion": "success",
+    "id": 114052171101,
+    "name": "dependency-audit",
+    "started_at": "2026-10-09T22:24:02Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T22:24:00Z",
-    "started_at": "2026-10-09T22:24:00Z"
+    "conclusion": "skipped",
+    "id": 114052171967,
+    "name": "coverage",
+    "started_at": "2026-10-09T22:24:00Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T22:37:12Z",
-    "started_at": "2026-10-09T22:24:14Z"
+    "conclusion": "success",
+    "id": 114052230915,
+    "name": "test (ubuntu-latest, 3.11)",
+    "started_at": "2026-10-09T22:24:14Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T22:42:48Z",
-    "started_at": "2026-10-09T22:24:25Z"
+    "conclusion": "success",
+    "id": 114052230936,
+    "name": "test (macos-26, 3.12)",
+    "started_at": "2026-10-09T22:24:25Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T22:43:06Z",
-    "started_at": "2026-10-09T22:24:14Z"
+    "conclusion": "success",
+    "id": 114052230942,
+    "name": "test (ubuntu-latest, 3.12) + coverage",
+    "started_at": "2026-10-09T22:24:14Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T22:38:18Z",
-    "started_at": "2026-10-09T22:24:19Z"
+    "conclusion": "success",
+    "id": 114052230975,
+    "name": "test (macos-26, 3.11)",
+    "started_at": "2026-10-09T22:24:19Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T22:42:03Z",
-    "started_at": "2026-10-09T22:24:29Z"
+    "conclusion": "success",
+    "id": 114052230995,
+    "name": "test (macos-15, 3.11)",
+    "started_at": "2026-10-09T22:24:29Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T22:36:27Z",
-    "started_at": "2026-10-09T22:24:16Z"
+    "conclusion": "success",
+    "id": 114052231017,
+    "name": "test (ubuntu-24.04-arm, 3.12)",
+    "started_at": "2026-10-09T22:24:16Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T22:44:44Z",
-    "started_at": "2026-10-09T22:24:25Z"
+    "conclusion": "success",
+    "id": 114052231031,
+    "name": "test (macos-15, 3.13)",
+    "started_at": "2026-10-09T22:24:25Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T22:45:21Z",
-    "started_at": "2026-10-09T22:24:14Z"
+    "conclusion": "success",
+    "id": 114052231032,
+    "name": "test (windows-latest, 3.11)",
+    "started_at": "2026-10-09T22:24:14Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T22:47:11Z",
-    "started_at": "2026-10-09T22:24:17Z"
-   },
+    "conclusion": "success",
+    "id": 114052231035,
+    "name": "test (windows-latest, 3.13)",
+    "started_at": "2026-10-09T22:24:17Z",
+    "status": "completed"
+   }
+  ],
+  "total_count": 24
+ },
+ "https://api.github.com/repos/aallan/vera/actions/runs/37998902994/jobs?per_page=20&page=2": {
+  "jobs": [
    {
     "completed_at": "2026-10-09T22:44:59Z",
-    "started_at": "2026-10-09T22:24:14Z"
+    "conclusion": "success",
+    "id": 114052231036,
+    "name": "test (ubuntu-latest, 3.13)",
+    "started_at": "2026-10-09T22:24:14Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T22:37:41Z",
-    "started_at": "2026-10-09T22:24:23Z"
+    "conclusion": "success",
+    "id": 114052231053,
+    "name": "test (macos-15, 3.12)",
+    "started_at": "2026-10-09T22:24:23Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T22:48:14Z",
-    "started_at": "2026-10-09T22:24:15Z"
+    "conclusion": "success",
+    "id": 114052231078,
+    "name": "test (windows-latest, 3.12)",
+    "started_at": "2026-10-09T22:24:15Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-09T22:53:07Z",
-    "started_at": "2026-10-09T22:37:49Z"
+    "conclusion": "success",
+    "id": 114052231091,
+    "name": "test (macos-26, 3.13)",
+    "started_at": "2026-10-09T22:37:49Z",
+    "status": "completed"
    }
   ],
   "total_count": 24
  },
- "https://api.github.com/repos/aallan/vera/actions/runs/38065228058/jobs?per_page=100&page=1": {
+ "https://api.github.com/repos/aallan/vera/actions/runs/38065228058/jobs?per_page=20&page=1": {
   "jobs": [
    {
     "completed_at": "2026-10-10T15:51:03Z",
-    "started_at": "2026-10-10T15:50:50Z"
+    "conclusion": "success",
+    "id": 114251483109,
+    "name": "dependency-audit",
+    "started_at": "2026-10-10T15:50:50Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T15:50:59Z",
-    "started_at": "2026-10-10T15:50:50Z"
+    "conclusion": "success",
+    "id": 114251483143,
+    "name": "plan",
+    "started_at": "2026-10-10T15:50:50Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T15:51:08Z",
-    "started_at": "2026-10-10T15:50:50Z"
+    "conclusion": "success",
+    "id": 114251483227,
+    "name": "sbom",
+    "started_at": "2026-10-10T15:50:50Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T15:54:23Z",
-    "started_at": "2026-10-10T15:50:50Z"
+    "conclusion": "success",
+    "id": 114251483233,
+    "name": "lint",
+    "started_at": "2026-10-10T15:50:50Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T15:51:14Z",
-    "started_at": "2026-10-10T15:50:50Z"
+    "conclusion": "success",
+    "id": 114251483237,
+    "name": "wheel-preflight",
+    "started_at": "2026-10-10T15:50:50Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T15:52:09Z",
-    "started_at": "2026-10-10T15:50:50Z"
+    "conclusion": "success",
+    "id": 114251483244,
+    "name": "browser-parity",
+    "started_at": "2026-10-10T15:50:50Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T15:52:07Z",
-    "started_at": "2026-10-10T15:50:50Z"
+    "conclusion": "success",
+    "id": 114251483297,
+    "name": "eager-gc",
+    "started_at": "2026-10-10T15:50:50Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T15:51:03Z",
-    "started_at": "2026-10-10T15:50:50Z"
+    "conclusion": "success",
+    "id": 114251483309,
+    "name": "security",
+    "started_at": "2026-10-10T15:50:50Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T15:51:20Z",
-    "started_at": "2026-10-10T15:50:51Z"
+    "conclusion": "success",
+    "id": 114251483313,
+    "name": "typecheck",
+    "started_at": "2026-10-10T15:50:51Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T15:51:14Z",
-    "started_at": "2026-10-10T15:50:50Z"
+    "conclusion": "success",
+    "id": 114251483394,
+    "name": "package-distribution",
+    "started_at": "2026-10-10T15:50:50Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T15:50:48Z",
-    "started_at": "2026-10-10T15:50:49Z"
+    "conclusion": "skipped",
+    "id": 114251483782,
+    "name": "coverage",
+    "started_at": "2026-10-10T15:50:49Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T16:06:50Z",
-    "started_at": "2026-10-10T15:51:07Z"
+    "conclusion": "success",
+    "id": 114251517836,
+    "name": "test (macos-15, 3.11)",
+    "started_at": "2026-10-10T15:51:07Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T16:03:55Z",
-    "started_at": "2026-10-10T15:51:02Z"
+    "conclusion": "success",
+    "id": 114251517837,
+    "name": "test (ubuntu-latest, 3.13)",
+    "started_at": "2026-10-10T15:51:02Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T16:12:22Z",
-    "started_at": "2026-10-10T15:51:02Z"
+    "conclusion": "success",
+    "id": 114251517842,
+    "name": "test (ubuntu-latest, 3.12) + coverage",
+    "started_at": "2026-10-10T15:51:02Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T16:09:27Z",
-    "started_at": "2026-10-10T15:51:08Z"
+    "conclusion": "success",
+    "id": 114251517851,
+    "name": "test (macos-26, 3.12)",
+    "started_at": "2026-10-10T15:51:08Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T16:14:40Z",
-    "started_at": "2026-10-10T15:51:02Z"
+    "conclusion": "success",
+    "id": 114251517852,
+    "name": "test (windows-latest, 3.13)",
+    "started_at": "2026-10-10T15:51:02Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T16:03:33Z",
-    "started_at": "2026-10-10T15:51:08Z"
+    "conclusion": "success",
+    "id": 114251517863,
+    "name": "test (macos-26, 3.13)",
+    "started_at": "2026-10-10T15:51:08Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T16:03:26Z",
-    "started_at": "2026-10-10T15:51:04Z"
+    "conclusion": "success",
+    "id": 114251517869,
+    "name": "test (ubuntu-24.04-arm, 3.12)",
+    "started_at": "2026-10-10T15:51:04Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T16:04:28Z",
-    "started_at": "2026-10-10T15:51:02Z"
+    "conclusion": "success",
+    "id": 114251517881,
+    "name": "test (windows-latest, 3.11)",
+    "started_at": "2026-10-10T15:51:02Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T16:10:18Z",
-    "started_at": "2026-10-10T15:51:02Z"
-   },
+    "conclusion": "success",
+    "id": 114251517883,
+    "name": "test (ubuntu-latest, 3.11)",
+    "started_at": "2026-10-10T15:51:02Z",
+    "status": "completed"
+   }
+  ],
+  "total_count": 24
+ },
+ "https://api.github.com/repos/aallan/vera/actions/runs/38065228058/jobs?per_page=20&page=2": {
+  "jobs": [
    {
     "completed_at": "2026-10-10T16:09:47Z",
-    "started_at": "2026-10-10T15:51:13Z"
+    "conclusion": "success",
+    "id": 114251517909,
+    "name": "test (macos-26, 3.11)",
+    "started_at": "2026-10-10T15:51:13Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T16:21:25Z",
-    "started_at": "2026-10-10T16:02:09Z"
+    "conclusion": "success",
+    "id": 114251517917,
+    "name": "test (macos-15, 3.12)",
+    "started_at": "2026-10-10T16:02:09Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T16:02:01Z",
-    "started_at": "2026-10-10T15:51:08Z"
+    "conclusion": "success",
+    "id": 114251517923,
+    "name": "test (macos-15, 3.13)",
+    "started_at": "2026-10-10T15:51:08Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T16:15:18Z",
-    "started_at": "2026-10-10T15:51:02Z"
+    "conclusion": "success",
+    "id": 114251517970,
+    "name": "test (windows-latest, 3.12)",
+    "started_at": "2026-10-10T15:51:02Z",
+    "status": "completed"
    }
   ],
   "total_count": 24
  },
- "https://api.github.com/repos/aallan/vera/actions/runs/38068250735/jobs?per_page=100&page=1": {
+ "https://api.github.com/repos/aallan/vera/actions/runs/38068250735/jobs?per_page=20&page=1": {
   "jobs": [
    {
     "completed_at": "2026-10-10T16:35:23Z",
-    "started_at": "2026-10-10T16:35:01Z"
+    "conclusion": "success",
+    "id": 114260206974,
+    "name": "typecheck",
+    "started_at": "2026-10-10T16:35:01Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T16:40:18Z",
-    "started_at": "2026-10-10T16:35:02Z"
+    "conclusion": "success",
+    "id": 114260207124,
+    "name": "lint",
+    "started_at": "2026-10-10T16:35:02Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T16:35:24Z",
-    "started_at": "2026-10-10T16:35:02Z"
+    "conclusion": "success",
+    "id": 114260207134,
+    "name": "sbom",
+    "started_at": "2026-10-10T16:35:02Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T16:35:12Z",
-    "started_at": "2026-10-10T16:35:01Z"
+    "conclusion": "success",
+    "id": 114260207143,
+    "name": "plan",
+    "started_at": "2026-10-10T16:35:01Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T16:35:17Z",
-    "started_at": "2026-10-10T16:35:02Z"
+    "conclusion": "success",
+    "id": 114260207145,
+    "name": "security",
+    "started_at": "2026-10-10T16:35:02Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T16:35:20Z",
-    "started_at": "2026-10-10T16:35:02Z"
+    "conclusion": "success",
+    "id": 114260207149,
+    "name": "dependency-audit",
+    "started_at": "2026-10-10T16:35:02Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T16:36:20Z",
-    "started_at": "2026-10-10T16:35:01Z"
+    "conclusion": "success",
+    "id": 114260207205,
+    "name": "browser-parity",
+    "started_at": "2026-10-10T16:35:01Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T16:35:24Z",
-    "started_at": "2026-10-10T16:35:01Z"
+    "conclusion": "success",
+    "id": 114260207227,
+    "name": "package-distribution",
+    "started_at": "2026-10-10T16:35:01Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T16:35:24Z",
-    "started_at": "2026-10-10T16:35:02Z"
+    "conclusion": "success",
+    "id": 114260207299,
+    "name": "wheel-preflight",
+    "started_at": "2026-10-10T16:35:02Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T16:36:32Z",
-    "started_at": "2026-10-10T16:35:02Z"
+    "conclusion": "success",
+    "id": 114260207303,
+    "name": "eager-gc",
+    "started_at": "2026-10-10T16:35:02Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T16:34:59Z",
-    "started_at": "2026-10-10T16:35:00Z"
+    "conclusion": "skipped",
+    "id": 114260207734,
+    "name": "coverage",
+    "started_at": "2026-10-10T16:35:00Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T16:48:36Z",
-    "started_at": "2026-10-10T16:35:19Z"
+    "conclusion": "success",
+    "id": 114260249183,
+    "name": "test (macos-15, 3.13)",
+    "started_at": "2026-10-10T16:35:19Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T16:59:58Z",
-    "started_at": "2026-10-10T16:35:14Z"
+    "conclusion": "success",
+    "id": 114260249187,
+    "name": "test (windows-latest, 3.12)",
+    "started_at": "2026-10-10T16:35:14Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T16:48:34Z",
-    "started_at": "2026-10-10T16:35:14Z"
+    "conclusion": "success",
+    "id": 114260249190,
+    "name": "test (ubuntu-latest, 3.13)",
+    "started_at": "2026-10-10T16:35:14Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T16:55:28Z",
-    "started_at": "2026-10-10T16:35:14Z"
+    "conclusion": "success",
+    "id": 114260249193,
+    "name": "test (windows-latest, 3.13)",
+    "started_at": "2026-10-10T16:35:14Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T16:54:58Z",
-    "started_at": "2026-10-10T16:35:18Z"
+    "conclusion": "success",
+    "id": 114260249194,
+    "name": "test (ubuntu-latest, 3.11)",
+    "started_at": "2026-10-10T16:35:18Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T16:59:57Z",
-    "started_at": "2026-10-10T16:35:23Z"
+    "conclusion": "success",
+    "id": 114260249205,
+    "name": "test (windows-latest, 3.11)",
+    "started_at": "2026-10-10T16:35:23Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T16:53:34Z",
-    "started_at": "2026-10-10T16:35:20Z"
+    "conclusion": "success",
+    "id": 114260249217,
+    "name": "test (macos-15, 3.11)",
+    "started_at": "2026-10-10T16:35:20Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T17:08:57Z",
-    "started_at": "2026-10-10T16:48:44Z"
+    "conclusion": "success",
+    "id": 114260249224,
+    "name": "test (macos-15, 3.12)",
+    "started_at": "2026-10-10T16:48:44Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T16:47:32Z",
-    "started_at": "2026-10-10T16:35:16Z"
-   },
+    "conclusion": "success",
+    "id": 114260249235,
+    "name": "test (ubuntu-24.04-arm, 3.12)",
+    "started_at": "2026-10-10T16:35:16Z",
+    "status": "completed"
+   }
+  ],
+  "total_count": 24
+ },
+ "https://api.github.com/repos/aallan/vera/actions/runs/38068250735/jobs?per_page=20&page=2": {
+  "jobs": [
    {
     "completed_at": "2026-10-10T16:52:51Z",
-    "started_at": "2026-10-10T16:35:21Z"
+    "conclusion": "success",
+    "id": 114260249236,
+    "name": "test (macos-26, 3.11)",
+    "started_at": "2026-10-10T16:35:21Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T16:50:59Z",
-    "started_at": "2026-10-10T16:35:19Z"
+    "conclusion": "success",
+    "id": 114260249239,
+    "name": "test (macos-26, 3.13)",
+    "started_at": "2026-10-10T16:35:19Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T16:51:53Z",
-    "started_at": "2026-10-10T16:35:19Z"
+    "conclusion": "success",
+    "id": 114260249251,
+    "name": "test (macos-26, 3.12)",
+    "started_at": "2026-10-10T16:35:19Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T16:57:42Z",
-    "started_at": "2026-10-10T16:35:25Z"
+    "conclusion": "success",
+    "id": 114260249258,
+    "name": "test (ubuntu-latest, 3.12) + coverage",
+    "started_at": "2026-10-10T16:35:25Z",
+    "status": "completed"
    }
   ],
   "total_count": 24
  },
- "https://api.github.com/repos/aallan/vera/actions/runs/38070986704/jobs?per_page=100&page=1": {
+ "https://api.github.com/repos/aallan/vera/actions/runs/38070986704/jobs?per_page=20&page=1": {
   "jobs": [
    {
     "completed_at": "2026-10-10T17:16:26Z",
-    "started_at": "2026-10-10T17:15:26Z"
+    "conclusion": "success",
+    "id": 114268168235,
+    "name": "eager-gc",
+    "started_at": "2026-10-10T17:15:26Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T17:15:57Z",
-    "started_at": "2026-10-10T17:15:26Z"
+    "conclusion": "success",
+    "id": 114268168387,
+    "name": "wheel-preflight",
+    "started_at": "2026-10-10T17:15:26Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T17:15:39Z",
-    "started_at": "2026-10-10T17:15:26Z"
+    "conclusion": "success",
+    "id": 114268168431,
+    "name": "dependency-audit",
+    "started_at": "2026-10-10T17:15:26Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T17:15:37Z",
-    "started_at": "2026-10-10T17:15:26Z"
+    "conclusion": "success",
+    "id": 114268168432,
+    "name": "security",
+    "started_at": "2026-10-10T17:15:26Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T17:16:48Z",
-    "started_at": "2026-10-10T17:15:26Z"
+    "conclusion": "success",
+    "id": 114268168454,
+    "name": "browser-parity",
+    "started_at": "2026-10-10T17:15:26Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T17:15:54Z",
-    "started_at": "2026-10-10T17:15:26Z"
+    "conclusion": "success",
+    "id": 114268168468,
+    "name": "typecheck",
+    "started_at": "2026-10-10T17:15:26Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T17:15:43Z",
-    "started_at": "2026-10-10T17:15:26Z"
+    "conclusion": "success",
+    "id": 114268168469,
+    "name": "sbom",
+    "started_at": "2026-10-10T17:15:26Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T17:20:53Z",
-    "started_at": "2026-10-10T17:15:26Z"
+    "conclusion": "success",
+    "id": 114268168493,
+    "name": "lint",
+    "started_at": "2026-10-10T17:15:26Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T17:15:36Z",
-    "started_at": "2026-10-10T17:15:26Z"
+    "conclusion": "success",
+    "id": 114268168502,
+    "name": "plan",
+    "started_at": "2026-10-10T17:15:26Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T17:15:53Z",
-    "started_at": "2026-10-10T17:15:26Z"
+    "conclusion": "success",
+    "id": 114268168548,
+    "name": "package-distribution",
+    "started_at": "2026-10-10T17:15:26Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T17:15:24Z",
-    "started_at": "2026-10-10T17:15:24Z"
+    "conclusion": "skipped",
+    "id": 114268169278,
+    "name": "coverage",
+    "started_at": "2026-10-10T17:15:24Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T17:38:17Z",
-    "started_at": "2026-10-10T17:15:38Z"
+    "conclusion": "success",
+    "id": 114268213090,
+    "name": "test (ubuntu-latest, 3.12) + coverage",
+    "started_at": "2026-10-10T17:15:38Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T17:30:11Z",
-    "started_at": "2026-10-10T17:15:43Z"
+    "conclusion": "success",
+    "id": 114268213095,
+    "name": "test (macos-15, 3.13)",
+    "started_at": "2026-10-10T17:15:43Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T17:37:01Z",
-    "started_at": "2026-10-10T17:15:39Z"
+    "conclusion": "success",
+    "id": 114268213106,
+    "name": "test (ubuntu-latest, 3.13)",
+    "started_at": "2026-10-10T17:15:39Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T17:41:46Z",
-    "started_at": "2026-10-10T17:15:38Z"
+    "conclusion": "success",
+    "id": 114268213118,
+    "name": "test (windows-latest, 3.12)",
+    "started_at": "2026-10-10T17:15:38Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T17:32:27Z",
-    "started_at": "2026-10-10T17:15:47Z"
+    "conclusion": "success",
+    "id": 114268213139,
+    "name": "test (macos-15, 3.12)",
+    "started_at": "2026-10-10T17:15:47Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T17:30:55Z",
-    "started_at": "2026-10-10T17:15:39Z"
+    "conclusion": "success",
+    "id": 114268213146,
+    "name": "test (ubuntu-latest, 3.11)",
+    "started_at": "2026-10-10T17:15:39Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T17:36:02Z",
-    "started_at": "2026-10-10T17:15:46Z"
+    "conclusion": "success",
+    "id": 114268213147,
+    "name": "test (macos-26, 3.11)",
+    "started_at": "2026-10-10T17:15:46Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T17:39:29Z",
-    "started_at": "2026-10-10T17:15:39Z"
+    "conclusion": "success",
+    "id": 114268213151,
+    "name": "test (windows-latest, 3.11)",
+    "started_at": "2026-10-10T17:15:39Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T17:36:53Z",
-    "started_at": "2026-10-10T17:15:44Z"
-   },
+    "conclusion": "success",
+    "id": 114268213160,
+    "name": "test (windows-latest, 3.13)",
+    "started_at": "2026-10-10T17:15:44Z",
+    "status": "completed"
+   }
+  ],
+  "total_count": 24
+ },
+ "https://api.github.com/repos/aallan/vera/actions/runs/38070986704/jobs?per_page=20&page=2": {
+  "jobs": [
    {
     "completed_at": "2026-10-10T17:44:54Z",
-    "started_at": "2026-10-10T17:28:51Z"
+    "conclusion": "success",
+    "id": 114268213176,
+    "name": "test (macos-15, 3.11)",
+    "started_at": "2026-10-10T17:28:51Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T17:33:37Z",
-    "started_at": "2026-10-10T17:15:45Z"
+    "conclusion": "success",
+    "id": 114268213185,
+    "name": "test (macos-26, 3.12)",
+    "started_at": "2026-10-10T17:15:45Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T17:28:45Z",
-    "started_at": "2026-10-10T17:15:43Z"
+    "conclusion": "success",
+    "id": 114268213189,
+    "name": "test (macos-26, 3.13)",
+    "started_at": "2026-10-10T17:15:43Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T17:27:24Z",
-    "started_at": "2026-10-10T17:15:41Z"
+    "conclusion": "success",
+    "id": 114268213219,
+    "name": "test (ubuntu-24.04-arm, 3.12)",
+    "started_at": "2026-10-10T17:15:41Z",
+    "status": "completed"
    }
   ],
   "total_count": 24
  },
- "https://api.github.com/repos/aallan/vera/actions/runs/38075167040/jobs?per_page=100&page=1": {
+ "https://api.github.com/repos/aallan/vera/actions/runs/38075167040/jobs?per_page=20&page=1": {
   "jobs": [
    {
     "completed_at": "2026-10-10T18:21:06Z",
-    "started_at": "2026-10-10T18:17:40Z"
+    "conclusion": "success",
+    "id": 114280581702,
+    "name": "lint",
+    "started_at": "2026-10-10T18:17:40Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T18:17:48Z",
-    "started_at": "2026-10-10T18:17:39Z"
+    "conclusion": "success",
+    "id": 114280581791,
+    "name": "plan",
+    "started_at": "2026-10-10T18:17:39Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T18:19:05Z",
-    "started_at": "2026-10-10T18:17:40Z"
+    "conclusion": "success",
+    "id": 114280581800,
+    "name": "browser-parity",
+    "started_at": "2026-10-10T18:17:40Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T18:17:55Z",
-    "started_at": "2026-10-10T18:17:40Z"
+    "conclusion": "success",
+    "id": 114280581807,
+    "name": "security",
+    "started_at": "2026-10-10T18:17:40Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T18:18:05Z",
-    "started_at": "2026-10-10T18:17:40Z"
+    "conclusion": "success",
+    "id": 114280581837,
+    "name": "package-distribution",
+    "started_at": "2026-10-10T18:17:40Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T18:18:01Z",
-    "started_at": "2026-10-10T18:17:40Z"
+    "conclusion": "success",
+    "id": 114280581855,
+    "name": "sbom",
+    "started_at": "2026-10-10T18:17:40Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T18:18:02Z",
-    "started_at": "2026-10-10T18:17:40Z"
+    "conclusion": "success",
+    "id": 114280581902,
+    "name": "wheel-preflight",
+    "started_at": "2026-10-10T18:17:40Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T18:18:01Z",
-    "started_at": "2026-10-10T18:17:40Z"
+    "conclusion": "success",
+    "id": 114280581917,
+    "name": "typecheck",
+    "started_at": "2026-10-10T18:17:40Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T18:19:13Z",
-    "started_at": "2026-10-10T18:17:40Z"
+    "conclusion": "success",
+    "id": 114280581954,
+    "name": "eager-gc",
+    "started_at": "2026-10-10T18:17:40Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T18:18:00Z",
-    "started_at": "2026-10-10T18:17:40Z"
+    "conclusion": "success",
+    "id": 114280581997,
+    "name": "dependency-audit",
+    "started_at": "2026-10-10T18:17:40Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T18:17:38Z",
-    "started_at": "2026-10-10T18:17:38Z"
+    "conclusion": "skipped",
+    "id": 114280582420,
+    "name": "coverage",
+    "started_at": "2026-10-10T18:17:38Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T18:33:44Z",
-    "started_at": "2026-10-10T18:17:54Z"
+    "conclusion": "success",
+    "id": 114280613836,
+    "name": "test (macos-15, 3.13)",
+    "started_at": "2026-10-10T18:17:54Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T18:42:26Z",
-    "started_at": "2026-10-10T18:17:50Z"
+    "conclusion": "success",
+    "id": 114280613847,
+    "name": "test (windows-latest, 3.12)",
+    "started_at": "2026-10-10T18:17:50Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T18:34:03Z",
-    "started_at": "2026-10-10T18:17:50Z"
+    "conclusion": "success",
+    "id": 114280613858,
+    "name": "test (ubuntu-latest, 3.12) + coverage",
+    "started_at": "2026-10-10T18:17:50Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T18:41:14Z",
-    "started_at": "2026-10-10T18:17:50Z"
+    "conclusion": "success",
+    "id": 114280613880,
+    "name": "test (windows-latest, 3.13)",
+    "started_at": "2026-10-10T18:17:50Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T18:33:53Z",
-    "started_at": "2026-10-10T18:17:50Z"
+    "conclusion": "success",
+    "id": 114280613884,
+    "name": "test (ubuntu-latest, 3.13)",
+    "started_at": "2026-10-10T18:17:50Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T18:50:42Z",
-    "started_at": "2026-10-10T18:32:32Z"
+    "conclusion": "success",
+    "id": 114280613890,
+    "name": "test (macos-26, 3.12)",
+    "started_at": "2026-10-10T18:32:32Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T18:32:39Z",
-    "started_at": "2026-10-10T18:17:58Z"
+    "conclusion": "success",
+    "id": 114280613894,
+    "name": "test (macos-15, 3.12)",
+    "started_at": "2026-10-10T18:17:58Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T18:32:26Z",
-    "started_at": "2026-10-10T18:18:05Z"
+    "conclusion": "success",
+    "id": 114280613895,
+    "name": "test (macos-26, 3.13)",
+    "started_at": "2026-10-10T18:18:05Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T18:34:03Z",
-    "started_at": "2026-10-10T18:18:03Z"
-   },
+    "conclusion": "success",
+    "id": 114280613905,
+    "name": "test (macos-15, 3.11)",
+    "started_at": "2026-10-10T18:18:03Z",
+    "status": "completed"
+   }
+  ],
+  "total_count": 24
+ },
+ "https://api.github.com/repos/aallan/vera/actions/runs/38075167040/jobs?per_page=20&page=2": {
+  "jobs": [
    {
     "completed_at": "2026-10-10T18:36:25Z",
-    "started_at": "2026-10-10T18:17:50Z"
+    "conclusion": "success",
+    "id": 114280613917,
+    "name": "test (ubuntu-latest, 3.11)",
+    "started_at": "2026-10-10T18:17:50Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T18:29:57Z",
-    "started_at": "2026-10-10T18:17:52Z"
+    "conclusion": "success",
+    "id": 114280613935,
+    "name": "test (ubuntu-24.04-arm, 3.12)",
+    "started_at": "2026-10-10T18:17:52Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T18:37:52Z",
-    "started_at": "2026-10-10T18:18:07Z"
+    "conclusion": "success",
+    "id": 114280613961,
+    "name": "test (macos-26, 3.11)",
+    "started_at": "2026-10-10T18:18:07Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T18:41:38Z",
-    "started_at": "2026-10-10T18:17:50Z"
+    "conclusion": "success",
+    "id": 114280613973,
+    "name": "test (windows-latest, 3.11)",
+    "started_at": "2026-10-10T18:17:50Z",
+    "status": "completed"
    }
   ],
   "total_count": 24
  },
- "https://api.github.com/repos/aallan/vera/actions/runs/38079564619/jobs?per_page=100&page=1": {
+ "https://api.github.com/repos/aallan/vera/actions/runs/38079564619/jobs?per_page=20&page=1": {
   "jobs": [
    {
     "completed_at": "2026-10-10T19:23:05Z",
-    "started_at": "2026-10-10T19:22:49Z"
+    "conclusion": "success",
+    "id": 114293490206,
+    "name": "dependency-audit",
+    "started_at": "2026-10-10T19:22:49Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T19:23:50Z",
-    "started_at": "2026-10-10T19:22:49Z"
+    "conclusion": "success",
+    "id": 114293490314,
+    "name": "browser-parity",
+    "started_at": "2026-10-10T19:22:49Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T19:23:15Z",
-    "started_at": "2026-10-10T19:22:50Z"
+    "conclusion": "success",
+    "id": 114293490327,
+    "name": "package-distribution",
+    "started_at": "2026-10-10T19:22:50Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T19:23:10Z",
-    "started_at": "2026-10-10T19:22:49Z"
+    "conclusion": "success",
+    "id": 114293490353,
+    "name": "wheel-preflight",
+    "started_at": "2026-10-10T19:22:49Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T19:23:00Z",
-    "started_at": "2026-10-10T19:22:49Z"
+    "conclusion": "success",
+    "id": 114293490365,
+    "name": "security",
+    "started_at": "2026-10-10T19:22:49Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T19:30:25Z",
-    "started_at": "2026-10-10T19:22:50Z"
+    "conclusion": "success",
+    "id": 114293490388,
+    "name": "lint",
+    "started_at": "2026-10-10T19:22:50Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T19:22:59Z",
-    "started_at": "2026-10-10T19:22:49Z"
+    "conclusion": "success",
+    "id": 114293490396,
+    "name": "plan",
+    "started_at": "2026-10-10T19:22:49Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T19:23:19Z",
-    "started_at": "2026-10-10T19:22:49Z"
+    "conclusion": "success",
+    "id": 114293490413,
+    "name": "typecheck",
+    "started_at": "2026-10-10T19:22:49Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T19:23:07Z",
-    "started_at": "2026-10-10T19:22:49Z"
+    "conclusion": "success",
+    "id": 114293490442,
+    "name": "sbom",
+    "started_at": "2026-10-10T19:22:49Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T19:23:49Z",
-    "started_at": "2026-10-10T19:22:49Z"
+    "conclusion": "success",
+    "id": 114293490452,
+    "name": "eager-gc",
+    "started_at": "2026-10-10T19:22:49Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T19:22:47Z",
-    "started_at": "2026-10-10T19:22:48Z"
+    "conclusion": "skipped",
+    "id": 114293491091,
+    "name": "coverage",
+    "started_at": "2026-10-10T19:22:48Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T19:44:57Z",
-    "started_at": "2026-10-10T19:23:02Z"
+    "conclusion": "success",
+    "id": 114293528509,
+    "name": "test (ubuntu-latest, 3.12) + coverage",
+    "started_at": "2026-10-10T19:23:02Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T19:41:28Z",
-    "started_at": "2026-10-10T19:23:06Z"
+    "conclusion": "success",
+    "id": 114293528535,
+    "name": "test (macos-26, 3.11)",
+    "started_at": "2026-10-10T19:23:06Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T19:39:42Z",
-    "started_at": "2026-10-10T19:23:09Z"
+    "conclusion": "success",
+    "id": 114293528547,
+    "name": "test (macos-26, 3.12)",
+    "started_at": "2026-10-10T19:23:09Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T19:36:34Z",
-    "started_at": "2026-10-10T19:23:07Z"
+    "conclusion": "success",
+    "id": 114293528557,
+    "name": "test (macos-26, 3.13)",
+    "started_at": "2026-10-10T19:23:07Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T19:36:47Z",
-    "started_at": "2026-10-10T19:23:02Z"
+    "conclusion": "success",
+    "id": 114293528558,
+    "name": "test (windows-latest, 3.11)",
+    "started_at": "2026-10-10T19:23:02Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T19:41:38Z",
-    "started_at": "2026-10-10T19:23:08Z"
+    "conclusion": "success",
+    "id": 114293528572,
+    "name": "test (macos-15, 3.12)",
+    "started_at": "2026-10-10T19:23:08Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T19:39:06Z",
-    "started_at": "2026-10-10T19:23:06Z"
+    "conclusion": "success",
+    "id": 114293528573,
+    "name": "test (macos-15, 3.13)",
+    "started_at": "2026-10-10T19:23:06Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T19:48:09Z",
-    "started_at": "2026-10-10T19:23:02Z"
+    "conclusion": "success",
+    "id": 114293528578,
+    "name": "test (windows-latest, 3.12)",
+    "started_at": "2026-10-10T19:23:02Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T19:38:34Z",
-    "started_at": "2026-10-10T19:23:02Z"
-   },
+    "conclusion": "success",
+    "id": 114293528589,
+    "name": "test (ubuntu-latest, 3.13)",
+    "started_at": "2026-10-10T19:23:02Z",
+    "status": "completed"
+   }
+  ],
+  "total_count": 24
+ },
+ "https://api.github.com/repos/aallan/vera/actions/runs/38079564619/jobs?per_page=20&page=2": {
+  "jobs": [
    {
     "completed_at": "2026-10-10T19:50:44Z",
-    "started_at": "2026-10-10T19:36:40Z"
+    "conclusion": "success",
+    "id": 114293528594,
+    "name": "test (macos-15, 3.11)",
+    "started_at": "2026-10-10T19:36:40Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T19:47:05Z",
-    "started_at": "2026-10-10T19:23:07Z"
+    "conclusion": "success",
+    "id": 114293528604,
+    "name": "test (windows-latest, 3.13)",
+    "started_at": "2026-10-10T19:23:07Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T19:34:40Z",
-    "started_at": "2026-10-10T19:23:04Z"
+    "conclusion": "success",
+    "id": 114293528605,
+    "name": "test (ubuntu-24.04-arm, 3.12)",
+    "started_at": "2026-10-10T19:23:04Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-10T19:43:01Z",
-    "started_at": "2026-10-10T19:23:02Z"
+    "conclusion": "success",
+    "id": 114293528672,
+    "name": "test (ubuntu-latest, 3.11)",
+    "started_at": "2026-10-10T19:23:02Z",
+    "status": "completed"
    }
   ],
   "total_count": 24
  },
- "https://api.github.com/repos/aallan/vera/actions/runs/38212999176/jobs?per_page=100&page=1": {
+ "https://api.github.com/repos/aallan/vera/actions/runs/38212999176/jobs?per_page=20&page=1": {
   "jobs": [
    {
     "completed_at": "2026-10-12T06:32:53Z",
-    "started_at": "2026-10-12T06:32:41Z"
+    "conclusion": "success",
+    "id": 114691301036,
+    "name": "plan",
+    "started_at": "2026-10-12T06:32:41Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-12T06:34:07Z",
-    "started_at": "2026-10-12T06:32:41Z"
+    "conclusion": "success",
+    "id": 114691301161,
+    "name": "browser-parity",
+    "started_at": "2026-10-12T06:32:41Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-12T06:32:58Z",
-    "started_at": "2026-10-12T06:32:41Z"
+    "conclusion": "success",
+    "id": 114691301177,
+    "name": "dependency-audit",
+    "started_at": "2026-10-12T06:32:41Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-12T06:33:02Z",
-    "started_at": "2026-10-12T06:32:41Z"
+    "conclusion": "success",
+    "id": 114691301184,
+    "name": "typecheck",
+    "started_at": "2026-10-12T06:32:41Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-12T06:37:01Z",
-    "started_at": "2026-10-12T06:32:41Z"
+    "conclusion": "success",
+    "id": 114691301196,
+    "name": "lint",
+    "started_at": "2026-10-12T06:32:41Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-12T06:33:07Z",
-    "started_at": "2026-10-12T06:32:41Z"
+    "conclusion": "success",
+    "id": 114691301209,
+    "name": "wheel-preflight",
+    "started_at": "2026-10-12T06:32:41Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-12T06:32:52Z",
-    "started_at": "2026-10-12T06:32:41Z"
+    "conclusion": "success",
+    "id": 114691301259,
+    "name": "security",
+    "started_at": "2026-10-12T06:32:41Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-12T06:33:04Z",
-    "started_at": "2026-10-12T06:32:41Z"
+    "conclusion": "success",
+    "id": 114691301273,
+    "name": "sbom",
+    "started_at": "2026-10-12T06:32:41Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-12T06:34:17Z",
-    "started_at": "2026-10-12T06:32:41Z"
+    "conclusion": "success",
+    "id": 114691301297,
+    "name": "eager-gc",
+    "started_at": "2026-10-12T06:32:41Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-12T06:33:07Z",
-    "started_at": "2026-10-12T06:32:41Z"
+    "conclusion": "success",
+    "id": 114691301336,
+    "name": "package-distribution",
+    "started_at": "2026-10-12T06:32:41Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-12T06:32:39Z",
-    "started_at": "2026-10-12T06:32:40Z"
+    "conclusion": "skipped",
+    "id": 114691302352,
+    "name": "coverage",
+    "started_at": "2026-10-12T06:32:40Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-12T06:49:48Z",
-    "started_at": "2026-10-12T06:33:00Z"
+    "conclusion": "success",
+    "id": 114691358306,
+    "name": "test (macos-15, 3.12)",
+    "started_at": "2026-10-12T06:33:00Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-12T06:44:58Z",
-    "started_at": "2026-10-12T06:32:57Z"
+    "conclusion": "success",
+    "id": 114691358320,
+    "name": "test (ubuntu-24.04-arm, 3.12)",
+    "started_at": "2026-10-12T06:32:57Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-12T06:58:28Z",
-    "started_at": "2026-10-12T06:32:55Z"
+    "conclusion": "success",
+    "id": 114691358323,
+    "name": "test (windows-latest, 3.11)",
+    "started_at": "2026-10-12T06:32:55Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-12T06:47:46Z",
-    "started_at": "2026-10-12T06:32:55Z"
+    "conclusion": "success",
+    "id": 114691358340,
+    "name": "test (ubuntu-latest, 3.11)",
+    "started_at": "2026-10-12T06:32:55Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-12T06:54:42Z",
-    "started_at": "2026-10-12T06:32:55Z"
+    "conclusion": "success",
+    "id": 114691358341,
+    "name": "test (ubuntu-latest, 3.13)",
+    "started_at": "2026-10-12T06:32:55Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-12T06:46:11Z",
-    "started_at": "2026-10-12T06:32:59Z"
+    "conclusion": "success",
+    "id": 114691358344,
+    "name": "test (macos-26, 3.12)",
+    "started_at": "2026-10-12T06:32:59Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-12T06:52:37Z",
-    "started_at": "2026-10-12T06:33:03Z"
+    "conclusion": "success",
+    "id": 114691358382,
+    "name": "test (macos-26, 3.11)",
+    "started_at": "2026-10-12T06:33:03Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-12T07:06:55Z",
-    "started_at": "2026-10-12T06:46:39Z"
+    "conclusion": "success",
+    "id": 114691358392,
+    "name": "test (macos-15, 3.13)",
+    "started_at": "2026-10-12T06:46:39Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-12T06:46:19Z",
-    "started_at": "2026-10-12T06:33:00Z"
-   },
+    "conclusion": "success",
+    "id": 114691358400,
+    "name": "test (macos-26, 3.13)",
+    "started_at": "2026-10-12T06:33:00Z",
+    "status": "completed"
+   }
+  ],
+  "total_count": 24
+ },
+ "https://api.github.com/repos/aallan/vera/actions/runs/38212999176/jobs?per_page=20&page=2": {
+  "jobs": [
    {
     "completed_at": "2026-10-12T06:49:47Z",
-    "started_at": "2026-10-12T06:32:56Z"
+    "conclusion": "success",
+    "id": 114691358403,
+    "name": "test (ubuntu-latest, 3.12) + coverage",
+    "started_at": "2026-10-12T06:32:56Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-12T06:57:09Z",
-    "started_at": "2026-10-12T06:32:55Z"
+    "conclusion": "success",
+    "id": 114691358410,
+    "name": "test (windows-latest, 3.13)",
+    "started_at": "2026-10-12T06:32:55Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-12T06:58:52Z",
-    "started_at": "2026-10-12T06:32:55Z"
+    "conclusion": "success",
+    "id": 114691358445,
+    "name": "test (windows-latest, 3.12)",
+    "started_at": "2026-10-12T06:32:55Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-12T06:51:29Z",
-    "started_at": "2026-10-12T06:33:05Z"
+    "conclusion": "success",
+    "id": 114691358464,
+    "name": "test (macos-15, 3.11)",
+    "started_at": "2026-10-12T06:33:05Z",
+    "status": "completed"
    }
   ],
   "total_count": 24
  },
- "https://api.github.com/repos/aallan/vera/actions/runs/38213914587/jobs?per_page=100&page=1": {
+ "https://api.github.com/repos/aallan/vera/actions/runs/38213914587/jobs?per_page=20&page=1": {
   "jobs": [
    {
     "completed_at": "2026-10-12T06:43:57Z",
-    "started_at": "2026-10-12T06:43:45Z"
+    "conclusion": "success",
+    "id": 114694100415,
+    "name": "security",
+    "started_at": "2026-10-12T06:43:45Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-12T06:44:17Z",
-    "started_at": "2026-10-12T06:43:53Z"
+    "conclusion": "failure",
+    "id": 114694100526,
+    "name": "lint",
+    "started_at": "2026-10-12T06:43:53Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-12T06:44:16Z",
-    "started_at": "2026-10-12T06:43:48Z"
+    "conclusion": "success",
+    "id": 114694100565,
+    "name": "typecheck",
+    "started_at": "2026-10-12T06:43:48Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-12T06:44:10Z",
-    "started_at": "2026-10-12T06:43:51Z"
+    "conclusion": "success",
+    "id": 114694100571,
+    "name": "dependency-audit",
+    "started_at": "2026-10-12T06:43:51Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-12T06:44:20Z",
-    "started_at": "2026-10-12T06:44:10Z"
+    "conclusion": "success",
+    "id": 114694100602,
+    "name": "plan",
+    "started_at": "2026-10-12T06:44:10Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-12T06:45:12Z",
-    "started_at": "2026-10-12T06:44:17Z"
+    "conclusion": "success",
+    "id": 114694100603,
+    "name": "browser-parity",
+    "started_at": "2026-10-12T06:44:17Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-12T06:44:45Z",
-    "started_at": "2026-10-12T06:44:19Z"
+    "conclusion": "success",
+    "id": 114694100605,
+    "name": "wheel-preflight",
+    "started_at": "2026-10-12T06:44:19Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-12T06:44:15Z",
-    "started_at": "2026-10-12T06:43:51Z"
+    "conclusion": "success",
+    "id": 114694100635,
+    "name": "package-distribution",
+    "started_at": "2026-10-12T06:43:51Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-12T06:44:31Z",
-    "started_at": "2026-10-12T06:44:12Z"
+    "conclusion": "success",
+    "id": 114694100643,
+    "name": "sbom",
+    "started_at": "2026-10-12T06:44:12Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-12T06:45:27Z",
-    "started_at": "2026-10-12T06:44:21Z"
+    "conclusion": "success",
+    "id": 114694100766,
+    "name": "eager-gc",
+    "started_at": "2026-10-12T06:44:21Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-12T06:43:17Z",
-    "started_at": "2026-10-12T06:43:17Z"
+    "conclusion": "skipped",
+    "id": 114694101485,
+    "name": "coverage",
+    "started_at": "2026-10-12T06:43:17Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-12T06:55:33Z",
-    "started_at": "2026-10-12T06:44:33Z"
+    "conclusion": "success",
+    "id": 114694377245,
+    "name": "test (windows-latest, 3.12, shard 1/2)",
+    "started_at": "2026-10-12T06:44:33Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-12T06:52:50Z",
-    "started_at": "2026-10-12T06:45:14Z"
+    "conclusion": "success",
+    "id": 114694377252,
+    "name": "test (ubuntu-latest, 3.12, shard 1/3)",
+    "started_at": "2026-10-12T06:45:14Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-12T07:00:37Z",
-    "started_at": "2026-10-12T06:44:47Z"
+    "conclusion": "success",
+    "id": 114694377265,
+    "name": "test (windows-latest, 3.12, shard 2/2)",
+    "started_at": "2026-10-12T06:44:47Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-12T06:54:33Z",
-    "started_at": "2026-10-12T06:46:13Z"
+    "conclusion": "success",
+    "id": 114694377337,
+    "name": "test (ubuntu-latest, 3.12, shard 3/3)",
+    "started_at": "2026-10-12T06:46:13Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-12T06:57:19Z",
-    "started_at": "2026-10-12T06:46:21Z"
+    "conclusion": "success",
+    "id": 114694377369,
+    "name": "test (ubuntu-latest, 3.12, shard 2/3)",
+    "started_at": "2026-10-12T06:46:21Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-12T06:47:52Z",
-    "started_at": "2026-10-12T06:47:47Z"
+    "conclusion": "success",
+    "id": 114694377811,
+    "name": "matrix-gate",
+    "started_at": "2026-10-12T06:47:47Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-12T06:44:20Z",
-    "started_at": "2026-10-12T06:44:20Z"
+    "conclusion": "skipped",
+    "id": 114694378352,
+    "name": "test (${{ matrix.os }}, ${{ matrix.python-version }})",
+    "started_at": "2026-10-12T06:44:20Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-12T06:44:20Z",
-    "started_at": "2026-10-12T06:44:20Z"
+    "conclusion": "skipped",
+    "id": 114694378927,
+    "name": "matrix-issue",
+    "started_at": "2026-10-12T06:44:20Z",
+    "status": "completed"
    }
   ],
   "total_count": 19
  },
- "https://api.github.com/repos/aallan/vera/actions/runs/38217520949/jobs?per_page=100&page=1": {
+ "https://api.github.com/repos/aallan/vera/actions/runs/38217520949/jobs?per_page=20&page=1": {
   "jobs": [
    {
     "completed_at": "2026-10-12T07:25:00Z",
-    "started_at": "2026-10-12T07:24:49Z"
+    "conclusion": "success",
+    "id": 114705784220,
+    "name": "plan",
+    "started_at": "2026-10-12T07:24:49Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-12T07:25:30Z",
-    "started_at": "2026-10-12T07:25:02Z"
+    "conclusion": "success",
+    "id": 114705784540,
+    "name": "typecheck",
+    "started_at": "2026-10-12T07:25:02Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-12T07:27:02Z",
-    "started_at": "2026-10-12T07:26:01Z"
+    "conclusion": "success",
+    "id": 114705784594,
+    "name": "eager-gc",
+    "started_at": "2026-10-12T07:26:01Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-12T07:27:02Z",
-    "started_at": "2026-10-12T07:26:30Z"
+    "conclusion": "success",
+    "id": 114705784628,
+    "name": "package-distribution",
+    "started_at": "2026-10-12T07:26:30Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-12T07:27:43Z",
-    "started_at": "2026-10-12T07:27:27Z"
+    "conclusion": "success",
+    "id": 114705784678,
+    "name": "dependency-audit",
+    "started_at": "2026-10-12T07:27:27Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-12T07:27:26Z",
-    "started_at": "2026-10-12T07:27:04Z"
+    "conclusion": "success",
+    "id": 114705784700,
+    "name": "wheel-preflight",
+    "started_at": "2026-10-12T07:27:04Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-12T07:26:28Z",
-    "started_at": "2026-10-12T07:26:12Z"
+    "conclusion": "success",
+    "id": 114705784714,
+    "name": "security",
+    "started_at": "2026-10-12T07:26:12Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-12T07:26:10Z",
-    "started_at": "2026-10-12T07:24:55Z"
+    "conclusion": "success",
+    "id": 114705784726,
+    "name": "browser-parity",
+    "started_at": "2026-10-12T07:24:55Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-12T07:32:50Z",
-    "started_at": "2026-10-12T07:27:30Z"
+    "conclusion": "success",
+    "id": 114705784753,
+    "name": "lint",
+    "started_at": "2026-10-12T07:27:30Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-12T07:27:28Z",
-    "started_at": "2026-10-12T07:27:04Z"
+    "conclusion": "success",
+    "id": 114705784817,
+    "name": "sbom",
+    "started_at": "2026-10-12T07:27:04Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-12T07:24:35Z",
-    "started_at": "2026-10-12T07:24:35Z"
+    "conclusion": "skipped",
+    "id": 114705786060,
+    "name": "coverage",
+    "started_at": "2026-10-12T07:24:35Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-12T08:02:39Z",
-    "started_at": "2026-10-12T07:41:09Z"
+    "conclusion": "success",
+    "id": 114705910103,
+    "name": "test (macos-26, 3.11)",
+    "started_at": "2026-10-12T07:41:09Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-12T07:46:35Z",
-    "started_at": "2026-10-12T07:27:55Z"
+    "conclusion": "success",
+    "id": 114705910153,
+    "name": "test (ubuntu-latest, 3.11)",
+    "started_at": "2026-10-12T07:27:55Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-12T07:44:31Z",
-    "started_at": "2026-10-12T07:25:25Z"
+    "conclusion": "success",
+    "id": 114705910165,
+    "name": "test (macos-15, 3.13)",
+    "started_at": "2026-10-12T07:25:25Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-12T07:59:25Z",
-    "started_at": "2026-10-12T07:41:20Z"
+    "conclusion": "success",
+    "id": 114705910167,
+    "name": "test (macos-15, 3.11)",
+    "started_at": "2026-10-12T07:41:20Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-12T07:49:58Z",
-    "started_at": "2026-10-12T07:28:21Z"
+    "conclusion": "success",
+    "id": 114705910220,
+    "name": "test (ubuntu-latest, 3.13)",
+    "started_at": "2026-10-12T07:28:21Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-12T07:51:17Z",
-    "started_at": "2026-10-12T07:29:05Z"
+    "conclusion": "success",
+    "id": 114705910256,
+    "name": "test (ubuntu-latest, 3.12) + coverage",
+    "started_at": "2026-10-12T07:29:05Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-12T07:52:01Z",
-    "started_at": "2026-10-12T07:27:44Z"
+    "conclusion": "success",
+    "id": 114705910269,
+    "name": "test (windows-latest, 3.13)",
+    "started_at": "2026-10-12T07:27:44Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-12T07:37:39Z",
-    "started_at": "2026-10-12T07:25:34Z"
+    "conclusion": "success",
+    "id": 114705910271,
+    "name": "test (ubuntu-24.04-arm, 3.12)",
+    "started_at": "2026-10-12T07:25:34Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-12T07:59:10Z",
-    "started_at": "2026-10-12T07:41:24Z"
-   },
-   {
-    "completed_at": "2026-10-12T07:54:40Z",
-    "started_at": "2026-10-12T07:31:09Z"
-   },
-   {
-    "completed_at": "2026-10-12T07:57:20Z",
-    "started_at": "2026-10-12T07:32:52Z"
-   },
-   {
-    "completed_at": "2026-10-12T08:03:11Z",
-    "started_at": "2026-10-12T07:41:26Z"
-   },
-   {
-    "completed_at": "2026-10-12T08:09:45Z",
-    "started_at": "2026-10-12T07:50:06Z"
+    "conclusion": "success",
+    "id": 114705910284,
+    "name": "test (macos-26, 3.13)",
+    "started_at": "2026-10-12T07:41:24Z",
+    "status": "completed"
    }
   ],
   "total_count": 24
  },
- "https://api.github.com/repos/aallan/vera/actions/runs/38219225477/jobs?per_page=100&page=1": {
+ "https://api.github.com/repos/aallan/vera/actions/runs/38217520949/jobs?per_page=20&page=2": {
+  "jobs": [
+   {
+    "completed_at": "2026-10-12T07:54:40Z",
+    "conclusion": "success",
+    "id": 114705910301,
+    "name": "test (windows-latest, 3.11)",
+    "started_at": "2026-10-12T07:31:09Z",
+    "status": "completed"
+   },
+   {
+    "completed_at": "2026-10-12T07:57:20Z",
+    "conclusion": "success",
+    "id": 114705910344,
+    "name": "test (windows-latest, 3.12)",
+    "started_at": "2026-10-12T07:32:52Z",
+    "status": "completed"
+   },
+   {
+    "completed_at": "2026-10-12T08:03:11Z",
+    "conclusion": "success",
+    "id": 114705910349,
+    "name": "test (macos-15, 3.12)",
+    "started_at": "2026-10-12T07:41:26Z",
+    "status": "completed"
+   },
+   {
+    "completed_at": "2026-10-12T08:09:45Z",
+    "conclusion": "success",
+    "id": 114705910397,
+    "name": "test (macos-26, 3.12)",
+    "started_at": "2026-10-12T07:50:06Z",
+    "status": "completed"
+   }
+  ],
+  "total_count": 24
+ },
+ "https://api.github.com/repos/aallan/vera/actions/runs/38219225477/jobs?per_page=20&page=1": {
   "jobs": [
    {
     "completed_at": "2026-10-12T07:43:31Z",
-    "started_at": "2026-10-12T07:43:03Z"
+    "conclusion": "success",
+    "id": 114711310790,
+    "name": "typecheck",
+    "started_at": "2026-10-12T07:43:03Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-12T07:43:03Z",
-    "started_at": "2026-10-12T07:42:50Z"
+    "conclusion": "success",
+    "id": 114711310940,
+    "name": "plan",
+    "started_at": "2026-10-12T07:42:50Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-12T07:47:58Z",
-    "started_at": "2026-10-12T07:44:47Z"
+    "conclusion": "success",
+    "id": 114711310947,
+    "name": "lint",
+    "started_at": "2026-10-12T07:44:47Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-12T07:44:45Z",
-    "started_at": "2026-10-12T07:44:26Z"
+    "conclusion": "success",
+    "id": 114711311011,
+    "name": "sbom",
+    "started_at": "2026-10-12T07:44:26Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-12T07:44:25Z",
-    "started_at": "2026-10-12T07:44:13Z"
+    "conclusion": "success",
+    "id": 114711311014,
+    "name": "security",
+    "started_at": "2026-10-12T07:44:13Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-12T07:44:12Z",
-    "started_at": "2026-10-12T07:43:51Z"
+    "conclusion": "success",
+    "id": 114711311018,
+    "name": "package-distribution",
+    "started_at": "2026-10-12T07:43:51Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-12T07:48:39Z",
-    "started_at": "2026-10-12T07:48:21Z"
+    "conclusion": "success",
+    "id": 114711311142,
+    "name": "dependency-audit",
+    "started_at": "2026-10-12T07:48:21Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-12T07:49:05Z",
-    "started_at": "2026-10-12T07:47:59Z"
+    "conclusion": "success",
+    "id": 114711311209,
+    "name": "eager-gc",
+    "started_at": "2026-10-12T07:47:59Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-12T07:49:05Z",
-    "started_at": "2026-10-12T07:48:40Z"
+    "conclusion": "success",
+    "id": 114711311362,
+    "name": "wheel-preflight",
+    "started_at": "2026-10-12T07:48:40Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-12T07:48:19Z",
-    "started_at": "2026-10-12T07:47:20Z"
+    "conclusion": "success",
+    "id": 114711311371,
+    "name": "browser-parity",
+    "started_at": "2026-10-12T07:47:20Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-12T07:42:42Z",
-    "started_at": "2026-10-12T07:42:43Z"
+    "conclusion": "skipped",
+    "id": 114711312247,
+    "name": "coverage",
+    "started_at": "2026-10-12T07:42:43Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-12T07:58:04Z",
-    "started_at": "2026-10-12T07:46:37Z"
+    "conclusion": "success",
+    "id": 114711415616,
+    "name": "test (windows-latest, 3.12, shard 2/2)",
+    "started_at": "2026-10-12T07:46:37Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-12T07:57:36Z",
-    "started_at": "2026-10-12T07:49:53Z"
+    "conclusion": "success",
+    "id": 114711415645,
+    "name": "test (ubuntu-latest, 3.12, shard 1/3)",
+    "started_at": "2026-10-12T07:49:53Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-12T07:58:42Z",
-    "started_at": "2026-10-12T07:49:06Z"
+    "conclusion": "success",
+    "id": 114711415671,
+    "name": "test (ubuntu-latest, 3.12, shard 2/3)",
+    "started_at": "2026-10-12T07:49:06Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-12T08:01:14Z",
-    "started_at": "2026-10-12T07:49:07Z"
+    "conclusion": "success",
+    "id": 114711415674,
+    "name": "test (windows-latest, 3.12, shard 1/2)",
+    "started_at": "2026-10-12T07:49:07Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-12T07:57:37Z",
-    "started_at": "2026-10-12T07:49:56Z"
+    "conclusion": "success",
+    "id": 114711415714,
+    "name": "test (ubuntu-latest, 3.12, shard 3/3)",
+    "started_at": "2026-10-12T07:49:56Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-12T07:50:07Z",
-    "started_at": "2026-10-12T07:50:00Z"
+    "conclusion": "success",
+    "id": 114711416132,
+    "name": "matrix-gate",
+    "started_at": "2026-10-12T07:50:00Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-12T07:43:03Z",
-    "started_at": "2026-10-12T07:43:04Z"
+    "conclusion": "skipped",
+    "id": 114711417135,
+    "name": "test (${{ matrix.os }}, ${{ matrix.python-version }})",
+    "started_at": "2026-10-12T07:43:04Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-12T07:43:03Z",
-    "started_at": "2026-10-12T07:43:04Z"
+    "conclusion": "skipped",
+    "id": 114711417384,
+    "name": "matrix-issue",
+    "started_at": "2026-10-12T07:43:04Z",
+    "status": "completed"
    }
   ],
   "total_count": 19
  },
- "https://api.github.com/repos/aallan/vera/actions/runs/38222201736/jobs?per_page=100&page=1": {
+ "https://api.github.com/repos/aallan/vera/actions/runs/38222201736/jobs?per_page=20&page=1": {
   "jobs": [
    {
     "completed_at": "2026-10-12T08:13:22Z",
-    "started_at": "2026-10-12T08:12:52Z"
+    "conclusion": "success",
+    "id": 114720904144,
+    "name": "typecheck",
+    "started_at": "2026-10-12T08:12:52Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-12T08:13:10Z",
-    "started_at": "2026-10-12T08:12:52Z"
+    "conclusion": "success",
+    "id": 114720904271,
+    "name": "dependency-audit",
+    "started_at": "2026-10-12T08:12:52Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-12T08:14:32Z",
-    "started_at": "2026-10-12T08:12:53Z"
+    "conclusion": "success",
+    "id": 114720904292,
+    "name": "eager-gc",
+    "started_at": "2026-10-12T08:12:53Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-12T08:14:17Z",
-    "started_at": "2026-10-12T08:12:59Z"
+    "conclusion": "success",
+    "id": 114720904380,
+    "name": "browser-parity",
+    "started_at": "2026-10-12T08:12:59Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-12T08:18:08Z",
-    "started_at": "2026-10-12T08:12:52Z"
+    "conclusion": "success",
+    "id": 114720904411,
+    "name": "lint",
+    "started_at": "2026-10-12T08:12:52Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-12T08:13:14Z",
-    "started_at": "2026-10-12T08:12:52Z"
+    "conclusion": "success",
+    "id": 114720904462,
+    "name": "sbom",
+    "started_at": "2026-10-12T08:12:52Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-12T08:13:33Z",
-    "started_at": "2026-10-12T08:13:09Z"
+    "conclusion": "success",
+    "id": 114720904490,
+    "name": "package-distribution",
+    "started_at": "2026-10-12T08:13:09Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-12T08:13:07Z",
-    "started_at": "2026-10-12T08:12:52Z"
+    "conclusion": "success",
+    "id": 114720904523,
+    "name": "security",
+    "started_at": "2026-10-12T08:12:52Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-12T08:13:13Z",
-    "started_at": "2026-10-12T08:12:53Z"
+    "conclusion": "success",
+    "id": 114720904549,
+    "name": "wheel-preflight",
+    "started_at": "2026-10-12T08:12:53Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-12T08:13:25Z",
-    "started_at": "2026-10-12T08:13:12Z"
+    "conclusion": "success",
+    "id": 114720904576,
+    "name": "plan",
+    "started_at": "2026-10-12T08:13:12Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-12T08:12:50Z",
-    "started_at": "2026-10-12T08:12:50Z"
+    "conclusion": "skipped",
+    "id": 114720905481,
+    "name": "coverage",
+    "started_at": "2026-10-12T08:12:50Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-12T08:25:24Z",
-    "started_at": "2026-10-12T08:13:27Z"
+    "conclusion": "success",
+    "id": 114721097407,
+    "name": "test (windows-latest, 3.12, shard 1/2)",
+    "started_at": "2026-10-12T08:13:27Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-12T08:23:10Z",
-    "started_at": "2026-10-12T08:13:28Z"
+    "conclusion": "success",
+    "id": 114721097415,
+    "name": "test (ubuntu-latest, 3.12, shard 2/3)",
+    "started_at": "2026-10-12T08:13:28Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-12T08:21:09Z",
-    "started_at": "2026-10-12T08:13:27Z"
+    "conclusion": "success",
+    "id": 114721097424,
+    "name": "test (ubuntu-latest, 3.12, shard 1/3)",
+    "started_at": "2026-10-12T08:13:27Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-12T08:27:45Z",
-    "started_at": "2026-10-12T08:13:28Z"
+    "conclusion": "success",
+    "id": 114721097453,
+    "name": "test (windows-latest, 3.12, shard 2/2)",
+    "started_at": "2026-10-12T08:13:28Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-12T08:19:35Z",
-    "started_at": "2026-10-12T08:13:30Z"
+    "conclusion": "success",
+    "id": 114721097492,
+    "name": "test (ubuntu-latest, 3.12, shard 3/3)",
+    "started_at": "2026-10-12T08:13:30Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-12T08:13:39Z",
-    "started_at": "2026-10-12T08:13:34Z"
+    "conclusion": "success",
+    "id": 114721097944,
+    "name": "matrix-gate",
+    "started_at": "2026-10-12T08:13:34Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-12T08:13:25Z",
-    "started_at": "2026-10-12T08:13:26Z"
+    "conclusion": "skipped",
+    "id": 114721098390,
+    "name": "test (${{ matrix.os }}, ${{ matrix.python-version }})",
+    "started_at": "2026-10-12T08:13:26Z",
+    "status": "completed"
    },
    {
     "completed_at": "2026-10-12T08:13:26Z",
-    "started_at": "2026-10-12T08:13:26Z"
+    "conclusion": "skipped",
+    "id": 114721100379,
+    "name": "matrix-issue",
+    "started_at": "2026-10-12T08:13:26Z",
+    "status": "completed"
    }
   ],
   "total_count": 19

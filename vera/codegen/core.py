@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING
 
 import wasmtime
 
-from vera import ast, naming
+from vera import ast, command_errors, naming
 from vera.binding import source_name, symbol
 from vera.codegen.api import CompileResult
 from vera.codegen.memory import ConstructorLayout
@@ -585,6 +585,12 @@ class CodeGenerator(
         # dropped" from "this entry was never written" instead of silently
         # substituting whatever export happens to be first.
         self._dropped_fn_diags: dict[str, Diagnostic | None] = {}
+        # #2112: each public function whose row leaves a State cell
+        # unhandled -> the refusal to run it (`_is_exported`).
+        self._unhandled_state_fns: dict[str, Diagnostic] = {}
+        # The two together, narrowed to what the user can ask to run
+        # (`_user_dropped_fns`): `CompileResult.dropped_fns`.
+        self._dropped_fns: dict[str, Diagnostic | None] = {}
         # #1185: WAT names of functions whose closure lift rolled back —
         # the blame chain for orphaned `call_indirect` carriers when the
         # table is suppressed (see `_drop_dangling_callers`).
@@ -1777,9 +1783,9 @@ class CodeGenerator(
         GLOBAL INFRASTRUCTURE is a member of every namespace, and is derived
         rather than snapshotted: any registered layout that NO namespace
         declares.  The ``_register_builtin_adts`` set (``Option``, ``Result``,
-        ``Tuple``, …) is only half of it — ``Json``, ``HtmlNode``, ``Request``
-        and ``Response`` are registered by the PRELUDE injection in Pass 1.2,
-        after ``_register_modules`` computes these sets in Pass 0.5, so a
+        ``Tuple``, …) is only half of it — ``Json``, ``HtmlNode``, ``MdInline``,
+        ``MdBlock``, ``Request`` and ``Response`` are registered by the
+        PRELUDE injection in Pass 1.2, after ``_register_modules`` computes these sets in Pass 0.5, so a
         snapshot taken there necessarily misses them (the checker's
         ``TypeEnv`` carries all of them from the start, so the miss was an
         asymmetry between the two sides' notions of "builtin").  Subtracting
@@ -1793,9 +1799,10 @@ class CodeGenerator(
           ``_register_builtin_adts`` (``Option``, ``Result``, ``Tuple``, …).
         - :func:`~vera.prelude.prelude_adt_names` — every ADT the PRELUDE
           can provide, which is the half the snapshot cannot hold: ``Json``,
-          ``HtmlNode``, ``Decimal``, ``Request`` and ``Response`` register in
-          Pass 1.2, after this membership is computed, while the checker's ``TypeEnv``
-          carries the name in every namespace unconditionally.
+          ``HtmlNode``, ``MdInline``, ``MdBlock``, ``Decimal``, ``Request``
+          and ``Response`` register in Pass 1.2, after this membership is
+          computed, while the checker's ``TypeEnv`` carries the name in every
+          namespace unconditionally.
 
         Naming a prelude ADT the program never demanded is inert, so this
         floor does not condition on demand where the checker does not: no
@@ -2033,13 +2040,23 @@ class CodeGenerator(
         must never reach the reader (the name is a WASM detail, not a
         spelling the user is asked to know).  The compiler has four exits
         and a diagnostic can be appended from any pass along the way, so the
-        strip is done ONCE here, over the whole stream, rather than at each
-        of the dozens of appends.
+        strip is one pass over every diagnostic (`_spell_diagnostics`),
+        rather than at each of the dozens of appends.  It runs here, and
+        before the module is assembled, whose record of unexported functions
+        holds the text of some of them (#2112).
         """
         result = self._compile_program(self._typed.program)
-        self._unmangle_fn_names(result.diagnostics)
+        self._spell_diagnostics()
         result.fn_display_names = dict(self._fn_display_names)
         return result
+
+    def _spell_diagnostics(self) -> None:
+        """Spell every diagnostic code generation holds as a reader writes
+        it: the stream, and the refusals to run a function, which are in it
+        nowhere (`_is_exported`).  A text with no link name is left alone,
+        so a second run changes nothing."""
+        self._unmangle_fn_names(
+            [*self.diagnostics, *self._unhandled_state_fns.values()])
 
     def _unmangle_fn_names(self, diagnostics: list[Diagnostic]) -> None:
         """Spell every link name in *diagnostics* as it is declared (#1694):
@@ -2284,9 +2301,8 @@ class CodeGenerator(
         # #305: Pass-1 signatures for USER fns whose params/return
         # reference prelude ADTs (Request/Response/Json/HtmlNode) were
         # computed before the prelude registered those layouts, so they
-        # recorded "unsupported" — leaving fn_param_types stale even
-        # though the function compiles fine in Pass 2 (the serve
-        # driver's handler validation reads fn_param_types).
+        # recorded "unsupported", though the function compiles fine in
+        # Pass 2.
         # Re-register exactly those now that the layouts exist
         # (_register_fn is overwrite-idempotent).
         for tld in program.declarations:
@@ -2419,9 +2435,12 @@ class CodeGenerator(
 
         # Build visibility map for export gating
         fn_visibility: dict[str, str] = {}
+        generic_fns: set[str] = set()
         for tld in program.declarations:
             if isinstance(tld.decl, ast.FnDecl):
                 fn_visibility[tld.decl.name] = tld.visibility or "private"
+                if tld.decl.forall_vars:
+                    generic_fns.add(tld.decl.name)
 
         # Generic bases with REGISTERED clones (Pass 1.5) — gates the dead
         # T-unused-template emission in the where-fn sweep below (PR #1013
@@ -2441,7 +2460,7 @@ class CodeGenerator(
         for tld in program.declarations:
             decl = tld.decl
             if isinstance(decl, ast.FnDecl):
-                is_public = tld.visibility == "public"
+                is_public = self._is_exported(decl, tld.visibility)
                 # #1316: a PRELUDE-injected declaration sits in this list but
                 # was written in the prelude's namespace, so its body compiles
                 # against the prelude's aliases and data types — the same
@@ -2511,6 +2530,7 @@ class CodeGenerator(
         # preserving the diagnostic surface for genuinely-broken
         # generics whose clones all fail.
         compiled_mono_bases: set[str] = set()
+        public_clones: list[str] = []
         for mdecl in mono_decls:
             # #1014: strip ONE ``$<TypeArgs>`` suffix, keeping the full base —
             # a parent-qualified helper clone (``a$where$g$Int``) must gate its
@@ -2520,7 +2540,10 @@ class CodeGenerator(
             # visibility.  Mangled type args never contain ``$``, so one
             # rsplit is exact.
             orig_name = mdecl.name.rsplit("$", 1)[0]
-            is_public = fn_visibility.get(orig_name) == "public"
+            visibility = fn_visibility.get(orig_name)
+            is_public = self._is_exported(mdecl, visibility)
+            if visibility == "public":
+                public_clones.append(mdecl.name)
             # #998: a clone of an IMPORTED generic is the module's own code —
             # compile it against that module's span tables (or, absent tables,
             # the #986 suppressed lookups), exactly like Pass 2.5/2.6 bodies.
@@ -2756,6 +2779,16 @@ class CodeGenerator(
                 self._needs_alloc = True
                 break
 
+        # #2112: every public function the module does not export, with the
+        # reason: the one record `CompileResult.dropped_fns` publishes and
+        # the module's own `UNEXPORTED_SECTION` is written from, so the text
+        # is the reader's before either takes it.
+        self._spell_diagnostics()
+        self._dropped_fns = self._user_dropped_fns(
+            exports, [*(name for name, visibility in fn_visibility.items()
+                        if visibility == "public"
+                        and name not in generic_fns), *public_clones])
+
         # Assemble the module
         wat = self._assemble_module(
             self._resolve_closure_indices(functions_wat))
@@ -2804,20 +2837,18 @@ class CodeGenerator(
                 diagnostics=self.diagnostics,
             )
 
-        fn_param_types = {
-            name: [t for t in params if t is not None]
-            for name, (params, _) in self._fn_sigs.items()
-        }
-        fn_param_nat = {
-            name: [bool(nat) for t, nat in zip(
-                params, self._fn_nat_params.get(name, ())) if t is not None]
-            for name, (params, _) in self._fn_sigs.items()
-        }
-        fn_param_byte = {
-            name: [bool(byte) for t, byte in zip(
-                params, self._fn_byte_params.get(name, ())) if t is not None]
-            for name, (params, _) in self._fn_sigs.items()
-        }
+        # Each exported function's parameter types, off the typed program: a
+        # clone's are its template's at its instance.
+        fn_params: dict[str, tuple[Type, ...]] = {}
+        for fn in (*(tld.decl for tld in program.declarations), *mono_decls):
+            if isinstance(fn, ast.FnDecl) and fn.name in exports:
+                types = [self._typed.semantic_type(p) for p in fn.params]
+                known = tuple(t for t in types if t is not None)
+                if len(known) != len(types):
+                    raise CodegenInvariantError(
+                        f"the typed program has no type for a parameter of "
+                        f"the exported function '{fn.name}'")
+                fn_params[fn.name] = known
         # Collect functions whose Vera return type resolves to `String`
         # so `execute()` can decode their (ptr, len) pair back into a
         # str.  Walks the AST rather than using `_fn_sigs` because
@@ -2830,15 +2861,12 @@ class CodeGenerator(
             if isinstance(decl, ast.FnDecl):
                 if self._return_type_is_string(decl.return_type):
                     fn_string_returns.add(decl.name)
-        dropped_fns = self._user_dropped_fns(program, exports)
         return CompileResult(
             wat=wat,
             wasm_bytes=bytes(wasm_bytes),
             exports=exports,
             diagnostics=self.diagnostics,
-            fn_param_types=fn_param_types,
-            fn_param_nat=fn_param_nat,
-            fn_param_byte=fn_param_byte,
+            fn_params=fn_params,
             fn_string_returns=fn_string_returns,
             handler=self._typed.handler,
             adt_layouts={
@@ -2847,15 +2875,41 @@ class CodeGenerator(
             },
             fn_source_map=dict(self._fn_source_map),
             prelude_fn_names=set(self._prelude_fn_names),
-            dropped_fns=dropped_fns,
+            dropped_fns=self._dropped_fns,
+            private_fns={name for name, visibility in fn_visibility.items()
+                         if visibility != "public"
+                         and name not in self._prelude_fn_names},
             emitted_checks=emitted_checks,
             unguarded_return_leaves=list(self._unguarded_return_leaves),
         )
 
+    def _is_exported(self, decl: ast.FnDecl, visibility: str | None) -> bool:
+        """Whether the module exports *decl*: THE decision of what can be run
+        from outside the program, which every front end reads (#2112).
+
+        A public function is exported unless its row leaves a ``State<T>``
+        cell unhandled: no handler has written such a cell's first value when
+        a host makes the call.  The function is compiled all the same, since
+        the program calls it under a handler, and the reason it has no export
+        is kept for `CompileResult.dropped_fns`.
+        """
+        if visibility != "public":
+            return False
+        refusal = command_errors.unhandled_state(
+            decl, locate_at(self.file, self.source, decl.span))
+        if refusal is None:
+            return True
+        self._unhandled_state_fns[decl.name] = refusal
+        return False
+
     def _user_dropped_fns(
-        self, program: ast.Program, exports: list[str],
+        self, exports: list[str], public: list[str],
     ) -> dict[str, Diagnostic | None]:
-        """USER-declared top-level functions absent from the module (#1183).
+        """The functions of *public*, the program's own and the instances of
+        its generic ones, that the module does not export (#1183): code
+        generation dropped the function, or it leaves a ``State<T>`` cell
+        unhandled (`_is_exported`).  A private function is never one: that
+        it is private is why no host calls it (#2112).
 
         ``_dropped_fn_diags`` is the raw codegen bookkeeping: it also holds
         prelude injections and ``forall`` templates, both of which are
@@ -2878,16 +2932,12 @@ class CodeGenerator(
         surviving = {id(d) for d in self.diagnostics}
         exported = set(exports)
         dropped: dict[str, Diagnostic | None] = {}
-        for tld in program.declarations:
-            decl = tld.decl
-            if not isinstance(decl, ast.FnDecl):
-                continue
-            name = decl.name
-            if decl.forall_vars:
-                continue
+        for name in public:
             if name in exported or name in self._prelude_fn_names:
                 continue
             if name not in self._dropped_fn_diags:
+                if name in self._unhandled_state_fns:
+                    dropped[name] = self._unhandled_state_fns[name]
                 continue
             diag = self._dropped_fn_diags[name]
             if diag is not None and id(diag) not in surviving:

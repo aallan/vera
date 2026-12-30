@@ -202,7 +202,7 @@ class CrossModuleMixin:
         #
         # Pre-register builtin ADTs so the harvest below can tell them from a
         # module's.  Every CodeGenerator registers Option, Result, Ordering,
-        # UrlParts, Tuple, MdInline, MdBlock, etc. via _register_builtin_adts()
+        # UrlParts and Tuple via _register_builtin_adts()
         # — they are global infrastructure, not owned by any particular module.
         # The call writes `_adt_layouts` and nothing else, and is idempotent.
         self._register_builtin_adts()
@@ -521,8 +521,8 @@ class CrossModuleMixin:
         (:func:`vera.prelude.prelude_adt_names`, the floor
         ``_adt_members_in_scope`` completes membership with).  The entry
         file registers the demand-injected ones (``Json``, ``HtmlNode``,
-        ``Request``, ``Response``) at Pass 1.2 and re-measures its own
-        signatures that named them; a module's are measured here, before
+        ``MdInline``, ``MdBlock``, ``Request``, ``Response``) at Pass 1.2 and
+        re-measures its own signatures that named them; a module's are measured here, before
         that, so without them ``mk(@Int -> @Json)`` registered as
         ``unsupported`` and a direct match on the call dropped the function
         (PR #1508 review).

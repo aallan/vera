@@ -258,8 +258,8 @@ class StateClauseEntry:
             refined cell needs both and they differ: `State<Pos>` is its own
             cell (identity) and is an i64 taking the plain `Int` guards
             (representation).
-        state_slot_name: the state annotation's slot name; ``None`` for a
-            stateless handler, which binds no state slot in the checker.
+        state_slot_name: the state annotation's slot name, which every
+            ``State`` handler has (E343, #2112).
         decl_env: the declaration scope's slot environment.
         cell: this handler's own cell — the global whose intrinsic read or
             store the clause refines, not a declaration-time value.
@@ -280,7 +280,7 @@ class StateClauseEntry:
     family: str
     family_base: str
     cell: StateCell
-    state_slot_name: str | None
+    state_slot_name: str
     decl_env: WasmSlotEnv
     decl_effect_op_cells: dict[str, CellNames]
     decl_state_clause_ops: dict[str, "StateClauseEntry"]

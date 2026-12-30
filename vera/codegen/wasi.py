@@ -69,6 +69,9 @@ from vera.builtins import (
     host_import,
     wasi_refused,
 )
+from vera.codegen.api import (
+    dropped_entry_message, private_entry, refused_entry)
+from vera.codegen.assembly import names_in_code
 from vera.codegen.function_table import FunctionTable, extend_core_table
 from vera.prelude import HOST_CALLED
 from vera.trap_registry import TRAP_KINDS, signal_instructions
@@ -867,7 +870,7 @@ def _transform_main(
         if m:
             main_fn_line = line
             main_symbol = m.group(1)
-        if "$gc_wrap_base" in line:
+        if names_in_code(line, "gc_wrap_base"):
             raise RuntimeError(
                 "wrap-table region present despite the family gate — "
                 "wasi-p2 arena layout does not handle it"
@@ -2469,6 +2472,14 @@ def emit_wasi_component(result: CompileResult, world: str = "cli") -> str:
         )
     if world == "server":
         return _emit_server_component(result)
+    if refused_entry(result, "main") is not None:
+        raise ValueError(
+            dropped_entry_message("main", result, suggest_fn=False))
+    private = private_entry(result, "main")
+    if private is not None:
+        raise ValueError(
+            "--target wasi-p2 requires a public zero-argument `main` entry "
+            f"point: {private}")
     _gate_families(result)
 
     used: dict[str, str] = {}

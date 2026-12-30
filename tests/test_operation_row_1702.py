@@ -85,6 +85,7 @@ from dataclasses import dataclass
 import pytest
 
 from tests import pipeline
+from tests.codegen_helpers import under_handler
 from vera.checker.registration import builtin_effect_names
 from vera.environment import TypeEnv
 from vera.lowering import HANDLED_EFFECTS
@@ -781,9 +782,10 @@ def test_a_quantifier_predicate_s_cell_operation_lowers() -> None:
     ran at the base)."""
     source = _quantified("<State<Int>>", "<State<Int>>", "get(()) > @Int.0",
                          lead="  put(@Int.0);\n")
+    source += under_handler("f(@Int.0)", params="@Int", returns="Bool")
     _holds_clean(source)
-    assert pipeline.run(source, fn="f", args=[5]).value in (1, True)
-    assert pipeline.run(source, fn="f", args=[1]).value in (0, False)
+    assert pipeline.run(source, args=[5]).value in (1, True)
+    assert pipeline.run(source, args=[1]).value in (0, False)
 
 
 # =====================================================================
@@ -880,8 +882,9 @@ def test_the_fix_of_a_cell_operation_in_a_closure() -> None:
         "    put(@Int.0);\n    @Int.0\n",
         "    " + handler.replace("<its initial value>", "0")
         + " in { put(@Int.0); get(()) }\n")
+    inside += under_handler("f(@Int.0)", params="@Int", returns="Int")
     _holds_clean(inside)
-    ran = pipeline.run(inside, fn="f", args=[4])
+    ran = pipeline.run(inside, args=[4])
     assert ran.ok and ran.value == 4, ran
     outside = source.replace(
         "    put(@Int.0);\n    @Int.0\n", "    @Int.0\n").replace(
@@ -1247,7 +1250,16 @@ class TestOperationRow:
             if value is not None:
                 # Accepted, so code generation builds it (rule 7's
                 # negative space, and every closure the fix accepts).
-                ran = pipeline.run(source, fn="f", args=[4])
+                entry = "f"
+                around = (cell.around if cell.site in _CLOSURE_SITES
+                          else cell.row)
+                if "State<" in _row(around, cell.op):
+                    # `f` leaves its cell to a handler, which no host has
+                    # (E914).
+                    entry = "main"
+                    source += under_handler(
+                        "f(@Int.0)", params="@Int", returns="Int")
+                ran = pipeline.run(source, fn=entry, args=[4])
                 assert ran.ok and ran.value == value, (ran, source)
             return
         checked = pipeline.check(source)

@@ -1,14 +1,14 @@
--- A10c: patternless put under a STATELESS handler. Checker: @Nat.0 in the
--- clause = fn param (2) -> 10/2, no trap. Codegen fallback binds the arg
--- under "Nat" -> 10/0 -> trap?
+-- A10c: patternless put. The clause binds the state alone, so @Nat.1 in it is
+-- the fn param (2) -> 10/2, no trap; the unnamed arg is 0 -> a trap if bound.
+-- Written stateless; every State handler gives a first value (#2112).
 public fn probe(@Nat -> @Int)
   requires(true)
   ensures(true)
   effects(pure)
 {
-  handle[State<Nat>] {
+  handle[State<Nat>](@Nat = 3) {
     get(@Unit) -> { resume(77) },
-    put() -> { let @Nat = 10 / @Nat.0; resume(()) }
+    put() -> { let @Nat = 10 / @Nat.1; resume(()) }
   } in {
     put(0);
     nat_to_int(get(()))

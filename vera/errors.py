@@ -1175,6 +1175,7 @@ ERROR_CODES: dict[str, str] = {
     "E188": "Missing visibility on a top-level declaration",
     "E189": "old()/new() names an effect with no state",
     "E190": "Function value whose parameter is narrower, or result wider, than its function type's",
+    "E191": "old()/new() where the clause cannot read the function's cell",
     "E193": "Function value whose result is Never, where its function type's result has a value",
     # E2xx — Type Checker: Calls
     "E200": "Unresolved function",
@@ -1231,6 +1232,7 @@ ERROR_CODES: dict[str, str] = {
     "E340": "Code generation cannot lower this construct",
     "E341": "Exn handler clause value incompatible with the handler's",
     "E342": "Handler clause parameter type the operation's value does not fit",
+    "E343": "State handler gives its cell no first value",
     # E5xx — Verification
     "E500": "Postcondition verified false",
     "E501": "Call-site precondition violation",
@@ -1297,4 +1299,5 @@ ERROR_CODES: dict[str, str] = {
     "E911": "Optional dependency not installed",
     "E912": "Output path cannot be written",
     "E913": "Source file cannot be read",
+    "E914": "Function to run leaves a State cell unhandled",
 }

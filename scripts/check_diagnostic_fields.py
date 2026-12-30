@@ -1640,7 +1640,7 @@ KNOWN_MULTI_SITE_ERROR_CODES: dict[str, frozenset[tuple[str, str]]] = {
         ("vera/codegen/core.py", "CodeGenerator._compile_program"),
         ("vera/codegen/functions.py", "FunctionCompilationMixin._compile_fn"),
         ("vera/codegen/functions.py",
-         "FunctionCompilationMixin._lift_closures_or_drop"),
+         "FunctionCompilationMixin._invariant_error"),
         ("vera/codegen/validation.py", "assembly_error"),
         ("vera/lsp/features.py", "analysis_failure"),
     }),
