@@ -510,7 +510,7 @@ _NAMED_CALLEE = {
 }
 NAMED_CLAUSES: dict[str, tuple[dict[str, str], str]] = {
     "imported_constructor_and_function": (
-        {"main.vera": "import m(h, Color, Green);\n\npublic fn caller(@Int -> @Int)\n"
+        {"main.vera": "import m(h, Color);\n\npublic fn caller(@Int -> @Int)\n"
          + _H + "  h(Green, 0)\n}\n", "m.vera": _NAMED_CALLEE["m.vera"]},
         "requires(@Color.0 == Red && is_pos(@Int.0))"),
     "imported_generic": (

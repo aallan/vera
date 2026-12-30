@@ -1966,6 +1966,19 @@
     ]
   },
   {
+    "id": "ch08_import_undeclared_rejected",
+    "file": "ch08_import_undeclared_rejected.vera",
+    "chapter": 8,
+    "title": "An import list names public declarations",
+    "level": "check",
+    "spec_ref": "Section 8.3.2",
+    "expected_error": "E192",
+    "features": [
+      "import_selective",
+      "import_error"
+    ]
+  },
+  {
     "id": "ch08_shadowing",
     "file": "ch08_shadowing.vera",
     "chapter": 8,

@@ -30,7 +30,6 @@ from vera.codegen.memory import ConstructorLayout
 from vera.errors import Diagnostic, Placed, locate, locate_at
 from vera.monomorphize import (
     Monomorphizer,
-    NamespaceFnNames,
     canonicalize_type_aliases,
     qualify_nested_generic_decls,
     where_helper_name,
@@ -722,10 +721,6 @@ class CodeGenerator(
         self._namespace_fn_names: dict[
             tuple[str, ...] | None, frozenset[str]
         ] = {}
-        # The same tables as the shared value `MonoContext` carries, so Pass
-        # 1.5's discovery narrows against exactly what `_scoped_fn_names`
-        # narrows against (#1299).
-        self._namespace_tables: NamespaceFnNames | None = None
         # #774: every module generic (`forall`) FnDecl the importer must
         # monomorphize itself — cross-module generic monomorphization.  The
         # importer discovers instantiations from ITS OWN call sites and emits
@@ -3315,7 +3310,7 @@ class CodeGenerator(
         """The registered names a bare call in this body may DENOTE (#1299).
 
         ``_fn_sigs`` narrowed to the compiling declaration's lexical scope:
-        its namespace's own declarations, visible imports and the prelude
+        its namespace's own declarations and the prelude's
         (:meth:`_collect_namespace_fn_names`, selected by the module scope
         ``_module_alias_scope`` currently has installed), the ``where``
         helpers in scope, and the declaration itself for recursion.
