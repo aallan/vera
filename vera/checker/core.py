@@ -711,10 +711,6 @@ class TypeChecker(
         # clobber it in the flat registry); `_scoped_fn_info_cache` memoizes
         # per-decl infos for the scoped lookup.
         self._fn_scope_stack: list[ast.FnDecl] = []
-        # The rows the closures being checked write, each with the depth of
-        # `_fn_scope_stack` it was written at: the row in force inside a
-        # closure is its own, which a diagnostic writes as the source does.
-        self._closure_rows: list[tuple[int, ast.EffectRow]] = []
         self._top_level_fn_infos: dict[str, FunctionInfo] = {}
         # #1307: helper name -> the declarations that own one, for the E178
         # instruction.  Registration no longer publishes helpers into the
@@ -1673,6 +1669,7 @@ class TypeChecker(
             for param_te in op.param_types:
                 self._check_refinement_predicates(param_te)
             self._check_refinement_predicates(op.return_type)
+            self._check_state_forms(op)
         self.env.type_params = saved_params
 
     def _check_alias(self, decl: ast.TypeAliasDecl) -> None:
@@ -1688,6 +1685,7 @@ class TypeChecker(
             for tv in decl.type_params:
                 self.env.type_params[tv] = TypeVar(tv)
         self._check_refinement_predicates(decl.type_expr)
+        self._check_state_forms(decl.type_expr)
         self.env.type_params = saved_params
 
     def _check_data(self, decl: ast.DataDecl) -> None:
@@ -1705,6 +1703,7 @@ class TypeChecker(
             if ctor.fields is not None and id(ctor) not in self._refused_decl_ids:
                 for field_te in ctor.fields:
                     self._check_refinement_predicates(field_te)
+                    self._check_state_forms(field_te)
         self.env.type_params = saved_field_params
 
         if decl.invariant is not None:
@@ -1715,6 +1714,7 @@ class TypeChecker(
                 for tv in decl.type_params:
                     self.env.type_params[tv] = TypeVar(tv)
 
+            self._check_state_forms(decl.invariant)
             inv_type = self._synth_expr(decl.invariant)
             if inv_type and not is_subtype(inv_type, BOOL):
                 self._error(
@@ -1936,6 +1936,8 @@ class TypeChecker(
             self._check_refinement_predicates(param_te)
         self._check_refinement_predicates(decl.return_type)
         self._check_effect_refinements(decl.effect)
+        for part in (*decl.params, decl.return_type, decl.effect):
+            self._check_state_forms(part)
 
         # 3. Set context
         self.env.current_return_type = return_type
@@ -1955,9 +1957,12 @@ class TypeChecker(
 
         # 5. Check contracts
         for contract in decl.contracts:
+            self._check_state_forms(
+                contract, postcondition=isinstance(contract, ast.Ensures))
             self._check_contract(contract, decl)
 
         # 6. Check body (pass return type as expected for bidirectional)
+        self._check_state_forms(decl.body)
         body_type = self._synth_expr(decl.body, expected=return_type)
         if body_type and not isinstance(body_type, UnknownType):
             if (not is_subtype(body_type, return_type)

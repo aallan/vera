@@ -32,7 +32,14 @@ import json
 import re
 import sys
 
-from vera.codegen.api import CompileResult, HttpRequestData, execute
+from vera.codegen.api import (
+    CompileResult,
+    HttpRequestData,
+    dropped_entry_message,
+    execute,
+    private_entry,
+    refused_entry,
+)
 from vera.runtime.output import write_output
 from vera.runtime.traps import WasmTrapError
 
@@ -55,6 +62,14 @@ def validate_handler(
     cannot drift; ``context`` prefixes the diagnostics with the surface
     that rejected the program.
     """
+    if refused_entry(result, "handle") is not None:
+        raise ValueError(
+            f"{context}: "
+            + dropped_entry_message("handle", result, suggest_fn=False))
+    private = private_entry(result, "handle")
+    if private is not None:
+        raise ValueError(
+            f"{context}: {private}, and the host calls it: declare it public")
     if result.handler is None or "handle" not in result.exports:
         raise ValueError(
             f"{context}: the program must export a public "

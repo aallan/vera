@@ -43,6 +43,26 @@ dropped cells and every job that needs them, ``matrix-gate`` and
 ``matrix-issue`` among them, as a new attempt of the same run.  Its
 completion brings this workflow back, with the attempt's number one higher.
 
+GitHub's API sometimes fails for a reason that passes, and the job listing
+of a run's later attempts is slow to read (#2148).  Every read goes through
+scripts/run_jobs.py, which says how a listing is read, which failures pass,
+and how often such a read is made again.  A read that fails there leaves the
+run alone.
+
+The request for the re-run is not a read, and is made once.  One that fails
+for a reason that stays (a refusal) started nothing.  One that fails for a
+reason that passes may have started the re-run before its answer was lost,
+and asking again could start a second, so the script reads the run's latest
+attempt instead: a later attempt than the one that completed is the re-run,
+and without one the script fails and leaves the run to a person.
+
+The script ends whatever GitHub does.  Where each wait takes the time asked
+for, the reads before the request end within ``LONGEST``
+(scripts/run_jobs.py); the request takes at most ``TIMEOUT``; and the read
+after a failed request starts ``WAIT`` later and takes at most
+``TRIES * TIMEOUT + (TRIES - 1) * WAIT``.  That is :data:`WORST_CASE`, 3,160 seconds, inside the 360 minutes GitHub gives a job
+that sets no limit.
+
 Everything read from the run is compared, and none of it is put into a
 command line, a shell or an expression: the job names and annotation text
 come from GitHub's API, and the workflow that runs this holds a token that
@@ -55,10 +75,18 @@ from __future__ import annotations
 import json
 import os
 import re
-import subprocess
 import sys
+import time
 from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
 from typing import Any, NamedTuple
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from run_jobs import (
+    LONGEST, TIMEOUT, TRIES, WAIT, ApiError, Reads, gh, job_listing, number, passes, pause, say,
+)
+from run_jobs import Job as Listed
 
 #: The annotation GitHub puts on the check run of a job it dropped unrun.
 DROPPED = "The job was not acquired by Runner of type hosted even after multiple attempts"
@@ -88,11 +116,10 @@ CELL = re.compile(r"test \([^,()]+, [^,()]+, part [1-9][0-9]*/[1-9][0-9]*\)")
 #: called workflow's jobs (``CI / ``); matrix_gate.py's ``_CALLER``.
 _CALLER = re.compile(r"[^/]+ / ")
 
-#: A run's id and an attempt's number: a positive decimal number.
-_NUMBER = re.compile(r"[1-9][0-9]*")
-
-#: How long one `gh` call has to answer, in seconds.
-TIMEOUT = 120
+#: The longest the script's calls and waits can take, in seconds, where each
+#: wait takes the time asked for: the reads, the request, and the read after a
+#: request that failed.
+WORST_CASE = LONGEST + TIMEOUT + WAIT + (TRIES * TIMEOUT + (TRIES - 1) * WAIT)
 
 
 class Job(NamedTuple):
@@ -127,10 +154,6 @@ class Decision(NamedTuple):
     rerun: bool
     why: str
     dropped: tuple[str, ...] = ()
-
-
-class ApiError(Exception):
-    """A GitHub API call failed or answered with something unreadable."""
 
 
 def bare(name: str) -> str:
@@ -189,13 +212,6 @@ def decide(run: Run, jobs: Sequence[Job]) -> Decision:
 # ---------------------------------------------------------------------------
 
 
-def _number(value: object, what: str) -> int:
-    text = str(value)
-    if isinstance(value, bool) or not _NUMBER.fullmatch(text):
-        raise ApiError(f"{what} {value!r} is not a positive number")
-    return int(text)
-
-
 def _text(value: object) -> str:
     return value if isinstance(value, str) else ""
 
@@ -212,22 +228,10 @@ def run_of(payload: Mapping[str, Any], repository: str, latest: int) -> Run:
         event=_text(run.get("event")),
         branch=_text(run.get("head_branch")),
         conclusion=_text(run.get("conclusion")),
-        attempt=_number(run.get("run_attempt"), "the run's attempt"),
+        attempt=number(run.get("run_attempt"), "the run's attempt"),
         latest=latest,
         own=head_name == repository,
     )
-
-
-def parse_job(data: object) -> tuple[int, str, str, int]:
-    """A job of the API's listing as (id, name, conclusion, steps), or
-    ApiError."""
-    if not isinstance(data, dict) or not isinstance(data.get("name"), str):
-        raise ApiError(f"a job in the listing has no name: {data!r:.200}")
-    conclusion = data.get("conclusion")
-    steps = data.get("steps")
-    if not isinstance(conclusion, (str, type(None))) or not isinstance(steps, (list, type(None))):
-        raise ApiError(f"a job in the listing has no readable conclusion or steps: {data!r:.200}")
-    return _number(data.get("id"), "a job's id"), data["name"], conclusion or "", len(steps or [])
 
 
 def parse_annotations(lines: str) -> tuple[str, ...]:
@@ -246,65 +250,47 @@ def parse_annotations(lines: str) -> tuple[str, ...]:
 
 
 def read_jobs(
-    rows: Sequence[object], annotations_of: Callable[[int], tuple[str, ...]],
+    listed: Sequence[Listed], annotations_of: Callable[[int], tuple[str, ...]],
 ) -> list[Job]:
     """The listing's jobs, with the annotations of each job that could have
     been dropped (cancelled, no steps); no other job's are fetched."""
     jobs = []
-    for row in rows:
-        job_id, name, conclusion, steps = parse_job(row)
-        notes = annotations_of(job_id) if conclusion == "cancelled" and steps == 0 else ()
-        jobs.append(Job(job_id, name, conclusion, steps, notes))
+    for job in listed:
+        steps = job.steps or 0
+        notes = annotations_of(job.id) if job.conclusion == "cancelled" and steps == 0 else ()
+        jobs.append(Job(job.id, job.name, job.conclusion, steps, notes))
     return jobs
 
 
-def gh(*args: str) -> str:
-    """`gh api` with these arguments, its output, or ApiError.  The arguments
-    go to the process as a list, through no shell."""
-    command = ["gh", "api", *args]
-    try:
-        result = subprocess.run(
-            command, capture_output=True, text=True, encoding="utf-8", check=False, timeout=TIMEOUT,
-        )
-    except (OSError, subprocess.SubprocessError) as exc:
-        raise ApiError(f"`{' '.join(command)}` did not run: {exc}") from None
-    if result.returncode != 0:
-        raise ApiError(f"`{' '.join(command)}` failed: {result.stderr.strip() or result.returncode}")
-    return result.stdout
-
-
-def _lines(text: str) -> list[object]:
-    try:
-        return [json.loads(line) for line in text.splitlines() if line.strip()]
-    except ValueError as exc:
-        raise ApiError(f"the listing is not JSON ({exc})") from None
-
-
-def say(prefix: str, text: str) -> None:
-    """Print one line: *text* holds what GitHub's API said, so a line
-    break in it could start a workflow command of its own; it is folded
-    onto the line *prefix* begins."""
-    print(prefix + re.sub(r"[\r\n]+", " ", text))
-
-
-def main(api: Callable[..., str] = gh) -> int:
+def main(
+    api: Callable[..., str] = gh,
+    sleep: Callable[[float], None] = pause,
+    clock: Callable[[], float] = time.monotonic,
+) -> int:
     env = os.environ
     repository = env.get("GITHUB_REPOSITORY", "")
+
+    def latest_attempt(reads: Reads) -> int:
+        return reads.read(
+            lambda text: number(text.strip(), "the run's latest attempt"), base, "--jq", ".run_attempt",
+        )
+
     try:
         with open(env.get("GITHUB_EVENT_PATH", ""), encoding="utf-8") as handle:
             payload = json.load(handle)
         workflow_run = payload.get("workflow_run") if isinstance(payload, dict) else None
         if not isinstance(workflow_run, dict):
             raise ApiError("the event holds no workflow_run")
-        run_id = _number(workflow_run.get("id"), "the run's id")
-        attempt = _number(workflow_run.get("run_attempt"), "the run's attempt")
+        run_id = number(workflow_run.get("id"), "the run's id")
+        attempt = number(workflow_run.get("run_attempt"), "the run's attempt")
         base = f"repos/{repository}/actions/runs/{run_id}"
-        latest = _number(api(base, "--jq", ".run_attempt").strip(), "the run's latest attempt")
-        run = run_of(payload, repository, latest)
-        rows = _lines(api("--paginate", f"{base}/attempts/{attempt}/jobs?per_page=100", "--jq", ".jobs[]"))
-        jobs = read_jobs(rows, lambda job_id: parse_annotations(
-            api("--paginate", f"repos/{repository}/check-runs/{job_id}/annotations", "--jq", ".[]")
+        reads = Reads(api, sleep, clock)
+        jobs = read_jobs(job_listing(reads, f"{base}/attempts/{attempt}"), lambda job_id: reads.read(
+            parse_annotations, "--paginate", f"repos/{repository}/check-runs/{job_id}/annotations", "--jq", ".[]",
         ))
+        # Last, because the reads before it can take minutes, in which someone
+        # may have re-run the run.
+        run = run_of(payload, repository, latest_attempt(reads))
     except (OSError, ValueError, ApiError) as exc:
         say("::error::the run cannot be read, so it is left alone: ", str(exc))
         return 1
@@ -315,10 +301,24 @@ def main(api: Callable[..., str] = gh) -> int:
     say(f"Re-running the failed jobs of attempt {run.attempt}: ", decision.why)
     try:
         api("--method", "POST", f"{base}/rerun-failed-jobs")
+        return 0
     except ApiError as exc:
-        say("::error::the re-run was not started: ", str(exc))
+        refused = exc
+    if not passes(refused):
+        say("::error::the re-run was not started: ", str(refused))
         return 1
-    return 0
+    # The request may have started the re-run, so it is not made again.
+    sleep(WAIT)
+    try:
+        latest = latest_attempt(Reads(api, sleep, clock))
+    except ApiError as exc:
+        say("::error::the re-run may not have started: ", f"{refused}; then {exc}")
+        return 1
+    if latest > run.attempt:
+        say(f"The run is at attempt {latest} now, though the request failed: ", str(refused))
+        return 0
+    say(f"::error::the run is still at attempt {latest}, and the request is not made twice: ", str(refused))
+    return 1
 
 
 if __name__ == "__main__":

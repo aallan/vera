@@ -962,7 +962,7 @@ class InferenceMixin:
         """The cell FAMILY named by a ``State<T>`` effect REFERENCE (#1209).
 
         The one derivation behind ``old(State<T>)`` and ``new(State<T>)``:
-        the snapshot map (``_collect_old_types``) and the module's cells
+        the snapshot map (``_find_old_state_families``) and the module's cells
         (``_cells_used``) are keyed by the family, so a read that named the
         reference any other way misses a registered entry and the
         ``old(State<T>)`` lowering raises (#914 finding 1).  Naming it here,

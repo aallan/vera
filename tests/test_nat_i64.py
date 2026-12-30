@@ -1642,18 +1642,25 @@ def test_an_argument_beside_a_pair_is_held_to_its_parameter_s_range(
     belongs to, wherever the pairs sit: it skipped every function with a
     pair, so `execute` passed -1 into a `@Nat` after a `@String` (PR #1700
     review).  The raw path holds the same ranges; the edge of each range is
-    accepted, and so is an `@Int` -1 beside the `@Nat`."""
+    accepted, and so is an `@Int` -1 beside the `@Nat`.  No text writes an
+    `@Array`, so the raw path refuses that shape's calls for it (#2106)."""
     module = _paired_module(shape)
+    writable = "@Array<Int>" not in _PAIRED[shape][0]
+    unwritable = "is of type @Array<Int>, which the command line cannot write"
     programmatic, raw = _paired_args(shape, ints)
     if isinstance(outcome, int):
         assert execute(module, fn_name="f",
                        args=programmatic).value == outcome
+        if not writable:
+            with pytest.raises(RuntimeError, match=unwritable):
+                pipeline.run(module, fn="f", raw_args=raw)
+            return
         assert pipeline.run(module, fn="f", raw_args=raw).value == outcome
         return
     message = f"out of range for parameter type {outcome}"
     with pytest.raises(RuntimeError, match=message):
         execute(module, fn_name="f", args=programmatic)
-    with pytest.raises(RuntimeError, match=message):
+    with pytest.raises(RuntimeError, match=message if writable else unwritable):
         pipeline.run(module, fn="f", raw_args=raw)
 
 

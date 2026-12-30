@@ -20,7 +20,7 @@
 //   init() introspects the WASM module's imports via WebAssembly.Module.imports()
 //   and dynamically builds the import object.  Only bindings for imports the
 //   module actually declares are registered.  A State<T> cell needs none: it
-//   is a global the module exports, which getState() reads.
+//   is a global of the module, which this runtime neither reports nor sets.
 //
 // CRITICAL: Never cache TypedArray views across WASM calls — memory.buffer
 // can detach on memory.grow.  Always re-read memory.buffer before each access.
@@ -1036,6 +1036,7 @@ export async function init(wasmSource, options = {}) {
     module = await WebAssembly.compile(bytes);
   }
 
+  unexported = unexportedFunctions(module);
   const importObject = buildImportObject(module);
   const instance = await WebAssembly.instantiate(module, importObject);
   wasm = instance.exports;
@@ -1050,6 +1051,18 @@ export async function initFromBytes(bytes, options = {}) {
   return init(bytes, options);
 }
 
+// Why each public function the module holds and does not export cannot be
+// called, by its name (#2112): the section `vera.runtime.UNEXPORTED_SECTION`
+// names, which code generation writes from its one export decision.
+let unexported = new Map();
+
+function unexportedFunctions(module) {
+  const [section] = WebAssembly.Module.customSections(
+    module, RUNTIME_EXPORT_PREFIX + 'unexported');
+  if (section === undefined) return new Map();
+  return new Map(Object.entries(JSON.parse(new TextDecoder().decode(section))));
+}
+
 /**
  * Call an exported WASM function by name.
  * @param {string} fnName
@@ -1060,7 +1073,8 @@ export function call(fnName, ...args) {
   if (!wasm) throw new Error('Runtime not initialized — call init() first');
   const fn = wasm[fnName];
   if (typeof fn !== 'function') {
-    throw new Error(`No exported function '${fnName}'`);
+    throw new Error(
+      unexported.get(fnName) ?? `No exported function '${fnName}'`);
   }
   exitCode = null;
   lastViolation = '';
@@ -1095,35 +1109,6 @@ export function clearStderr() {
   stderrCapture.clear();
 }
 
-// What the runtime's name for a State<T> cell's exported global starts with:
-// the name of the cell's type follows (spec §12.4.2).  Mirrors
-// `vera.runtime.STATE_EXPORT`.
-const STATE_EXPORT = 'state.';
-
-/** The module's State<T> cells: each exported global, with its type's name. */
-function* exportedCells() {
-  const prefix = RUNTIME_EXPORT_PREFIX + STATE_EXPORT;
-  for (const [name, cell] of Object.entries(wasm ?? {})) {
-    if (name.startsWith(prefix)) yield [name.slice(prefix.length), cell];
-  }
-}
-
-/** Return the current value of each State<T> cell, by the cell's type. */
-export function getState() {
-  const result = {};
-  for (const [type, { value }] of exportedCells()) {
-    result[type] = typeof value === 'bigint' ? Number(value) : value;
-  }
-  return result;
-}
-
-/** Set every State<T> cell to zero, the value a module starts it at. */
-export function resetState() {
-  for (const [, cell] of exportedCells()) {
-    cell.value = typeof cell.value === 'bigint' ? 0n : 0;
-  }
-}
-
 /** Return the exit code from IO.exit, or null if not called. */
 export function getExitCode() {
   return exitCode;
@@ -1136,7 +1121,6 @@ export function reset() {
   lastViolation = '';
   lastTrap = null;
   exitCode = null;
-  resetState();
   stdinGiven = false;
   stdinBytes = new Uint8Array(0);
   stdinAt = 0;

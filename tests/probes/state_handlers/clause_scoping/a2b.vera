@@ -1,14 +1,15 @@
--- A2b: STATELESS put clause referencing the op param. Checker: @Nat.0 = arg.
--- Observable via division trap: 10 / @Nat.0 traps iff the resolved value is 0.
--- put(5): arg=5 (no trap; pre-diff capture was the pre-store cell = 0 -> trap).
+-- A2b: a put clause referencing the op param, which @Nat.1 is and the state
+-- @Nat.0 is not. Observable via division trap: 10 / @Nat.1 traps iff the
+-- resolved value is 0. put(5): arg=5 (no trap), and the pre-store cell is 0.
+-- Written stateless; every State handler gives a first value (#2112).
 public fn probe(@Unit -> @Int)
   requires(true)
   ensures(true)
   effects(pure)
 {
-  handle[State<Nat>] {
+  handle[State<Nat>](@Nat = 0) {
     get(@Unit) -> { resume(77) },
-    put(@Nat) -> { let @Nat = 10 / @Nat.0; resume(()) }
+    put(@Nat) -> { let @Nat = 10 / @Nat.1; resume(()) }
   } in {
     put(5);
     nat_to_int(get(()))

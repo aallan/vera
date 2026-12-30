@@ -75,6 +75,7 @@ from vera.wasm.calls_strings import CallsStringsMixin
 from vera.wasm.closures import ClosureSignatures, ClosuresMixin
 from vera.wasm.coercion import CoercionMixin
 from vera.wasm.data import DataMixin
+from vera.wasm.local_reuse import finish_function
 
 
 # =====================================================================
@@ -809,16 +810,25 @@ class WasmContext(
         return idx
 
     def alloc_local(self, wat_type: str) -> int:
-        """Allocate a new local variable.  Returns local index."""
+        """Allocate a new local variable.  Returns local index.
+
+        An index is never handed out twice, so an emitter needs no rule
+        about when a local may be written again; :meth:`finish_function`
+        decides which values share one."""
         idx = self._next_local
         name = f"$l{idx}"
         self._locals.append((name, wat_type))
         self._next_local += 1
         return idx
 
-    def extra_locals_wat(self) -> list[str]:
-        """Return WAT local declarations for non-parameter locals."""
-        return [f"(local {name} {wt})" for name, wt in self._locals]
+    def finish_function(self, body: list[str]) -> list[str]:
+        """The lines after the header of the function whose body, every
+        prologue and epilogue included, is *body*: its local declarations
+        and its instructions, renumbered so that values never live together
+        share a local (:func:`vera.wasm.local_reuse.finish_function`,
+        #2046).  The one way a function's locals are declared."""
+        return finish_function(
+            self._next_local - len(self._locals), self._locals, body)
 
     def _narrow_to_i32(
         self,

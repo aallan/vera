@@ -19,7 +19,8 @@ from real runs (`tests/fixtures/matrix_gate/listings.json`): a nightly run
 with every cell green, a run whose second attempt re-ran its one failed cell,
 and a pull request's run with the shards and the matrix skipped.  The command
 line reads the three results from its environment and lists the jobs through
-`gh`, here a stand-in that serves the recordings.  The nightly run is a
+scripts/run_jobs.py, here with a stand-in for `gh` that serves the recordings
+(tests/test_run_jobs.py tests the reader).  The nightly run is a
 run of nightly-matrix.yml, which calls ci.yml, and a call's run lists each
 job of ci.yml under the calling job's name (`CI / test (macos-15, 3.12, part 1/1)`):
 the recordings under that name are read as the push run's are, and the
@@ -36,6 +37,7 @@ import itertools
 import json
 import re
 import subprocess
+import sys
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -60,6 +62,7 @@ def _load() -> Any:
 
 
 mg = _load()
+run_jobs = sys.modules.get("run_jobs")  # the reader the gate imports
 
 # What `needs.<job>.result` can be, and what the plan job's `release` output
 # can be: `true` or `false` where its step ran, empty where it did not.  A
@@ -219,8 +222,55 @@ def _watching(listing: dict[str, Any], failed: tuple[str, ...] = ()) -> dict[str
     return _called({"jobs": [*listing["jobs"], *watched]})
 
 
+def _rest(listing: dict[str, Any]) -> list[dict[str, Any]]:
+    """A recorded listing's jobs as the REST API lists them, each with an id."""
+    return [{"id": n, **job} for n, job in enumerate(listing["jobs"], 1)]
+
+
+class SlowGitHub:
+    """`subprocess.run` for a script that reads a run through `gh`: GitHub as
+    it answered for the seventh attempt of run 52488201741, whose listing it
+    gave at up to 60 jobs a page and ended with HTTP 502 above (#2148).
+    `tamper` changes a page's jobs, given the page's number and how many
+    times it was asked for."""
+
+    def __init__(
+        self, jobs: list[dict[str, Any]], largest: int = 60,
+        tamper: Callable[[list[dict[str, Any]], int, int], list[dict[str, Any]]] = lambda rows, _page, _time: rows,
+    ) -> None:
+        self.jobs, self.largest, self.tamper = jobs, largest, tamper
+        self.asked: list[str] = []
+        self.posts = 0
+
+    def __call__(self, command: list[str], **_: Any) -> subprocess.CompletedProcess[str]:
+        done = subprocess.CompletedProcess
+        if command[:3] == ["gh", "run", "view"]:  # it asks for 100 a page, and cannot be told otherwise
+            self.asked.append("run view")
+            if self.largest < 100:
+                return done(command, 1, "", "HTTP 502: Server Error (jobs?per_page=100)")
+            return done(command, 0, json.dumps({"jobs": self.jobs}), "")
+        ok = "HTTP/2.0 200 OK\nServer: github.com\n\n"
+        if "POST" in command:
+            self.posts += 1
+            return done(command, 0, ok, "")
+        path = next(word for word in command if word.startswith("repos/"))
+        self.asked.append(path)
+        listing = re.search(r"/jobs\?per_page=([0-9]+)(?:&page=([0-9]+))?$", path)
+        if listing is None:
+            note = {"message": "The job was not acquired by Runner of type hosted even after multiple attempts"}
+            return done(command, 0, ok + (json.dumps(note) if "/check-runs/" in path else "1") + "\n", "")
+        size, page = int(listing[1]), int(listing[2] or 1)
+        if size > self.largest:
+            error = "HTTP/2.0 502 Bad Gateway\nServer: github.com\n\n" + '{"message": "Server Error"}'
+            return done(command, 1, error, "gh: Server Error (HTTP 502)")
+        rows = self.tamper(self.jobs[(page - 1) * size:page * size], page, self.asked.count(path))
+        if ".jobs[]" in command:
+            return done(command, 0, ok + "".join(json.dumps(row) + "\n" for row in rows), "")
+        return done(command, 0, ok + json.dumps({"total_count": len(self.jobs), "jobs": rows}) + "\n", "")
+
+
 def _jobs(listing: dict[str, Any]) -> list[Any]:
-    return list(mg.parse_jobs(json.dumps(listing)))
+    return list(run_jobs.parse_page(json.dumps({"total_count": len(listing["jobs"]), "jobs": _rest(listing)})).jobs)
 
 
 def _judge(listing: dict[str, Any], size: int = int(CELLS)) -> Any:
@@ -712,11 +762,6 @@ def test_a_red_job_s_result_is_the_matrix_s(red: str, other: str) -> None:
 
 
 class TestReadingGh:
-    def test_it_asks_gh_for_the_jobs_of_one_attempt(self) -> None:
-        assert mg.gh_command("33709478610", "2") == [
-            "gh", "run", "view", "33709478610", "--attempt", "2", "--json", "jobs",
-        ]
-
     @pytest.mark.parametrize("size", ["1", "13", "100"])
     def test_it_reads_the_matrix_size(self, size: str) -> None:
         assert mg.matrix_size(size) == int(size)
@@ -729,29 +774,10 @@ class TestReadingGh:
         with pytest.raises(mg.ListingError):
             mg.matrix_size(size)
 
-    def test_it_reads_gh_json(self) -> None:
+    def test_it_reads_the_recorded_jobs(self) -> None:
         jobs = _jobs(_recorded(FAILED_CELL))
         assert len(jobs) == 21
-        assert mg.Job(RERUN_CELL, "completed", "failure") in jobs
-
-    def test_a_job_still_running_reads_as_no_conclusion(self) -> None:
-        """The gate's own job is running while it lists the run; the API's
-        null conclusion reads as none, not as an unreadable listing."""
-        text = json.dumps({"jobs": [{"name": "matrix-gate", "status": "in_progress", "conclusion": None}]})
-        assert mg.parse_jobs(text) == [mg.Job("matrix-gate", "in_progress", "")]
-
-    @pytest.mark.parametrize(
-        "text",
-        [
-            "", "not json", "[]", "{}", '{"jobs": {}}', '{"jobs": [null]}',
-            '{"jobs": [{"name": "lint"}]}',
-            '{"jobs": [{"name": 1, "status": "completed", "conclusion": "success"}]}',
-            '{"jobs": [{"name": "lint", "status": "completed", "conclusion": 0}]}',
-        ],
-    )
-    def test_output_it_cannot_read_is_a_listing_error(self, text: str) -> None:
-        with pytest.raises(mg.ListingError):
-            mg.parse_jobs(text)
+        assert (RERUN_CELL, "completed", "failure") in [job[:3] for job in jobs]
 
 
 # ---------------------------------------------------------------------------
@@ -762,19 +788,21 @@ class TestReadingGh:
 def _serve(
     monkeypatch: pytest.MonkeyPatch, listings: dict[str, dict[str, Any]], asked: list[str] | None = None,
 ) -> None:
-    """Stand in for `gh run view`: the listing recorded under the command
-    the gate runs, or gh's own failure for a command nothing is recorded
-    under."""
+    """Stand in for GitHub: the pages of the listing recorded for the run and
+    attempt the gate asks for, or a 404 where nothing is recorded."""
 
     def run(command: list[str], **_: Any) -> subprocess.CompletedProcess[str]:
-        line = " ".join(command)
-        if asked is not None:
+        listing = re.search(r"/runs/([0-9]+)/attempts/([0-9]+)/jobs", " ".join(command))
+        assert listing is not None, command
+        line = f"gh run view {listing[1]} --attempt {listing[2]} --json jobs"
+        if asked is not None and line not in asked:
             asked.append(line)
         if line not in listings:
-            return subprocess.CompletedProcess(command, 1, "", f"no recording for {line}")
-        return subprocess.CompletedProcess(command, 0, json.dumps(listings[line]), "")
+            return subprocess.CompletedProcess(command, 1, "HTTP/2.0 404 Not Found\n\n", f"no recording for {line}")
+        return SlowGitHub(_rest(listings[line]))(command)
 
     monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr("time.sleep", lambda _seconds: None)
 
 
 def _environment(
@@ -788,12 +816,72 @@ def _environment(
         "PLAN_RESULT": plan, "RELEASE": release, "TEST_RESULT": matrix, "MACOS_RESULT": macos or matrix,
         "MATRIX_CELLS": cells,
         "GITHUB_RUN_ID": run_id, "GITHUB_RUN_ATTEMPT": attempt, "GITHUB_OUTPUT": str(output),
+        "GITHUB_REPOSITORY": "aallan/vera",
     }.items():
         if value is None:
             monkeypatch.delenv(name, raising=False)
         else:
             monkeypatch.setenv(name, value)
     return output
+
+
+def _seventy_one() -> list[dict[str, Any]]:
+    """A green run of 71 jobs, as run 52488201741's attempts list them."""
+    listing = _recorded(RERUN)
+    others = [{"name": f"lint {n}", "status": "completed", "conclusion": "success"} for n in range(71)]
+    return _rest({"jobs": (listing["jobs"] + others)[:71]})
+
+
+class TestASlowListing:
+    """#2148, read through whatever the gate asks `gh`."""
+
+    def _gate(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, github: SlowGitHub) -> int:
+        _environment(monkeypatch, tmp_path, "success", "true", "success")
+        monkeypatch.setattr("time.sleep", lambda _seconds: None)
+        monkeypatch.setattr(subprocess, "run", github)
+        return int(mg.main())
+
+    def test_repro_2148_a_listing_too_slow_at_100_a_page_is_read(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path,
+    ) -> None:
+        github = SlowGitHub(_seventy_one())
+        assert self._gate(monkeypatch, tmp_path, github) == 0, capsys.readouterr().out
+
+    def test_a_listing_no_page_of_which_is_answered_fails_the_gate(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path,
+    ) -> None:
+        github = SlowGitHub(_seventy_one(), largest=0)
+        assert self._gate(monkeypatch, tmp_path, github) == 1
+        out = capsys.readouterr().out.splitlines()
+        assert out[-1].startswith("::error::the run's job listing cannot be read"), out
+        assert len(github.asked) == run_jobs.TRIES
+
+    @pytest.mark.parametrize("fault", ["short", "twice", "empty"])
+    @pytest.mark.parametrize("times", [1, 99])
+    def test_repro_2148_a_listing_that_is_not_whole_is_not_taken(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path,
+        fault: str, times: int,
+    ) -> None:
+        """The second page is short of a job, or holds the run's first job
+        again in the place of its own first, or every page is empty beside
+        the total of 71, once or every time."""
+        jobs = _seventy_one()
+
+        def tamper(rows: list[dict[str, Any]], page: int, time: int) -> list[dict[str, Any]]:
+            if time > times or (page != 2 and fault != "empty"):
+                return rows
+            if fault == "empty":
+                return []
+            return rows[1:] if fault == "short" else [jobs[0], *rows[1:]]
+
+        github = SlowGitHub(jobs, tamper=tamper)
+        assert self._gate(monkeypatch, tmp_path, github) == (0 if times == 1 else 1)
+        out = capsys.readouterr().out
+        said = {"short": "holds 70 jobs, and says it has 71", "twice": "holds a job twice",
+                "empty": "holds 0 jobs, and says it has 71"}
+        assert said[fault] in out
+        if times == 99:
+            assert out.splitlines()[-1].endswith(f"(read {run_jobs.TRIES} times)"), out
 
 
 class TestTheCommand:

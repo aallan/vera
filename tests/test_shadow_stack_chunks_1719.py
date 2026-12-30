@@ -57,9 +57,10 @@ import pytest
 
 from tests import pipeline
 from tests.node_helpers import (
-    EXNREF_FLAG, HAS_EXNREF, NEEDS_NODE_REASON, harness_command, needs_node,
-    node_command,
+    EXNREF_FLAG, HAS_EXNREF, NEEDS_NODE_REASON, fn_call, harness_command,
+    needs_node, node_command,
 )
+from vera.codegen import CompileResult
 from vera.wasm import helpers
 
 pytestmark = pytest.mark.matrix(decides=[
@@ -371,12 +372,12 @@ def _compile(src: str, chunk: int, eager: bool,
     return compiled
 
 
-def _run_node(wasm_bytes: bytes, tmp_path: Path, fn: str = "main",
-              fn_args: tuple[str, ...] = ()) -> dict[str, object]:
+def _run_node(result: CompileResult, tmp_path: Path, fn: str = "main",
+              fn_args: tuple[int, ...] = ()) -> dict[str, object]:
     wasm = tmp_path / "chunks.wasm"
-    wasm.write_bytes(wasm_bytes)
-    cmd = harness_command(wasm, "--fn", fn, "--args", ",".join(ARGS),
-                          *(["--", *fn_args] if fn_args else []))
+    wasm.write_bytes(result.wasm_bytes)
+    cmd = harness_command(wasm, *fn_call(wasm, result, fn, fn_args),
+                          "--args", ",".join(ARGS))
     proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8",
                           timeout=300, check=False)
     try:
@@ -394,7 +395,7 @@ def _value(shape: str, host: str, chunk: int, eager: bool,
         assert ran.trap is None, (ran.trap.kind, str(ran.trap)[:300])
         return ran.execution.value
     if host == "node":
-        out = _run_node(result.wasm_bytes, tmp_path)
+        out = _run_node(result, tmp_path)
         assert out["error"] is None, out
         return out["value"]
     from vera.runtime.wasi_host import execute_wasi_p2
@@ -538,28 +539,29 @@ def test_linked_chunks_keep_nothing_and_the_heap_reuses_what_they_held(
 
 
 def _stores_through_saved_sp(wat: str) -> tuple[set[str], set[str]]:
-    """In each function of *wat*: the locals a slot's address is read into
-    after its push (`global.get $gc_sp; i32.const 4; i32.sub; local.set X`),
-    and those that saved `$gc_sp` itself (`global.get $gc_sp; local.set X`)
-    and are then a store's address (`local.get X; local.get Y; i32.store`)."""
+    """The stores of *wat* (`local.get X; local.get Y; i32.store`) whose
+    address is a slot's: by what the last write before the store put in X,
+    those that hold the address read after the push (`global.get $gc_sp;
+    i32.const 4; i32.sub; local.set X`), and those that hold `$gc_sp` itself
+    (`global.get $gc_sp; local.set X`).  The question is of the value and not
+    of the local, which holds others before and after it (#2046)."""
     after, before = set(), set()
     for n, func in enumerate(wat.split("\n  (func ")[1:]):
         lines = [ln.strip() for ln in func.splitlines()]
-        saved: set[str] = set()
+        holds: dict[str, set[str] | None] = {}
         for i, ln in enumerate(lines):
-            if ln != "global.get $gc_sp" or i + 1 >= len(lines):
-                continue
-            nxt = lines[i + 1]
-            if nxt.startswith("local.set "):
-                saved.add(nxt.split()[1])
-            elif i + 3 < len(lines) and lines[i + 1:i + 3] == ["i32.const 4", "i32.sub"] \
-                    and lines[i + 3].startswith("local.set "):
-                after.add(f"{n}:{lines[i + 3].split()[1]}")
-        for i in range(len(lines) - 2):
-            a, b, c = lines[i:i + 3]
-            if a.startswith("local.get ") and b.startswith("local.get ") and c == "i32.store" \
-                    and a.split()[1] in saved:
-                before.add(f"{n}:{a.split()[1]}")
+            if ln.startswith(("local.set ", "local.tee ")):
+                if lines[i - 1] == "global.get $gc_sp":
+                    holds[ln.split()[1]] = before
+                elif lines[i - 3:i] == ["global.get $gc_sp", "i32.const 4", "i32.sub"]:
+                    holds[ln.split()[1]] = after
+                else:
+                    holds[ln.split()[1]] = None
+            elif ln == "i32.store" and all(x.startswith("local.get ") for x in lines[i - 2:i]):
+                local = lines[i - 2].split()[1]
+                found = holds.get(local)
+                if found is not None:
+                    found.add(f"{n}:{i}:{local}")
     return after, before
 
 
@@ -572,8 +574,8 @@ def test_repro_a_reserved_slot_is_addressed_after_its_push(
     lands outside the stack.  No value shows it while every callee also
     roots its own arguments (each closure's prologue pushes them, as
     `$hamt_insert` and the concatenation's result do), so this is read off
-    the module: no local holding a saved `$gc_sp` is a store's address, and
-    the shapes that reserve a slot (`fold`, `show`) address one."""
+    the module: no store's address is a saved `$gc_sp`, and the shapes that
+    reserve a slot (`fold`, `show`) store through one."""
     wat = _compile(_source(shape), helpers.GC_STACK_CHUNK, False, monkeypatch).result.wat
     after, before = _stores_through_saved_sp(wat)
     assert not before, before
@@ -665,9 +667,9 @@ def _native(target: object, fn: str, **kw: object) -> Callable[[int], tuple[obje
     return run_one
 
 
-def _node(wasm: bytes, tmp_path: Path, fn: str) -> Callable[[int], tuple[object, str | None]]:
+def _node(result: CompileResult, tmp_path: Path, fn: str) -> Callable[[int], tuple[object, str | None]]:
     def run_one(n: int) -> tuple[object, str | None]:
-        out = _run_node(wasm, tmp_path, fn, (str(n),))
+        out = _run_node(result, tmp_path, fn, (n,))
         if out["error"] is not None:
             return out, str(out.get("trapKind"))
         return out["value"], None
@@ -708,8 +710,8 @@ def test_repro_1719_past_the_call_stack_is_stack_exhausted_natively() -> None:
 def test_repro_1719_past_the_old_bound_and_the_call_stack_in_node(
         tmp_path: Path) -> None:
     result = pipeline.compile(_ISSUE, file="issue.vera").result
-    _assert_past_the_old_bound(_node(result.wasm_bytes, tmp_path, "depth"), lambda n: n)
-    out = _run_node(result.wasm_bytes, tmp_path, "depth", (str(PAST_THE_CALL_STACK),))
+    _assert_past_the_old_bound(_node(result, tmp_path, "depth"), lambda n: n)
+    out = _run_node(result, tmp_path, "depth", (PAST_THE_CALL_STACK,))
     assert out["trapKind"] == "stack_exhausted", out
 
 
@@ -735,7 +737,7 @@ public fn main(@Unit -> @Nat)
     elif route == "node":
         if not HAS_EXNREF:
             pytest.skip(NEEDS_NODE_REASON)
-        out = _run_node(result.wasm_bytes, tmp_path)
+        out = _run_node(result, tmp_path)
         assert out["error"] is None, out
         value = out["value"]
     else:

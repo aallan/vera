@@ -25,6 +25,7 @@ from tests.codegen_helpers import (
     _run_float,
     _run_io,
     _run_state,
+    under_handler,
 )
 
 #: The declarations of the `Int` and `Bool` cells (spec §11.7.2).
@@ -80,15 +81,14 @@ public fn probe(-> @Int)
 
 class TestStateEffect:
 
-    def test_state_int_get_default(self) -> None:
-        """get(()) returns 0 by default for State<Int>."""
+    def test_state_int_get_first_value(self) -> None:
+        """get(()) returns the first value the caller's handler gave."""
         source = """\
 public fn f(-> @Int)
   requires(true) ensures(true) effects(<State<Int>>)
 { get(()) }
-"""
-        exec_result = _run_state(source, fn="f")
-        assert exec_result.value == 0
+""" + under_handler("f()", cell="Int", first="5", returns="Int")
+        assert _run(source, fn="main") == 5
 
     def test_state_int_put_then_get(self) -> None:
         """put(42) then get(()) returns 42."""
@@ -99,12 +99,11 @@ public fn f(-> @Int)
   put(42);
   get(())
 }
-"""
-        exec_result = _run_state(source, fn="f")
-        assert exec_result.value == 42
+""" + under_handler("f()", returns="Int")
+        assert _run(source, fn="main") == 42
 
     def test_increment_pattern(self) -> None:
-        """Classic increment: get, add 1, put — state goes from 0 to 1."""
+        """Classic increment: get, add 1, put — state goes from 6 to 7."""
         source = """\
 public fn increment(@Unit -> @Unit)
   requires(true) ensures(true) effects(<State<Int>>)
@@ -113,10 +112,8 @@ public fn increment(@Unit -> @Unit)
   put(@Int.0 + 1);
   ()
 }
-"""
-        exec_result = _run_state(source, fn="increment")
-        assert exec_result.value is None  # Unit return
-        assert exec_result.state["Int"] == 1
+""" + under_handler("increment(()); get(())", first="6", returns="Int")
+        assert _run(source, fn="main") == 7
 
     def test_increment_example_file(self) -> None:
         """examples/increment.vera compiles and executes."""
@@ -126,19 +123,17 @@ public fn increment(@Unit -> @Unit)
         result = compile(
             pipeline.check(path).typed, source=source, file=str(path))
         assert result.ok
-        assert "increment" in result.exports
-        exec_result = execute(result, fn_name="increment")
-        assert exec_result.state["Int"] == 1
+        assert result.exports == ["main"]
+        assert execute(result).value == 42
 
-    def test_state_bool_get_default(self) -> None:
-        """Bool state defaults to 0 (false)."""
+    def test_state_bool_get_first_value(self) -> None:
+        """A Bool cell holds its handler's first value."""
         source = """\
 public fn f(-> @Bool)
   requires(true) ensures(true) effects(<State<Bool>>)
 { get(()) }
-"""
-        exec_result = _run_state(source, fn="f")
-        assert exec_result.value == 0
+""" + under_handler("f()", cell="Bool", first="true", returns="Bool")
+        assert _run(source, fn="main") == 1
 
     def test_state_bool_put_get(self) -> None:
         """put(true) then get(()) returns 1."""
@@ -149,19 +144,18 @@ public fn f(-> @Bool)
   put(true);
   get(())
 }
-"""
-        exec_result = _run_state(source, fn="f")
-        assert exec_result.value == 1
+""" + under_handler("f()", cell="Bool", first="false", returns="Bool")
+        assert _run(source, fn="main") == 1
 
-    def test_state_float64_get_default(self) -> None:
-        """Float64 state defaults to 0.0."""
+    def test_state_float64_get_first_value(self) -> None:
+        """A Float64 cell holds its handler's first value."""
         source = """\
 public fn f(-> @Float64)
   requires(true) ensures(true) effects(<State<Float64>>)
 { get(()) }
-"""
-        exec_result = _run_state(source, fn="f")
-        assert exec_result.value == 0.0
+""" + under_handler(
+            "f()", cell="Float64", first="1.5", returns="Float64")
+        assert _run_float(source, fn="main") == 1.5
 
     def test_state_nat_compiles(self) -> None:
         """State<Nat> compiles (Nat maps to i64)."""
@@ -169,9 +163,8 @@ public fn f(-> @Float64)
 public fn f(-> @Nat)
   requires(true) ensures(true) effects(<State<Nat>>)
 { get(()) }
-"""
-        exec_result = _run_state(source, fn="f")
-        assert exec_result.value == 0
+""" + under_handler("f()", cell="Nat", first="3", returns="Nat")
+        assert _run(source, fn="main") == 3
 
     def test_state_string_rejected(self) -> None:
         """State<String> is unsupported — refused at check (E340), where
@@ -196,9 +189,9 @@ public fn f(@Unit -> @Unit)
   IO.print("done");
   ()
 }
-"""
-        exec_result = _run_state(source, fn="f")
-        assert exec_result.state["Int"] == 42
+""" + under_handler("f(()); get(())", returns="Int", row="<IO>")
+        exec_result = _run_state(source, fn="main")
+        assert exec_result.value == 42
         assert exec_result.stdout == "done"
 
     def test_state_wat_exports_the_cell(self) -> None:
@@ -251,18 +244,6 @@ public fn f(@Unit -> @Unit)
         # put call should be present, drop should not follow it
         assert "global.set $state_Int" in fn_body
         assert "drop" not in fn_body
-
-    def test_state_initial_value(self) -> None:
-        """Initial state override: get(()) returns the initial value."""
-        source = """\
-public fn f(-> @Int)
-  requires(true) ensures(true) effects(<State<Int>>)
-{ get(()) }
-"""
-        exec_result = _run_state(
-            source, fn="f", initial_state={"Int": 10}
-        )
-        assert exec_result.value == 10
 
     def test_pure_no_state_cells(self) -> None:
         """Pure functions don't produce State cells."""
@@ -2143,20 +2124,20 @@ class TestEffectCompositeTypeArgs914:
         Tuple constructor field. The op result type must be inferred at
         the constructor-argument site, else the function is skipped."""
         src = """\
-public fn main(@Unit -> @Int)
+private fn pair(@Unit -> @Int)
   requires(true) ensures(true) effects(<State<Int>>)
 {
   let @Tuple<Int, Int> = Tuple(get(()), 1);
-  0
+  match @Tuple<Int, Int>.0 { Tuple(@Int, @Int) -> @Int.1 }
 }
-"""
+""" + under_handler("pair(())", first="6", returns="Int")
         result = _compile_ok(src)
         assert "main" in result.exports, (
             "main was skipped — effect-op result type not inferred in "
             f"constructor-arg position; diagnostics: "
             f"{[d.description for d in result.diagnostics]}"
         )
-        assert _run(src, fn="main") == 0
+        assert _run(src, fn="main") == 6
 
     def test_a2_match_scrutinee_is_effect_op_with_adt_result(self) -> None:
         """A2: `match get(())` where `get` returns a non-primitive ADT
@@ -2279,13 +2260,13 @@ public fn main(@Unit -> @Int)
     def test_primitive_state_int_still_works(self) -> None:
         """Pin: the common primitive `State<Int>` path is untouched."""
         src = """\
-public fn main(@Unit -> @Int)
+private fn put_get(@Unit -> @Int)
   requires(true) ensures(true) effects(<State<Int>>)
 {
   put(42);
   get(())
 }
-"""
+""" + under_handler("put_get(())", returns="Int")
         assert _run(src, fn="main") == 42
 
     def test_primitive_exn_int_still_works(self) -> None:
@@ -2325,15 +2306,17 @@ public fn keep(@Unit -> @Unit)
   ()
 }
 """
+        src += under_handler(
+            "keep(()); option_unwrap_or(get(()), 0)",
+            cell="Option<Int>", first="Some(8)", returns="Int")
         result = _compile_ok(src)
-        assert "keep" in result.exports, (
+        assert "(func $:keep\n" in result.wat, (
             "keep was skipped for the composite old(State) snapshot; "
             f"diagnostics: {[d.description for d in result.diagnostics]}"
         )
-        # get(()) defaults to a null Option pointer (0); put stores it back
-        # unchanged, so new == old holds and the postcondition passes.
-        exec_result = _run_state(src, fn="keep")
-        assert exec_result.value is None  # Unit return
+        # put stores back what get read, so new == old holds and the
+        # postcondition passes.
+        assert _run(src, fn="main") == 8
 
     def test_old_state_composite_verifies_and_runs_cli(
         self, tmp_path: object,
@@ -2354,13 +2337,13 @@ public fn keep(@Unit -> @Unit)
   put(@Option<Int>.0);
   ()
 }
-"""
+""" + under_handler("keep(())", cell="Option<Int>", first="Some(8)")
         p = Path(tmp_path) / "old_state.vera"  # type: ignore[arg-type]
         p.write_text(src, encoding="utf-8")
         # Invoke the CLI as a module (`python -m vera.cli`) rather than the
         # `vera` console-script path — the latter is `vera.exe` on Windows, so
         # `Path(sys.executable).parent / "vera"` does not exist there ([WinError 2]).
-        for cmd in (["run", "--fn", "keep"], ["verify", "--quiet"]):
+        for cmd in (["run"], ["verify", "--quiet"]):
             proc = subprocess.run(
                 [sys.executable, "-m", "vera.cli", *cmd, str(p)],
                 capture_output=True, text=True, encoding="utf-8", timeout=120,

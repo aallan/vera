@@ -2102,6 +2102,11 @@ class CallsArraysMixin:
         if t_needs_root:
             root_local = tmp_a if t_is_pair else tmp
             root_slot = self.alloc_local("i32")
+            # No element is held yet.  Written, since a fresh local's zero
+            # is not the emitter's to rely on: the check refuses a read of
+            # a local some path leaves unwritten (#2046).
+            ins.append("i32.const 0")
+            ins.append(f"local.set {root_local}")
             ins.extend(gc_shadow_push_slot(root_local, root_slot))
         # Where the shadow stack stands for the whole sort: each
         # comparator call's return root is popped by restoring it.

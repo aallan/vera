@@ -44,7 +44,7 @@ from tests.verifier_helpers import _verify_ok
 _BOOL_SECOND = """
 private fn probe(@Unit -> @Int)
   requires(true)
-  ensures(new(State<Bool>) == false)
+  ensures(new(State<Bool>) == true)
   effects(<State<Int>, State<Bool>>)
 {
   7
@@ -53,13 +53,18 @@ private fn probe(@Unit -> @Int)
 public fn main(@Unit -> @Int)
   requires(true)
   ensures(true)
-  effects(<State<Bool>>)
+  effects(pure)
 {
   handle[State<Int>](@Int = 42) {
     get(@Unit) -> { resume(@Int.0) },
     put(@Int) -> { resume(()) }
   } in {
-    probe(())
+    handle[State<Bool>](@Bool = true) {
+      get(@Unit) -> { resume(@Bool.0) },
+      put(@Bool) -> { resume(()) }
+    } in {
+      probe(())
+    }
   }
 }
 """

@@ -705,7 +705,7 @@ The code generator uses a **flattening** strategy: imported function bodies are 
 
 ### 8.9.2 Export Rules
 
-Imported functions are **not** exported from the WASM module. Only the importing program's `public` functions are WASM exports. An imported public function is internal to the compiled binary: it exists as a callable helper but is not externally visible.
+Imported functions are **not** exported from the WASM module. Only the importing program's `public` functions are WASM exports, except one that leaves `State<T>` unhandled (Chapter 12, Section 12.3.3). An imported public function is internal to the compiled binary: it exists as a callable helper but is not externally visible.
 
 ### 8.9.3 Guard Rail
 
