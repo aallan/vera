@@ -1887,29 +1887,26 @@ class TestTheFlowSurfaceFailsClosed:
         nor the signature that carries it could hide a crossing the entry
         can actually make.  A wildcard beside a list dominates it.
         """
-        from vera import ast
-        from vera.resolver import merged_import_filters as _merged_import_filters
+        from vera.binding import ENTRY, import_tables
 
-        def imp(path: tuple[str, ...], names: tuple[str, ...] | None):
-            return ast.ImportDecl(path=path, names=names)
+        lib = pipeline.parse(
+            "public data T {\n  K\n}\n\n" + "\n".join(
+                f"public fn {name}(@Int -> @Int)\n  requires(true)\n"
+                f"  ensures(true)\n  effects(pure)\n{{\n  @Int.0\n}}\n"
+                for name in ("aone", "helper", "other"))).program
 
-        merged = _merged_import_filters([
-            imp(("liba",), ("aone",)),
-            imp(("liba",), ("helper",)),
-            imp(("libb",), ("bone",)),
-        ])
-        assert merged[("liba",)] == {"aone", "helper"}
-        assert merged[("libb",)] == {"bone"}
+        def supplied(imports: str) -> set[str]:
+            liba = import_tables(
+                pipeline.parse(imports).program, {("liba",): lib},
+            )[ENTRY].modules[("liba",)]
+            return {*liba.functions, *liba.data_types}
 
-        wild = _merged_import_filters([
-            imp(("liba",), ("aone",)), imp(("liba",), None),
-        ])
-        assert wild[("liba",)] is None
-
-        idempotent = _merged_import_filters([
-            imp(("liba",), ("aone",)), imp(("liba",), ("aone",)),
-        ])
-        assert idempotent[("liba",)] == {"aone"}
+        assert supplied("import liba(aone);\nimport liba(helper);\n") == {
+            "aone", "helper"}
+        assert supplied("import liba(aone);\nimport liba;\n") == {
+            "aone", "helper", "other", "T"}
+        assert supplied("import liba(aone);\nimport liba(aone);\n") == {
+            "aone"}
 
     def test_a_flow_behind_a_repeated_import_is_still_a_flow(
         self, tmp_path: Path,

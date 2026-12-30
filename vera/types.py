@@ -161,6 +161,29 @@ class EffectInstance:
     def __hash__(self) -> int:
         return hash((self.name, self.type_args))
 
+    def with_args(self, type_args: tuple[Type, ...]) -> EffectInstance:
+        """This instance over *type_args*, of its own class, so a rebuild
+        keeps an `UnresolvedEffectInstance` the placeholder it is."""
+        return dataclasses.replace(self, type_args=type_args)
+
+
+@dataclass(frozen=True, eq=False)
+class UnresolvedEffectInstance(EffectInstance):
+    """The entry an effect name nothing declares resolves to in a row, as
+    `UnresolvedAdtType` is a type name's.
+
+    Built only where the name's own error is reported: E338, or the E192 of
+    the import that lists it.  Rendered, named and compared as the name was
+    written; no rule holds a program to it (`held_effects`), since that
+    error is the one the name owes (#2050)."""
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, EffectInstance):
+            return NotImplemented
+        return (self.name, self.type_args) == (other.name, other.type_args)
+
+    __hash__ = EffectInstance.__hash__
+
 
 @dataclass(frozen=True)
 class ConcreteEffectRow(EffectRowType):
@@ -313,11 +336,8 @@ def _leaked_placeholders_to_unknown(ty: Type) -> Type:
         if isinstance(effect, ConcreteEffectRow):
             effect = ConcreteEffectRow(
                 frozenset(
-                    EffectInstance(
-                        e.name,
-                        tuple(_leaked_placeholders_to_unknown(a)
-                              for a in e.type_args),
-                    )
+                    e.with_args(tuple(_leaked_placeholders_to_unknown(a)
+                                      for a in e.type_args))
                     for e in effect.effects
                 ),
                 effect.row_var,
@@ -1277,6 +1297,17 @@ def numeric_join(left: Type, right: Type) -> Type | None:
     return None
 
 
+def held_effects(row: EffectRowType) -> frozenset[EffectInstance]:
+    """The effects of *row* a program is held to: each entry but one that
+    names nothing (`UnresolvedEffectInstance`), whose own error is already
+    reported.  Every rule that asks what a call performs reads this;
+    `ConcreteEffectRow.effects` is the row as written, for a message."""
+    if not isinstance(row, ConcreteEffectRow):
+        return frozenset()
+    return frozenset(e for e in row.effects
+                     if not isinstance(e, UnresolvedEffectInstance))
+
+
 def is_effect_subtype(sub: EffectRowType, sup: EffectRowType) -> bool:
     """Check if effect row *sub* <: *sup* (subeffecting).
 
@@ -1286,6 +1317,7 @@ def is_effect_subtype(sub: EffectRowType, sup: EffectRowType) -> bool:
     3. Subset: effects(<A, B>) <: effects(<A, B, C>)
     4. Open rows: if *sub* has an unresolved row variable, be permissive
        (full row-variable unification is deferred to #55).
+    5. An entry of *sub* that names nothing asks nothing (`held_effects`).
     """
     # Both pure
     if isinstance(sub, PureEffectRow) and isinstance(sup, PureEffectRow):
@@ -1298,7 +1330,7 @@ def is_effect_subtype(sub: EffectRowType, sup: EffectRowType) -> bool:
     # Concrete <: Pure only if the concrete row is empty
     if isinstance(sup, PureEffectRow):
         if isinstance(sub, ConcreteEffectRow):
-            return len(sub.effects) == 0
+            return not held_effects(sub)
         return False
 
     # Both concrete: sub.effects must be a subset of sup.effects
@@ -1307,7 +1339,7 @@ def is_effect_subtype(sub: EffectRowType, sup: EffectRowType) -> bool:
         if sub.row_var is not None:
             return True
         # If sup has a row variable, the concrete effects must still subset
-        return sub.effects.issubset(sup.effects)
+        return held_effects(sub).issubset(sup.effects)
 
     return False
 
@@ -1865,8 +1897,7 @@ def substitute_effect(eff: EffectRowType,
     """Apply a type-variable substitution to an effect row."""
     if isinstance(eff, ConcreteEffectRow):
         new_effects = frozenset(
-            EffectInstance(e.name, tuple(substitute(a, mapping)
-                                        for a in e.type_args))
+            e.with_args(tuple(substitute(a, mapping) for a in e.type_args))
             for e in eff.effects
         )
         return ConcreteEffectRow(new_effects, eff.row_var)

@@ -689,6 +689,11 @@ class TypeChecker(
         # constructor name two imports supply is refused the same way, at
         # the import (E157, #1513).
         self._refused_ctor_names: set[str] = set()
+        # #2050: every name this namespace's import lists were refused for
+        # (E150, E192), with the constructors or operations the declaration
+        # would have brought.  A use of one that resolves to nothing else
+        # adds no error to the import's.
+        self._refused_import_names: frozenset[str] = frozenset()
         # #1563: the built-in type names a refused `data` declaration took
         # (E158).  A use of the name at an arity the built-in does not take
         # was written against the declaration, so it reports nothing beyond
@@ -818,10 +823,6 @@ class TypeChecker(
         self._module_constructors: dict[
             tuple[str, ...], dict[str, object]
         ] = {}
-        # C7b: import-name filter from ImportDecl nodes.
-        self._import_names: dict[
-            tuple[str, ...], set[str] | None
-        ] = {}
         # #1244: paths whose BODIES this run has already checked under their
         # own import filter, shared down the nested checkers so a module
         # reached from several importers is checked once and an import cycle
@@ -835,10 +836,6 @@ class TypeChecker(
         self._resolved_as: tuple[str, ...] | None = None
         self._declared_module_path: tuple[str, ...] | None = None
         self._own_module_path: tuple[str, ...] | None = None
-        # Every top-level function name the file declares, refused ones
-        # included, so a qualified call to a refused one adds no error to
-        # the one its declaration drew.
-        self._own_fn_names: frozenset[str] = frozenset()
         # #1563: the names a top-level function refused for redefining a
         # built-in (E151) took.  The name is the declaration's to the
         # program, which the refusal leaves with no function of its own, so
@@ -857,15 +854,6 @@ class TypeChecker(
         self._module_all_data_types: dict[
             tuple[str, ...], dict[str, AdtInfo]
         ] = {}
-        # #1489: the type and effect names THIS namespace declares, set by
-        # `_register_all` before it registers anything.  A signature may name
-        # a declaration further down the file; during registration that name
-        # is not registered yet, and it is a forward reference, not an
-        # unknown name (E136 / E338).
-        self._forward_type_names: frozenset[str] = frozenset()
-        self._forward_data_names: dict[str, tuple[str, ...]] = {}
-        self._forward_effect_names: frozenset[str] = frozenset()
-        self._forward_effect_decls: dict[str, ast.EffectDecl] = {}
         # #1731: every name THIS namespace declares, set by `_register_all`,
         # which an E154's suggested replacement does not take.
         self._namespace_names: frozenset[str] = frozenset()
@@ -885,12 +873,6 @@ class TypeChecker(
         # denotes here is read from it (`_take_type_names`,
         # `_take_imported_constructors`, `_stranger_constructor`).
         self._names: Binding | None = None
-        # #1489: each import whose module did not resolve, with its name list
-        # (``None`` for a wildcard), so an E136 on a name it lists can say
-        # which import to fix.  Set by `_register_modules`.
-        self._unresolved_imports: dict[
-            tuple[str, ...], frozenset[str] | None
-        ] = {}
         # #1489 / #1275: each resolved module's declarations, registered in
         # the module's OWN namespace — its imports' data types first — and
         # what they export, once per path for the whole run.  Shared down the
@@ -1554,9 +1536,6 @@ class TypeChecker(
         self._binding = self._bind_calls(program)
         self._declared_module_path, self._own_module_path = (
             self._own_module_paths(program))
-        self._own_fn_names = frozenset(
-            tld.decl.name for tld in program.declarations
-            if isinstance(tld.decl, ast.FnDecl))
         self._refused_builtin_fn_names = frozenset(
             tld.decl.name for tld in program.declarations
             if isinstance(tld.decl, ast.FnDecl)
@@ -1972,7 +1951,10 @@ class TypeChecker(
         if decl.forall_constraints:
             for constraint in decl.forall_constraints:
                 # E180: ability must exist
-                if not self.env.abilities.get(constraint.ability_name):
+                if (constraint.ability_name in self._refused_import_names
+                        and constraint.ability_name not in self.env.abilities):
+                    pass  # the import's E192 is the error it owes (#2050)
+                elif not self.env.abilities.get(constraint.ability_name):
                     self._error(
                         constraint,
                         f"Unknown ability '{constraint.ability_name}' "
@@ -2220,14 +2202,49 @@ class TypeChecker(
         from vera.binding import ENTRY
         return self._resolved_as or ENTRY
 
+    def _own_type(
+        self, name: str,
+    ) -> ast.DataDecl | ast.TypeAliasDecl | None:
+        """The `data` or `type` this namespace declares *name* as, by the
+        binding, or ``None``.  A signature may name one further down the
+        file, which registration has not reached: a forward reference
+        (#1489), not an unknown name (E136).
+
+        A `data` declaration taking a built-in type's name is refused (E158)
+        and its name stays the built-in's everywhere (#1563), so it is no
+        declaration a use can denote (`Binding.refused_types`)."""
+        assert self._names is not None  # noqa: S101 — bound by `check_program`
+        here = self._namespace_owner()
+        decl = self._names.declared(here, name, "type")
+        if isinstance(decl, ast.TypeAliasDecl):
+            return decl
+        if (isinstance(decl, ast.DataDecl)
+                and DeclId(here, name, kind="data")
+                not in self._names.refused_types):
+            return decl
+        return None
+
+    def _own_effect(self, name: str) -> ast.EffectDecl | None:
+        """The effect this namespace declares *name* as, by the binding, or
+        ``None``: as :meth:`_own_type`, for a name in an effect row (E338)."""
+        assert self._names is not None  # noqa: S101 — bound by `check_program`
+        decl = self._names.declared(self._namespace_owner(), name, "effect")
+        return decl if isinstance(decl, ast.EffectDecl) else None
+
     def _take_type_names(self, types: Mapping[str, DeclId]) -> None:
         """Each module data type this namespace names, by the name it
         writes, to its identity (#1694): what the resolver pass binds the
         name to, a type the namespace declares or the one an import
-        supplies.  A name whose identity is the name needs no entry."""
+        supplies.  A name whose identity is the name needs no entry, and nor
+        does one whose declaration takes a built-in type's name: it is
+        refused (E158) and never registered, so the name denotes the
+        built-in."""
+        assert self._names is not None  # noqa: S101 — bound by `check_program`
+        refused = self._names.refused_types
         self.env.type_names = {
             name: ident.link_name for name, ident in types.items()
             if ident.kind == "data" and ident.link_name != name
+            and ident not in refused
         }
 
     def _bind(
@@ -2238,7 +2255,7 @@ class TypeChecker(
         are bound as that module's namespace, beside the other modules."""
         from pathlib import Path
 
-        from vera.binding import bind_program
+        from vera.binding import bind_program, import_tables
         from vera.prelude import prelude_declarations
         from vera.resolver import ResolvedModule
 
@@ -2259,10 +2276,17 @@ class TypeChecker(
         # (`vera.prelude._LibraryFile`), so a second copy would be these
         # same nodes, each call bound twice by its identity.  No call under
         # it binds to a prelude declaration rather than its own.
+        # The import lists are resolved over the programs' text (#2050), so
+        # the second pass over them reads the first's.
+        programs = {m.path: m.program for m in modules}
+        imports = (self._names.imports if self._names is not None
+                   else import_tables(entry, programs))
         prelude, source = ((), "") if self._prelude_namespace else (
-            prelude_declarations(entry, {m.path: m.program for m in modules}))
+            prelude_declarations(entry, programs))
         self._bound_prelude = (prelude, source)
-        return bind_program(entry, modules, prelude, refused=refused)
+        return bind_program(entry, modules, prelude, refused=refused,
+                            imports=imports,
+                            prelude_namespace=self._prelude_namespace)
 
     def _bound_function(self, node: ast.Node) -> FunctionInfo | None:
         """The function the call *node* binds to, read from the binding.

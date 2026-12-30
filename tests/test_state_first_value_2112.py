@@ -977,7 +977,7 @@ def _record_in(wasm: bytes) -> dict[str, str]:
 def test_repro_2112_the_fix_for_an_imported_type_runs(tmp_path: Path) -> None:
     """84994749 writes the type's link name, `mod$lib$Box`, which no program
     can: the reason is in neither `diagnostics` nor the pass over them."""
-    main = "import lib(Box, MkBox, unbox);\n\n" + _public(
+    main = "import lib(Box, unbox);\n\n" + _public(
         "main(@Unit -> @Int)", "<State<Box>>", "unbox(get(()))")
     entry = pipeline.write_tree(
         tmp_path, {"main.vera": main, "lib.vera": _LIB_BOX})
@@ -994,7 +994,7 @@ def test_repro_2112_no_reason_holds_a_link_name(tmp_path: Path) -> None:
     E620 that names the function it calls.  The module's copy is written
     from the spelled text, so it and Python's are the same."""
     lib = _LIB_BOX + "\n" + _NEVER.replace("fn uses", "fn uses_never")
-    main = "import lib(Box, MkBox, unbox, uses_never);\n\n" + _public(
+    main = "import lib(Box, unbox, uses_never);\n\n" + _public(
         "peek(@Unit -> @Int)", "<State<Box>>", "unbox(get(()))") + "\n" + (
         _public("calls(@Unit -> @Int)", "<Exn<Int>>", "uses_never(())"))
     entry = pipeline.write_tree(

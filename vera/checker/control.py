@@ -2249,6 +2249,9 @@ class ControlFlowMixin:
             return UnknownType()
 
         eff_info = self.env.lookup_effect(effect_inst.name)
+        if (eff_info is None
+                and effect_inst.name in self._refused_import_names):
+            return UnknownType()  # the import's E192 is it (#2050)
         if eff_info is None:
             self._error(
                 expr.effect,

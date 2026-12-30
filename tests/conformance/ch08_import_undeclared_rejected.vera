@@ -1,0 +1,13 @@
+-- Conformance: an import list names public declarations (Chapter 8, #2050)
+-- Tests: [E192].  `vera.math` declares `magnitude` and no `magnitud`, so the
+-- list names nothing the import could bind.  Spec 8.3.2 refuses it at the
+-- import, and the call of the refused name adds no error.
+import vera.math(magnitud);
+
+public fn main(@Unit -> @Int)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  magnitud(0 - 7)
+}
