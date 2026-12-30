@@ -499,6 +499,68 @@ The argument to `old` and `new` MUST be an *effect reference* (the name of a sta
 
 `old` and `new` MUST appear inside an `ensures` clause. A `requires` or `decreases` clause is evaluated before the body runs, so every expression in it already observes the pre-state, and the after-state that `new` names does not yet exist.
 
+Both forms name the cell of the function's **own** row. The row the function declares MUST hold the effect (**E177**); a cell that only a handler in the clause has is not one. A form is refused (**E191**) wherever the clause cannot read the function's cell:
+
+- in a type written in the clause, a refinement's predicate included: a predicate reads the value it refines and nothing else (Section 2.6);
+- in the body of an anonymous function, a quantifier's predicate included: the body runs under the row the anonymous function declares;
+- in the handled body or a clause of a `handle[State<T>]` for the same `T`: the handler's cell hides the function's until the handler ends. The same holds in a clause of another `State` handler whose handled body contains such a handler, because a clause runs where its operation is performed (Section 7.5.2), and it holds for the whole clause: an operation performed before the nested handler starts does not exempt it.
+
+A cell named by a type parameter may be any cell its type can become, as in Section 7.5.2, so inside a `handle[State<T>]` with `T` a type parameter both forms are refused for `State<Int>` too: a generic function is checked once for every instantiation, and at `T = Int` the handler's cell hides the function's. This function is refused, even where it is only called with a `Bool`:
+
+<!-- vera:skip-check category="WRONG" code="E191" reason="new(State<Int>) inside a handler of State<T>, whose cell is the function's at T = Int" -->
+```
+private forall<T> fn set_five(@T -> @Unit)
+  requires(true)
+  ensures(handle[State<T>](@T = @T.0) {
+    get(@Unit) -> { resume(@T.0) },
+    put(@T) -> { resume(()) }
+  } in {
+    new(State<Int>) == 5
+  })
+  effects(<State<Int>>)
+{
+  put(5)
+}
+```
+
+A handler's initial value is evaluated before the handler's cell exists, so either form may be written there. In a handled body, a handler's clause or an anonymous function, bind the value outside and use the binding:
+
+<!-- vera:run fn="main" stdout="5" -->
+```
+private fn add_two(@Unit -> @Unit)
+  requires(true)
+  ensures({
+    let @Int = new(State<Int>);
+    handle[State<Int>](@Int = old(State<Int>)) {
+      get(@Unit) -> { resume(@Int.0) },
+      put(@Int) -> { resume(()) }
+    } in {
+      put(get(()) + 2);
+      get(()) == @Int.0
+    }
+  })
+  effects(<State<Int>>)
+{
+  put(get(()) + 2)
+}
+
+public fn main(@Unit -> @Int)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  handle[State<Int>](@Int = 3) {
+    get(@Unit) -> { resume(@Int.0) },
+    put(@Int) -> { resume(()) }
+  } in {
+    add_two(());
+    get(())
+  }
+}
+```
+
+A type's predicate cannot read such a binding, so a condition that would stand in one is written in the clause itself, beside the `let` that has the type.
+
 ## 7.10 Effect Composition
 
 When a function calls other functions, the effects compose via row union:

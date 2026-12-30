@@ -1851,6 +1851,23 @@
     ]
   },
   {
+    "id": "ch07_old_new_hidden_cell_rejected",
+    "file": "ch07_old_new_hidden_cell_rejected.vera",
+    "chapter": 7,
+    "title": "old() and new() are rejected where the clause cannot read the function's cell (#2113)",
+    "level": "check",
+    "spec_ref": "Section 7.9.2",
+    "expected_error": "E191",
+    "features": [
+      "state_effect",
+      "old",
+      "new",
+      "handler",
+      "contracts",
+      "check_error"
+    ]
+  },
+  {
     "id": "ch07_state_alias",
     "file": "ch07_state_alias.vera",
     "chapter": 7,
