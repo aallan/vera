@@ -130,7 +130,7 @@ Diagnostics carry stable codes, which `vera errors` lists, and are available as 
 
 - Python 3.11+
 - Git
-- Node.js 22+ *(optional, for browser runtime and parity tests)*
+- Node.js 22+ *(optional, for the browser parity tests and the Node.js harness; compiling for the browser does not need it)*
 
 ### Installation
 
@@ -209,7 +209,7 @@ $ vera run examples/hello_world.vera
 Hello, World!
 ```
 
-`vera check` parses and type-checks. `vera verify` adds contract verification with Z3. Tier 1 contracts (decidable arithmetic, comparisons, Boolean logic, ADTs, termination) are proved automatically; contracts Z3 cannot decide become Tier 3 runtime checks, and the few sites with no runtime guard are disclosed as warnings (`E504`, `E506`, `E543`) rather than counted in either tier. A function's premises are checked first: a `requires` or `assume` that can never hold is refused (`E538`), so a contradiction proves nothing. A query that runs out of solver time falls back to Tier 3; `--timeout-ms` raises the budget. `vera run` compiles to WebAssembly and executes; a runtime trap names its cause (`@Nat` underflow, a failed contract or `assert`, an index out of bounds, an escaped exception) with a fix.
+`vera check` parses and type-checks. `vera verify` adds contract verification with Z3. Tier 1 contracts (decidable arithmetic, comparisons, Boolean logic, ADTs, termination) are proved automatically; contracts Z3 cannot decide become Tier 3 runtime checks, and an obligation that is neither proved nor guarded is disclosed as a warning rather than counted in either tier ([spec §6.8.1](spec/06-contracts.md#681-obligation-vocabulary) lists the codes). A function's premises are checked first: a `requires` or `assume` that can never hold is refused (`E538`), so a contradiction proves nothing. A query that runs out of solver time falls back to Tier 3; `--timeout-ms` raises the budget. `vera run` compiles to WebAssembly and executes; a runtime trap names its cause (`@Nat` underflow, a failed contract or `assert`, an index out of bounds, an escaped exception) with a fix.
 
 ```bash
 vera run file.vera --fn f -- 42           # call function f with argument 42
