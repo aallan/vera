@@ -1156,12 +1156,13 @@ class _TrapIndex:
         states it.
 
         The clauses are what a trial of the function can contradict: each
-        `ensures` that is not `true`, each `decreases`, each `assert` in the
-        body, and a refined return type.  A clause no check stands for — an
-        `ensures` over a `String` or `Array` result, which code generation
-        cannot express, or one it cannot compile — fails no trial, so a run
-        that passes says nothing about it.  The `requires` clauses are not
-        among them: the arguments are generated to satisfy them.
+        `ensures` that is not `true`, the function's one `decreases`
+        (`FnDecl.decreases`), each `assert` in the body, and a refined return
+        type.  A clause no check stands for — an `ensures` over a `String` or
+        `Array` result, which code generation cannot express, or one it
+        cannot compile — fails no trial, so a run that passes says nothing
+        about it.  The `requires` clauses are not among them: the arguments
+        are generated to satisfy them.
 
         A clause's records are the ones located at the clause; whether a
         check stands for one is the relation's to say, wherever the check

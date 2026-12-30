@@ -11,22 +11,28 @@ time that no compiled check answered.  A function now has at most one
 * **The matrix** crosses the number of clauses (0 to 3), where they stand among
   `requires` and `ensures`, the recursion that holds them (a self call, either
   member of a cycle through a `where` block, either member of a cycle of
-  top-level functions) and the measure (proved; left to run time and
-  decreasing; left to run time and stuck).  Two or three clauses are refused at
-  each surplus clause.  One is accepted: its obligation has the expected
-  status, the reconciliation join finds a check for every claim, and the run
-  returns or traps as the measure says.  None is the missing measure, E137.
-* **The readers** are held to the accessor over the two reported programs, with
-  the checker's refusal set aside: one record, one row, and a guard built from
-  the first clause.
-* **The scan** fails on any use of `ast.Decreases` in `vera/` outside a named
-  list of places, none of which chooses a function's measure.
+  top-level functions), the measure (proved; left to run time and decreasing;
+  left to run time and stuck) and the declaration (plain; generic and
+  instantiated by a call; generic and never instantiated).  Two or three
+  clauses are refused at each surplus clause, whatever the declaration.  One is
+  accepted: its obligation has the expected status, the reconciliation join
+  finds a check for every claim, and the run returns or traps as the measure
+  says.  None is the missing measure, E137.
+* **The readers** are held to the accessor over the two reported programs,
+  plain and generic, with the checker's refusal set aside: one record, one row,
+  and a guard built from the first clause.
+* **Two scans** read `vera/` itself.  One fails on any use of `ast.Decreases`
+  outside a named list of places, none of which chooses a function's measure.
+  The other fails on code that acts on a clause because it is no other kind
+  (an `else` after `Requires` and `Ensures`), which reads a measure and never
+  names it.
 """
 
 from __future__ import annotations
 
 import ast as pyast
 import itertools
+import textwrap
 from collections import Counter
 from pathlib import Path
 from typing import Any
@@ -39,8 +45,8 @@ from vera.checker.core import TypeChecker
 from vera.codegen import compile as codegen_compile
 from vera.codegen import execute
 from vera.runtime.traps import WasmTrapError
-from vera.typed import build
-from vera.verifier import verify
+from vera.typed import TypedProgram, build
+from vera.verifier import ContractVerifier, verify
 
 # A generated class instrument (tests/matrix_sample.py): a pull request runs a
 # sample of its parametrised cells, and all of them when it changes this file
@@ -64,6 +70,20 @@ ROOT = Path(__file__).resolve().parent.parent
 SHAPES = ("self", "where_parent", "where_helper", "top_first", "top_second")
 MEASURES = ("proved", "guarded", "stuck")
 POSITIONS = ("after", "before", "between", "split")
+
+#: How the members of the recursion are declared.  An "instance" is a generic
+#: that `go` calls at `Bool`, and a "template" one that nothing calls.
+DECLARED = ("plain", "instance", "template")
+
+#: Each shape under each declaration.  Every member of a generic shape is a
+#: `forall<T>` of its own but the helper of "where_inner", which is written
+#: over its parent's `@T`; a plain helper has no such second form.
+DECLARED_SHAPES = [
+    (declared, shape)
+    for declared in DECLARED
+    for shape in (*SHAPES, "where_inner")
+    if declared != "plain" or shape != "where_inner"
+]
 
 #: The clause each measure writes, and the recursive call's argument.  Under
 #: "guarded" the argument is a call whose contract says nothing of its result,
@@ -98,30 +118,58 @@ def _contracts(clauses: list[str], position: str) -> list[str]:
             *clauses[2:]]
 
 
-def _fn(head: str, contracts: list[str], callee: str, argument: str) -> str:
+#: What instantiates a generic `f`: the one caller outside its recursion.
+_GO = """
+public fn go(@Int -> @Int)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  f(@Int.0, true)
+}
+"""
+
+
+def _fn(head: str, contracts: list[str], callee: str, argument: str,
+        generic: bool) -> str:
     lines = "".join(f"  {c}\n" for c in contracts)
-    return (f"{head}(@Int -> @Int)\n{lines}  effects(pure)\n{{\n"
-            f"  if @Int.0 <= 0 then {{ 0 }} else {{ {callee}({argument}) }}\n"
+    params, passed = ("@Int, @T", ", @T.0") if generic else ("@Int", "")
+    return (f"{head}({params} -> @Int)\n{lines}  effects(pure)\n{{\n"
+            f"  if @Int.0 <= 0 then {{ 0 }} "
+            f"else {{ {callee}({argument}{passed}) }}\n"
             "}\n")
 
 
+def _held_first(shape: str) -> bool:
+    """Whether `f`, and not `g`, is the member that carries the clauses."""
+    return shape in ("self", "where_parent", "top_first")
+
+
 def _program(shape: str, clauses: list[str], position: str,
-             argument: str) -> str:
+             argument: str, declared: str = "plain") -> str:
     """The recursion *shape*, whose named member carries *clauses* and whose
     other member, where it has one, carries the one clause `@Int.0`."""
     held = _contracts([f"decreases({c})" for c in clauses], position)
     plain = _contracts(["decreases(@Int.0)"], "after")
+    generic = declared != "plain"
+    forall = "forall<T> " if generic else ""
+    parent = f"private {forall}fn f" if generic else "public fn f"
+    end = _GO if declared == "instance" else ""
+
+    def fn(head: str, contracts: list[str], callee: str) -> str:
+        return _fn(head, contracts, callee, argument, generic)
+
     if shape == "self":
-        return _STEP + _fn("public fn f", held, "f", argument)
-    first, second = ((held, plain) if shape in ("where_parent", "top_first")
-                     else (plain, held))
+        return _STEP + fn(parent, held, "f") + end
+    first, second = (held, plain) if _held_first(shape) else (plain, held)
     if shape.startswith("top"):
-        return (_STEP + _fn("public fn f", first, "g", argument) + "\n"
-                + _fn("private fn g", second, "f", argument))
+        return (_STEP + fn(parent, first, "g") + "\n"
+                + fn(f"private {forall}fn g", second, "f") + end)
+    inner = "fn g" if shape == "where_inner" else f"{forall}fn g"
     helper = "".join(f"  {line}\n" for line in
-                     _fn("fn g", second, "f", argument).splitlines())
-    return (_STEP + _fn("public fn f", first, "g", argument)
-            + "where {\n" + helper + "}\n")
+                     fn(inner, second, "f").splitlines())
+    return (_STEP + fn(parent, first, "g")
+            + "where {\n" + helper + "}\n" + end)
 
 
 def _surplus_sites(source: str, count: int) -> list[tuple[int, int]]:
@@ -145,52 +193,105 @@ def _surplus_sites(source: str, count: int) -> list[tuple[int, int]]:
 #: clause or the last; where the named measure is the proved one, the surplus
 #: clauses differ from it only in text, so one order is enough.
 REFUSED = [
-    (count, position, shape, measure, lead)
-    for count, position, shape, measure, lead in itertools.product(
-        (2, 3), POSITIONS, SHAPES, MEASURES, ("first", "last"))
+    (count, position, declared, shape, measure, lead)
+    for count, position, (declared, shape), measure, lead in itertools.product(
+        (2, 3), POSITIONS, DECLARED_SHAPES, MEASURES, ("first", "last"))
     if measure != "proved" or lead == "first"
 ]
 
 #: One clause.  A single clause cannot be split.
 ACCEPTED = [
-    (position, shape, measure)
-    for position, shape, measure in itertools.product(
-        POSITIONS, SHAPES, MEASURES)
+    (position, declared, shape, measure)
+    for position, (declared, shape), measure in itertools.product(
+        POSITIONS, DECLARED_SHAPES, MEASURES)
     if position != "split"
 ]
 
 
 @pytest.mark.parametrize(
-    ("count", "position", "shape", "measure", "lead"), REFUSED)
+    ("count", "position", "declared", "shape", "measure", "lead"), REFUSED)
 def test_a_second_clause_is_refused_where_it_stands(
-    count: int, position: str, shape: str, measure: str, lead: str,
+    count: int, position: str, declared: str, shape: str, measure: str,
+    lead: str,
 ) -> None:
     clauses = [_SURPLUS] * (count - 1)
     clauses.insert(0 if lead == "first" else count - 1, _CLAUSE[measure])
-    source = _program(shape, clauses, position, _ARGUMENT[measure])
-    found = [(d.error_code, d.location.line, d.location.column)
-             for d in pipeline.check(source).errors]
-    assert found == [("E194", line, column)
-                     for line, column in _surplus_sites(source, count)]
+    source = _program(shape, clauses, position, _ARGUMENT[measure], declared)
+    assert _errors_of(source) == [
+        ("E194", line, column)
+        for line, column in _surplus_sites(source, count)]
 
 
-@pytest.mark.parametrize(("position", "shape", "measure"), ACCEPTED)
+def _errors_of(source: str) -> list[tuple[str, int, int]]:
+    return [(d.error_code, d.location.line, d.location.column)
+            for d in pipeline.check(source).errors]
+
+
+def _proof_reads_the_cycle(declared: str, shape: str, first: bool) -> bool:
+    """Whether the verifier compares every call on the cycle of `f` (*first*)
+    or of `g`, which a proof of its measure needs (spec §5.6.2).
+
+    A plain function's cycle is the call graph's.  A generic is proved an
+    instance at a time, over a copy of its declaration with its `where`
+    block, so the copy has to hold the whole cycle
+    (`ContractVerifier._decreases_group`).  One through another top-level
+    generic leaves the copy, and so does the cycle of a helper that is a
+    generic of its own, whose copy has no parent.  Each is left to run time."""
+    if declared == "plain" or shape in ("self", "where_inner"):
+        return True
+    return first and shape.startswith("where")
+
+
+def _expected_records(
+    declared: str, shape: str, measure: str, clause_lines: list[int],
+) -> dict[int, tuple[str, str]]:
+    """The status and code the one clause of each member has, by its line.
+
+    A generic that nothing instantiates has no concrete type to be verified
+    at: its own clause is Tier 3 (E520, spec §6.8), and its helpers, verified
+    with an instance of it, have no record."""
+    members = [True] if shape == "self" else [True, False]
+    left = ("tier3", "E520" if declared == "template" else "E525")
+    expected: dict[int, tuple[str, str]] = {}
+    for first, line in zip(members, clause_lines, strict=True):
+        if declared == "template":
+            if first or shape.startswith("top"):
+                expected[line] = left
+        elif measure == "proved" and _proof_reads_the_cycle(
+                declared, shape, first):
+            expected[line] = ("verified", "")
+        elif (measure == "stuck" and first is not _held_first(shape)
+                and _proof_reads_the_cycle(declared, shape, first)):
+            # Its own measure is `@Int.0`, positive where it calls, and the
+            # callee's is the constant 0, so this member's calls do decrease.
+            expected[line] = ("verified", "")
+        else:
+            expected[line] = left
+    return expected
+
+
+@pytest.mark.parametrize(
+    ("position", "declared", "shape", "measure"), ACCEPTED)
 def test_one_clause_has_its_check_and_runs_as_it_says(
-    position: str, shape: str, measure: str,
+    position: str, declared: str, shape: str, measure: str,
 ) -> None:
     source = _program(
-        shape, [_CLAUSE[measure]], position, _ARGUMENT[measure])
+        shape, [_CLAUSE[measure]], position, _ARGUMENT[measure], declared)
     verified = pipeline.verify(source, reconcile=True)
     assert verified.ok, verified.errors
     assert not {"E541", "W004"} & {
         d.error_code for d in verified.diagnostics}
+    lines = [number for number, line in enumerate(source.splitlines(), 1)
+             if "decreases(" in line]
     records = [o for o in verified.obligations if o.kind == "decreases"]
-    assert len(records) == (1 if shape == "self" else 2)
-    expected = "verified" if measure == "proved" else "tier3"
-    named = [o for o in records if o.expr_text == _CLAUSE[measure]]
-    assert named and {o.status for o in named} == {expected}
+    assert len(records) == len({o.line for o in records})
+    assert {o.line: (o.status, o.error_code) for o in records} == (
+        _expected_records(declared, shape, measure, lines))
 
-    ran = pipeline.run(source, fn="f", args=[5])
+    if declared == "template":
+        return  # nothing instantiates it, so the module holds no code to run
+    ran = pipeline.run(
+        source, fn="f" if declared == "plain" else "go", args=[5])
     if measure == "stuck":
         assert isinstance(ran.trap, WasmTrapError), ran
         assert "failed to decrease" in str(ran.trap)
@@ -198,10 +299,15 @@ def test_one_clause_has_its_check_and_runs_as_it_says(
         assert ran.value == 0
 
 
-@pytest.mark.parametrize("shape", SHAPES)
-def test_no_clause_is_the_missing_measure(shape: str) -> None:
-    source = _program(shape, [], "after", "@Int.0 - 1")
-    assert [d.error_code for d in pipeline.check(source).errors] == ["E137"]
+def test_no_clause_is_the_missing_measure() -> None:
+    """Every shape under every declaration: the member with no clause, and
+    that member alone."""
+    found = {
+        (declared, shape): [code for code, _, _ in _errors_of(_program(
+            shape, [], "after", "@Int.0 - 1", declared))]
+        for declared, shape in DECLARED_SHAPES
+    }
+    assert found == dict.fromkeys(DECLARED_SHAPES, ["E137"])
 
 
 # =====================================================================
@@ -221,6 +327,23 @@ def test_repro_2156_both_orders_are_refused(clauses: tuple[str, str]) -> None:
     assert (error.error_code, error.location.line, error.location.column) == (
         "E194", 5, 3)
     assert error.source_line.strip() == f"decreases({clauses[1]})"
+
+
+def test_repro_2156_a_generic_has_one_clause_too() -> None:
+    """The refusal is the declaration's: a `forall<T>` is held to it whether
+    a call instantiates it or nothing does, and so is a generic helper."""
+    for declared, shape in DECLARED_SHAPES:
+        for clauses in (["@Int.0", "0"], ["0", "@Int.0"]):
+            source = _program(shape, clauses, "after", "@Int.0 - 1", declared)
+            ((line, column),) = _surplus_sites(source, 2)
+            assert _errors_of(source) == [("E194", line, column)], (
+                declared, shape, clauses)
+
+
+def test_repro_2156_two_identical_clauses_are_two_clauses() -> None:
+    """The surplus clause is the one that is not the accessor's node: the two
+    are equal, and only their places tell them apart."""
+    assert _errors_of(_down("@Int.0", "@Int.0")) == [("E194", 5, 3)]
 
 
 def test_the_refusal_is_the_whole_text() -> None:
@@ -304,17 +427,10 @@ def test_the_accessor_is_the_first_clause_or_none() -> None:
     assert two.decreases is two.contracts[2]
 
 
-@pytest.mark.parametrize(("clauses", "status", "value"), [
-    (("@Int.0", "0"), "verified", 0),
-    (("0", "@Int.0"), "tier3", None),
-])
-def test_every_phase_reads_the_accessors_clause(
-    monkeypatch: pytest.MonkeyPatch,
-    clauses: tuple[str, str], status: str, value: int | None,
-) -> None:
-    """With the refusal set aside, a program of two clauses is the one
-    program that can tell a reader of another clause from a reader of the
-    accessor's: the record, the row and the guard are each the first's."""
+def _set_the_refusal_aside(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A program of two clauses is the one program that can tell a reader of
+    another clause from a reader of the accessor's, and the checker refuses
+    it, so here the check reports every error but E194."""
     refuse = TypeChecker._error
 
     def all_but_the_refusal(self: TypeChecker, *args: Any, **kw: Any) -> None:
@@ -322,20 +438,86 @@ def test_every_phase_reads_the_accessors_clause(
             refuse(self, *args, **kw)
 
     monkeypatch.setattr(TypeChecker, "_error", all_but_the_refusal)
-    source = _down(*clauses)
+
+
+def _typed(source: str) -> TypedProgram:
     checked = pipeline.check(source)
-    typed = build(checked.program, checked.resolved or [], checked.artifacts)
-    result = verify(typed, source)
-    records = [o for o in result.obligations if o.kind == "decreases"]
-    assert [(o.expr_text, o.status, o.line) for o in records] == [
-        (clauses[0], status, 4)]
-    compiled = codegen_compile(typed, source=source)
-    assert compiled.ok, compiled.diagnostics
-    if value is None:
-        with pytest.raises(WasmTrapError, match="failed to decrease"):
-            execute(compiled, fn_name="down", args=[3])
-    else:
-        assert execute(compiled, fn_name="down", args=[3]).value == value
+    return build(checked.program, checked.resolved or [], checked.artifacts)
+
+
+def test_repro_2156_every_phase_reads_the_accessors_clause(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The record, the row and the guard are each the first clause's, of a
+    plain function and of a generic's instance."""
+    _set_the_refusal_aside(monkeypatch)
+    for source, fn, line in (
+        (_down("@Int.0", "0"), "down", 4),
+        (_program("self", ["@Int.0", "0"], "after", "@Int.0 - 1", "instance"),
+         "go", 12),
+    ):
+        swapped = source.replace(
+            "decreases(@Int.0)\n  decreases(0)",
+            "decreases(0)\n  decreases(@Int.0)")
+        assert swapped != source
+        for text, clause, status in ((source, "@Int.0", "verified"),
+                                     (swapped, "0", "tier3")):
+            typed = _typed(text)
+            records = [o for o in verify(typed, text).obligations
+                       if o.kind == "decreases"]
+            assert [(o.expr_text, o.status, o.line) for o in records] == [
+                (clause, status, line)]
+            compiled = codegen_compile(typed, source=text)
+            assert compiled.ok, compiled.diagnostics
+            if status == "tier3":
+                with pytest.raises(WasmTrapError, match="failed to decrease"):
+                    execute(compiled, fn_name=fn, args=[3])
+            else:
+                assert execute(compiled, fn_name=fn, args=[3]).value == 0
+
+
+def test_repro_2156_the_measures_operations_are_the_accessors_clauses(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The entry evaluation obligates the operations of the clause the guard
+    evaluates, and none of a surplus one's."""
+    _set_the_refusal_aside(monkeypatch)
+    for clauses, places in ((("@Int.0 + 1", "@Int.0"), {4}),
+                            (("@Int.0", "@Int.0 + 1"), set())):
+        source = _down(*clauses)
+        assert {o.line for o in verify(_typed(source), source).obligations
+                if o.kind == "int_overflow" and o.line < 6} == places
+
+
+def test_repro_2156_a_template_reads_the_accessors_clause(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A generic that nothing instantiates is not verified, and its clauses
+    are recorded by a step of their own, which took each `decreases`: one
+    record and one E520, in the order the contract is written."""
+    _set_the_refusal_aside(monkeypatch)
+    source = _program(
+        "self", ["@Int.0", "0"], "between", "@Int.0 - 1", "template")
+    result = verify(_typed(source), source)
+    assert [(o.kind, o.expr_text, o.status, o.line)
+            for o in result.obligations
+            if o.fn_name == "f" and o.kind != "int_overflow"] == [
+        ("requires", "true", "verified", 10),
+        ("decreases", "@Int.0", "tier3", 11),
+        ("ensures", "true", "verified", 13)]
+    assert [(d.error_code, d.location.line) for d in result.diagnostics] == [
+        ("E520", 11)]
+
+
+def test_a_contract_of_an_unknown_kind_has_no_obligation_kind() -> None:
+    """Each clause a function can carry is named, and a kind the AST grew and
+    this reading did not is an error, not a termination measure."""
+    clause = _parsed_down("@Int.0").contracts
+    assert [ContractVerifier._contract_kind(c) for c in clause] == [
+        "requires", "ensures", "decreases"]
+    with pytest.raises(TypeError, match="Invariant"):
+        ContractVerifier._contract_kind(
+            ast.Invariant(expr=ast.BoolLit(value=True)))
 
 
 def test_a_call_across_a_cycle_compares_the_callees_own_measure() -> None:
@@ -385,6 +567,8 @@ ALLOWED = {
         1, "prints each clause it is given, before any check"),
     ("vera/obligations/core.py", "expr_text_for"): (
         1, "renders the one clause it is given"),
+    ("vera/verifier.py", "ContractVerifier._contract_kind"): (
+        1, "names the kind of the one clause it is given"),
 }
 
 
@@ -411,10 +595,379 @@ def _uses(tree: pyast.Module) -> list[str]:
     return found
 
 
+def _sources() -> list[tuple[str, pyast.Module]]:
+    return [(path.relative_to(ROOT).as_posix(),
+             pyast.parse(path.read_text(encoding="utf-8")))
+            for path in sorted((ROOT / "vera").rglob("*.py"))]
+
+
 def test_no_other_code_selects_a_decreases_clause() -> None:
     found = Counter(
-        (path.relative_to(ROOT).as_posix(), where)
-        for path in (ROOT / "vera").rglob("*.py")
-        for where in _uses(pyast.parse(path.read_text(encoding="utf-8")))
-    )
+        (path, where) for path, tree in _sources() for where in _uses(tree))
     assert found == {place: uses for place, (uses, _) in ALLOWED.items()}
+
+
+# =====================================================================
+# A measure reached by ruling the other kinds out
+# =====================================================================
+
+#: Every kind of clause the AST has.
+KINDS = frozenset(ast.Contract.__subclasses__())
+
+#: A function's definition, and a loop over an iterable, in both spellings.
+_DEFINITIONS = (pyast.FunctionDef, pyast.AsyncFunctionDef)
+_FOR = (pyast.For, pyast.AsyncFor)
+
+#: By the text of the expression tested, the kinds a test has ruled out.
+Ruled = dict[str, frozenset[type]]
+
+
+def _kinds_of(node: pyast.expr) -> frozenset[type] | None:
+    """The kinds an `isinstance` test's class, or an annotation, covers; None
+    where it names a class that is not the AST's."""
+    if isinstance(node, pyast.Tuple):
+        parts = node.elts
+    elif isinstance(node, pyast.BinOp):
+        parts = [node.left, node.right]
+    else:
+        name = (node.id if isinstance(node, pyast.Name)
+                else node.attr if isinstance(node, pyast.Attribute) else "")
+        cls = getattr(ast, name, None)
+        return (frozenset(k for k in KINDS if issubclass(k, cls))
+                if isinstance(cls, type) else None)
+    covered = [_kinds_of(part) for part in parts]
+    return (None if None in covered
+            else frozenset().union(*(c for c in covered if c is not None)))
+
+
+def _either(paths: list[Ruled | None]) -> Ruled | None:
+    """What is ruled out where any of *paths* may have been taken."""
+    taken = [p for p in paths if p is not None]
+    if not taken:
+        return None
+    shared = {name: frozenset.intersection(*(p[name] for p in taken))
+              for name in taken[0] if all(name in p for p in taken)}
+    return {name: kinds for name, kinds in shared.items() if kinds}
+
+
+class _Eliminations:
+    """The lines of one definition that act on a clause which can be a
+    `decreases` only because a test has ruled another kind out.
+
+    A test that names `Decreases` is :func:`_uses`'s to find, and a clause
+    known to be the accessor's by identity (`c is fn.decreases`) is chosen by
+    the accessor.  A path that only leaves (`continue`, `raise`, a `return` of
+    nothing, `None` or `False`) says nothing of the clause it was given."""
+
+    def __init__(
+        self, definition: pyast.FunctionDef | pyast.AsyncFunctionDef,
+    ) -> None:
+        self.lines: list[int] = []
+        #: The names assigned from the accessor.
+        self._measures = {
+            pyast.unparse(target)
+            for node in pyast.walk(definition)
+            if isinstance(node, pyast.Assign) and self._accessor(node.value)
+            for target in node.targets}
+        start: Ruled = {}
+        spec = definition.args
+        for arg in (*spec.posonlyargs, *spec.args, *spec.kwonlyargs):
+            covered = _kinds_of(arg.annotation) if arg.annotation else None
+            if covered and ast.Decreases not in covered:
+                start[arg.arg] = KINDS - covered
+        self._block(definition.body, start)
+
+    @staticmethod
+    def _accessor(node: pyast.expr) -> bool:
+        return isinstance(node, pyast.Attribute) and node.attr == "decreases"
+
+    def _acts(self, node: pyast.AST, ruled: Ruled) -> None:
+        if any(ast.Decreases not in kinds for kinds in ruled.values()):
+            self.lines.append(node.lineno)
+
+    # -- tests ----------------------------------------------------------
+
+    def _test(self, node: pyast.expr, ruled: Ruled) -> tuple[Ruled, Ruled]:
+        """What is ruled out where *node* holds, and where it does not."""
+        if isinstance(node, pyast.UnaryOp) and isinstance(node.op, pyast.Not):
+            holds, fails = self._test(node.operand, ruled)
+            return fails, holds
+        if isinstance(node, pyast.BoolOp):
+            conjoined = isinstance(node.op, pyast.And)
+            left: list[Ruled | None] = []
+            for operand in node.values:
+                holds, fails = self._test(operand, ruled)
+                ruled, stops = (holds, fails) if conjoined else (fails, holds)
+                left.append(stops)
+            out = _either(left) or {}
+            return (ruled, out) if conjoined else (out, ruled)
+        self._value(node, ruled)
+        if (isinstance(node, pyast.Call) and len(node.args) == 2
+                and pyast.unparse(node.func) == "isinstance"):
+            covered = _kinds_of(node.args[1])
+            if covered is None:
+                return ruled, ruled
+            name = pyast.unparse(node.args[0])
+            was = ruled.get(name, frozenset())
+            holds = dict(ruled)
+            if covered != KINDS:
+                holds.pop(name, None)
+                if ast.Decreases not in covered:
+                    holds[name] = KINDS - covered
+            fails = {**ruled, name: was | covered} if covered else ruled
+            return holds, fails
+        if (isinstance(node, pyast.Compare) and len(node.ops) == 1
+                and isinstance(node.ops[0], (pyast.Is, pyast.IsNot))
+                and (self._accessor(node.comparators[0])
+                     or pyast.unparse(node.comparators[0]) in self._measures)):
+            chosen = {name: kinds for name, kinds in ruled.items()
+                      if name != pyast.unparse(node.left)}
+            return ((chosen, ruled) if isinstance(node.ops[0], pyast.Is)
+                    else (ruled, chosen))
+        return ruled, ruled
+
+    # -- expressions ----------------------------------------------------
+
+    def _arm(self, node: pyast.expr, ruled: Ruled) -> None:
+        if not (isinstance(node, pyast.Constant)
+                and (node.value is None or node.value is False)):
+            self._acts(node, ruled)
+        self._value(node, ruled)
+
+    def _value(self, node: pyast.AST, ruled: Ruled) -> None:
+        """The conditional expressions and the filtered comprehensions of
+        *node*, each of which acts on what its test lets through."""
+        if isinstance(node, pyast.IfExp):
+            holds, fails = self._test(node.test, ruled)
+            self._arm(node.body, {} if holds == ruled else holds)
+            self._arm(node.orelse, {} if fails == ruled else fails)
+            return
+        if isinstance(node, (pyast.ListComp, pyast.SetComp, pyast.DictComp,
+                             pyast.GeneratorExp)):
+            inside = ruled
+            for loop in node.generators:
+                self._value(loop.iter, inside)
+                inside = self._without(inside, loop.target)
+                for test in loop.ifs:
+                    inside, _ = self._test(test, inside)
+            if inside != ruled:
+                self._acts(node, inside)
+            return
+        for child in pyast.iter_child_nodes(node):
+            self._value(child, ruled)
+
+    @staticmethod
+    def _without(ruled: Ruled, *targets: pyast.expr) -> Ruled:
+        """*ruled* once each of *targets* holds another value."""
+        names = {n.id for target in targets for n in pyast.walk(target)
+                 if isinstance(n, pyast.Name)}
+        return {name: kinds for name, kinds in ruled.items()
+                if name.split(".")[0] not in names}
+
+    # -- statements -----------------------------------------------------
+
+    def _block(self, body: list[pyast.stmt], ruled: Ruled | None,
+               ) -> Ruled | None:
+        """What is ruled out after *body*, or None where it always leaves."""
+        for node in body:
+            if ruled is None:
+                return None
+            ruled = self._statement(node, ruled)
+        return ruled
+
+    def _statement(self, node: pyast.stmt, ruled: Ruled) -> Ruled | None:
+        if isinstance(node, pyast.If):
+            holds, fails = self._test(node.test, ruled)
+            return _either([self._block(node.body, holds),
+                            self._block(node.orelse, fails)])
+        if isinstance(node, (*_FOR, pyast.While)):
+            if isinstance(node, _FOR):
+                self._value(node.iter, ruled)
+                inside = self._without(ruled, node.target)
+            else:
+                inside, _ = self._test(node.test, ruled)
+            after = self._block(node.body, inside)
+            return self._block(node.orelse, _either([ruled, after]))
+        if isinstance(node, (pyast.With, pyast.AsyncWith)):
+            return self._block(node.body, ruled)
+        if isinstance(node, pyast.Try):
+            tried = self._block([*node.body, *node.orelse], ruled)
+            ends = [tried, *(self._block(h.body, ruled)
+                             for h in node.handlers)]
+            return self._block(node.finalbody, _either(ends))
+        if isinstance(node, pyast.Assert):
+            holds, _ = self._test(node.test, ruled)
+            return holds
+        if isinstance(node, (*_DEFINITIONS, pyast.ClassDef)):
+            return ruled  # a scope of its own, read as one
+        if isinstance(node, (pyast.Raise, pyast.Continue, pyast.Break)):
+            return None
+        if isinstance(node, (pyast.Pass, pyast.Import, pyast.ImportFrom,
+                             pyast.Global, pyast.Nonlocal)):
+            return ruled
+        if isinstance(node, pyast.Return):
+            if node.value is not None:
+                self._arm(node.value, ruled)
+            return None
+        assert isinstance(node, (pyast.Expr, pyast.Assign, pyast.AnnAssign,
+                                 pyast.AugAssign, pyast.Delete)), (
+            f"the scan has no reading of a {type(node).__name__} statement")
+        if not (isinstance(node, pyast.Expr)
+                and isinstance(node.value, pyast.Constant)):
+            self._acts(node, ruled)
+        self._value(node, ruled)
+        targets = (node.targets if isinstance(node, pyast.Assign)
+                   else [node.target] if isinstance(node, pyast.AnnAssign)
+                   else [])
+        return self._without(ruled, *targets)
+
+
+def _eliminations(tree: pyast.Module) -> list[tuple[str, int]]:
+    """Each definition in *tree* that acts on a measure it never names, with
+    the first line that does."""
+    return [(node.name, lines[0]) for node in pyast.walk(tree)
+            if isinstance(node, _DEFINITIONS)
+            and (lines := _Eliminations(node).lines)]
+
+
+def test_no_code_reaches_a_measure_by_ruling_the_other_kinds_out() -> None:
+    """`ContractVerifier._contract_kind` called what was neither a `requires`
+    nor an `ensures` a `decreases`, so the step that recorded an
+    uninstantiated generic's clauses read each measure and no scan for the
+    name `Decreases` could see it."""
+    assert [(path, *found) for path, tree in _sources()
+            for found in _eliminations(tree)] == []
+
+
+#: Code that acts on what is left once the other kinds are ruled out.
+_REACHES = {
+    "the fall-through the verifier had": """
+        def kind(contract: ast.Contract) -> str:
+            if isinstance(contract, ast.Requires):
+                return "requires"
+            if isinstance(contract, ast.Ensures):
+                return "ensures"
+            return "decreases"
+        """,
+    "an else": """
+        def read(decl):
+            for c in decl.contracts:
+                if isinstance(c, (ast.Requires, ast.Ensures)):
+                    predicates.append(c)
+                else:
+                    measures.append(c)
+        """,
+    "a name given to the rest": """
+        def message(c):
+            if isinstance(c, ast.Requires):
+                clause = "requires"
+            elif isinstance(c, ast.Ensures):
+                clause = "ensures"
+            else:
+                clause = "decreases"
+            return f"{clause} failed"
+        """,
+    "a negated test": """
+        def read(decl):
+            for c in decl.contracts:
+                if not isinstance(c, ast.Requires | ast.Ensures):
+                    return c
+        """,
+    "what follows a skip": """
+        def read(decl):
+            for c in decl.contracts:
+                if isinstance(c, ast.Requires) or isinstance(c, ast.Ensures):
+                    continue
+                record(c)
+        """,
+    "a filtered comprehension": """
+        def read(decl):
+            return [c for c in decl.contracts
+                    if not isinstance(c, (Requires, Ensures))]
+        """,
+    "a conditional expression": """
+        def kind(c):
+            return "clause" if isinstance(c, ast.Requires) else "measure"
+        """,
+}
+
+#: Code beside those that is right.
+_STANDS = {
+    "each kind named, and any other refused": """
+        def kind(contract: ast.Contract) -> str:
+            if isinstance(contract, ast.Requires):
+                return "requires"
+            if isinstance(contract, ast.Ensures):
+                return "ensures"
+            if isinstance(contract, ast.Decreases):
+                return "decreases"
+            raise TypeError(type(contract).__name__)
+        """,
+    "the kinds it does not read refused": """
+        def text(contract: ast.Contract) -> str:
+            if isinstance(contract, ast.Requires):
+                return "requires"
+            raise TypeError(type(contract).__name__)
+        """,
+    "a question answered False": """
+        def trivial(contract: ast.Contract) -> bool:
+            if isinstance(contract, ast.Requires):
+                return is_true(contract.expr)
+            if isinstance(contract, ast.Ensures):
+                return is_true(contract.expr)
+            return False
+        """,
+    "a parameter that cannot be a measure": """
+        def text(contract: ast.Requires | ast.Ensures) -> str:
+            if isinstance(contract, ast.Requires):
+                return "requires"
+            else:
+                return "ensures"
+        """,
+    "the accessor's clause, by identity": """
+        def rows(d):
+            measure = d.decreases
+            for c in d.contracts:
+                if isinstance(c, ast.Requires):
+                    add("requires", c)
+                elif isinstance(c, ast.Ensures):
+                    add("ensures", c)
+                elif measure is not None and c is measure:
+                    add("decreases", measure)
+        """,
+    "the last kind asserted": """
+        def text(contract: ast.Contract) -> str:
+            if isinstance(contract, ast.Requires):
+                return "requires"
+            assert isinstance(contract, ast.Ensures)
+            return "ensures"
+        """,
+    "one kind picked out": """
+        def read(decl):
+            for c in decl.contracts:
+                if not isinstance(c, ast.Ensures):
+                    continue
+                record(c)
+            for c in decl.contracts:
+                if isinstance(c, ast.Requires) and c.expr:
+                    record(c)
+            done()
+            return [c for c in decl.contracts if isinstance(c, ast.Requires)]
+        """,
+    "every clause handled alike": """
+        def read(decl):
+            for c in decl.contracts:
+                if isinstance(c, ast.Requires):
+                    count()
+                walk(c)
+        """,
+}
+
+
+def test_the_elimination_scan_tells_the_two_apart() -> None:
+    def seen(snippets: dict[str, str]) -> dict[str, bool]:
+        return {name: bool(_eliminations(pyast.parse(textwrap.dedent(code))))
+                for name, code in snippets.items()}
+
+    assert seen(_REACHES) == dict.fromkeys(_REACHES, True)
+    assert seen(_STANDS) == dict.fromkeys(_STANDS, False)

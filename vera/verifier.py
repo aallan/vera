@@ -2583,18 +2583,21 @@ class ContractVerifier:
 
     @staticmethod
     def _contract_kind(contract: ast.Contract) -> ObligationKind:
-        """Map a contract AST node to its obligation kind.
+        """Map a function's contract clause to its obligation kind.
 
-        ``Invariant`` (the fourth Contract subclass) is a data-decl
-        contract (#686, unimplemented) and never appears in
-        ``FnDecl.contracts``; the Decreases fallback is the only other
-        function-level contract.
+        Each kind is named, so a clause of any other is an error here and
+        never taken for the measure (#2156).  ``Invariant`` (the fourth
+        Contract subclass) is a data-decl contract (#686, unimplemented)
+        and never appears in ``FnDecl.contracts``.
         """
         if isinstance(contract, ast.Requires):
             return "requires"
         if isinstance(contract, ast.Ensures):
             return "ensures"
-        return "decreases"
+        if isinstance(contract, ast.Decreases):
+            return "decreases"
+        raise TypeError(
+            f"no obligation kind for a {type(contract).__name__} clause")
 
     # -----------------------------------------------------------------
     # Registration pass
@@ -5124,12 +5127,15 @@ class ContractVerifier:
             # Never instantiated in this program: the body's type variables
             # can't be represented in Z3, so non-trivial contracts fall to
             # Tier 3 (E520); only a concrete refined return is still discharged
-            # statically (#746).
+            # statically (#746).  The clauses are taken in the order written,
+            # and the measure is the accessor's (#2156).
             for contract in decl.contracts:
+                kind = self._contract_kind(contract)
+                if kind == "decreases" and contract is not decl.decreases:
+                    continue
                 if not self._is_trivial(contract):
                     self._record_obligation(
-                        decl.name, self._contract_kind(contract),
-                        contract, "tier3", error_code="E520",
+                        decl.name, kind, contract, "tier3", error_code="E520",
                     )
                     self._warning(
                         contract,
@@ -5150,8 +5156,7 @@ class ContractVerifier:
                     )
                 else:
                     self._record_obligation(
-                        decl.name, self._contract_kind(contract),
-                        contract, "verified",
+                        decl.name, kind, contract, "verified",
                     )
             # #746/#555: a *concrete* refined return on a generic function is
             # T-independent, so it can be discharged statically even though the
