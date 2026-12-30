@@ -627,6 +627,11 @@ def test_a_template_written_wrong_takes_no_text_after_it(opened: str) -> None:
         "before\n```vera\nx\n```\nafter\n")
 
 
+def test_a_template_closed_on_its_line_takes_that_line_alone() -> None:
+    text = 'before\n<!-- vera:template name="t" -->\nafter\n'
+    assert _load("doc_annotations").strip_annotations(text) == "before\nafter\n"
+
+
 # ---------------------------------------------------------------------------
 # The class: tag x first word x marker x stage outcome
 # ---------------------------------------------------------------------------
