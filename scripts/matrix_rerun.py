@@ -18,7 +18,8 @@ of the attempt that completed:
 
 - the run must be one of the two that gate something nobody else watches:
   Nightly matrix's scheduled run, and CI's run for a push (the full matrix
-  runs there when the push raises the version, and its completion is the one
+  runs there when the push raises the version and no pull request's run tested
+  the same files, and its completion is the one
   ``release.yml`` waits for), on ``main`` of this repository.  A pull
   request's run is re-run by whoever owns the pull request, and a dispatched
   nightly run by whoever started it;

@@ -1,9 +1,10 @@
 #!/usr/bin/env python
 """Wait for CI's run on a commit, and pass only if it succeeded.
 
-The full test matrix runs after the merge rather than on the pull request:
-the push event a version-raising merge produces on ``main`` runs it in CI.
-``release.yml`` starts when that run completes, so an ordinary release does
+CI's push run on a version-raising merge holds the commit to the full test
+matrix, which ran on the release pull request, or runs in the push run where
+that run did not test the same files (scripts/matrix_gate.py).
+``release.yml`` starts when the push run completes, so an ordinary release does
 not wait; a production recovery, dispatched by hand, has no CI run behind
 it, and ``release.yml``'s first job runs this before anything of it starts,
 so it publishes only once CI's run on the dispatched commit has succeeded.
