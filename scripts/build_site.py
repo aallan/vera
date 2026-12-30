@@ -37,7 +37,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 # The doc gate's inline <!-- vera:skip-... --> and <!-- vera:run ... --> fence
 # markers (#538, #1481) are repo-tooling metadata: strip them from every
 # generated site asset.
-from doc_annotations import strip_annotations
+from doc_annotations import FencedBlock, read_document, strip_annotations
 
 # Single-sourced E001 doc example (#954): render_e001_doc_example() is the
 # same call README.md, spec/00-introduction.md, and tests/test_errors.py's
@@ -218,9 +218,6 @@ def _abs_links(text: str) -> str:
     Links that already start with http/https/# and anything inside
     fenced code blocks are left unchanged.
     """
-    # Walk line-by-line so fenced blocks may safely contain backticks.
-    # The regex-split approach (```[^`]*```) breaks when code inside a
-    # fence contains inline backticks, because [^`]* stops at the first one.
     # The optional leading ``!`` captures image embeds: an image must point
     # at the RAW host (actual bytes) — a ``blob/`` URL is an HTML page and
     # renders as a broken image wherever llms-full.txt is displayed.  Plain
@@ -229,22 +226,9 @@ def _abs_links(text: str) -> str:
         r"(!?)\[([^\]]+)\]\((?!https?://|#)([A-Za-z0-9_./#-][A-Za-z0-9_./#-]*)\)"
     )
     parts_inner: list[str] = []
-    in_fence = False
-    fence_marker: str | None = None
-    for line in text.splitlines(keepends=True):
-        m = re.match(r"^\s*(```|~~~)", line)
-        if m:
-            marker = m.group(1)
-            if not in_fence:
-                in_fence = True
-                fence_marker = marker
-            elif marker == fence_marker:
-                in_fence = False
-                fence_marker = None
-            parts_inner.append(line)
-            continue
-        if in_fence:
-            parts_inner.append(line)
+    for part in read_document(text.splitlines(keepends=True)):
+        if isinstance(part, FencedBlock):
+            parts_inner.extend(part.source)
         else:
             parts_inner.append(link_re.sub(
                 lambda m: (
@@ -252,7 +236,7 @@ def _abs_links(text: str) -> str:
                     if m.group(1)
                     else f"[{m.group(2)}]({REPO}/blob/main/{m.group(3)})"
                 ),
-                line,
+                part.text,
             ))
     return "".join(parts_inner)
 
@@ -642,7 +626,7 @@ SQL injection won't compile. Nearly every SQL injection starts the same way, wit
 
 When the model gets it wrong, every error comes back as an instruction:
 
-```
+```text
 {e001_example}
 ```
 

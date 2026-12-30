@@ -1142,7 +1142,7 @@ class TestCiRunsEveryGate:
         )
         for script, test_file in SUITE_COUNTERPART.items():
             assert script in entries, script
-            assert script not in runs, script
+            assert not re.search(rf"\bpython3?\b.*{re.escape(script)}", runs), script
             assert (ROOT / test_file).is_file(), test_file
 
 

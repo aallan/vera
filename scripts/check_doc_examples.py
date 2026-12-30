@@ -37,19 +37,19 @@ invocation or skips that example by property.
 
 Which blocks are Vera
 ---------------------
-A fence tagged ``vera`` always is: the author declared the language, so the
-block is held to the gate however it looks, and a fragment says so with a
-marker rather than being passed over by a guess.  An untagged fence, and an
-HTML ``<pre>`` block, is Vera when its first word, after comments, is one of
-the keywords in FIRST(``start``) of the compiler's own grammar, so a
-top-level form the grammar gains is recognised without an edit here.  The
-rule is fail-closed: it reads the first word and nothing else, so whether a
-block is gated never depends on whether the block is valid, and a mistake in
-its second token fails at parse rather than hiding the block.  A
-keyword-led block that is not a program (a function type such as
-``fn(@Int -> @Int)``, a quantifier, another language's code) carries a
-``vera:skip-parse`` marker with its reason, or its own language tag.  Any
-other language tag is not Vera, and a marker on such a block is a problem.
+The ones tagged ``vera``.  A fence's language is its tag and nothing else, so
+the author states it and the gate never guesses: a fence of a gated document
+with no tag, or with a tag outside ``LANGUAGES``, is a problem at its own line.
+An HTML ``<pre>`` states its tag as a ``language-`` class.  A marker on a
+block in another language is a problem too.  So every fence ends in exactly
+one of three places, which the report counts: compiled through every stage,
+stopped by a marker it states, or in a declared other language.
+
+A block that is not a whole program names the template it is compiled inside
+(``vera:in``, ``scripts/doc_annotations.py``), and the result goes through the
+same stages as any block.  Its diagnostics are reported at the fence's own
+lines.  ``UNREAD_CEILING`` counts the blocks a marker still stops before they
+parse, and a count above or below it fails the gate, so it can only fall.
 
 A ``vera:diagnostic`` pair (``scripts/check_diagnostic_examples.py``) marks
 its program as the expected failure at the pair's ``stage``, with the pair's
@@ -76,11 +76,12 @@ importing file.
 
 The coverage rule
 -----------------
-Every tracked document with a block the gate would read as Vera is in exactly
-one of ``DOC_GATES`` (the gate reads it) and ``NOT_GATED`` (with the reason it
-does not).  A document added later with Vera blocks and no entry fails the
-gate, and so does an entry that no longer matches a document, so neither list
-can drift from the tree.  The rule runs whenever the gate checks every
+Every tracked document with a Vera block is in exactly one of ``DOC_GATES``
+(the gate reads it) and ``NOT_GATED`` (with the reason it does not).  A
+document added later with Vera blocks and no entry fails the gate, and so does
+an entry that no longer matches a document, so neither list can drift from the
+tree.  A tracked document in neither list has no untagged block, so one with
+Vera in it cannot pass for a document without.  The rule runs whenever the gate checks every
 document, which is how pre-commit and CI run it.
 
 Usage::
@@ -92,7 +93,6 @@ Usage::
 from __future__ import annotations
 
 import contextlib
-import functools
 import io
 import json
 import os
@@ -117,6 +117,7 @@ from check_examples_run import (
 )
 from doc_annotations import (
     CATEGORIES,
+    LANGUAGES,
     REPLAYED_STAGES,
     Annotation,
     CodeBlock,
@@ -214,6 +215,18 @@ BENIGN_CHECK_WARNINGS: dict[str, str] = {
     ),
 }
 
+# How many blocks of the gated documents a marker stops before they parse, by
+# the marker's category.  Nothing past the parser reads them, so a stale one
+# goes unseen (#2135).  The gate holds the tree to these numbers exactly: a
+# block that gains such a marker fails it, and one that loses its marker
+# lowers the number here.  WRONG is left out, because there the failure is
+# what the block teaches and its code is held.
+UNREAD_CEILING: dict[str, int] = {
+    "FRAGMENT": 218,
+    "FUTURE": 1,
+    "ILLUSTRATIVE": 5,
+}
+
 # The properties a `vera:no-run` marker may name.  Where a property is the
 # one `check_examples_run.py` skips an example for, the definition is that
 # script's own.
@@ -248,81 +261,57 @@ _CLI_SCALARS: frozenset[str] = frozenset(
 # ---------------------------------------------------------------------------
 
 
-@functools.lru_cache(maxsize=1)
-def program_keywords() -> frozenset[str]:
-    """The words a Vera program can start with: FIRST(``start``) over the
-    compiler's own grammar, every one of them a keyword.
-
-    Raises when the grammar lets a program start with a token that is not a
-    literal keyword, because the selector's premise — that a program opens
-    with one of a fixed set of words — would no longer hold.
-    """
-    from lark.grammar import NonTerminal, Terminal
-    from lark.lexer import PatternStr
-
-    from vera.parser import _get_parser
-
-    parser = _get_parser()
-    first: dict[str, set[str]] = {r.origin.name: set() for r in parser.rules}
-    nullable: set[str] = set()
-    changed = True
-    while changed:
-        changed = False
-        for rule in parser.rules:
-            origin = rule.origin.name
-            empty_so_far = True
-            for sym in rule.expansion:
-                if isinstance(sym, Terminal):
-                    if sym.name not in first[origin]:
-                        first[origin].add(sym.name)
-                        changed = True
-                    empty_so_far = False
-                    break
-                if isinstance(sym, NonTerminal):
-                    before = len(first[origin])
-                    first[origin] |= first[sym.name]
-                    changed |= len(first[origin]) != before
-                    if sym.name not in nullable:
-                        empty_so_far = False
-                        break
-            if empty_so_far and origin not in nullable:
-                nullable.add(origin)
-                changed = True
-    terminals = {t.name: t for t in parser.terminals}
-    words: set[str] = set()
-    for name in first["start"]:
-        pattern = terminals[name].pattern
-        if not isinstance(pattern, PatternStr):
-            raise RuntimeError(
-                f"the grammar lets a program start with {name}, which is not "
-                f"a keyword; the untagged-block selector assumes a program "
-                f"opens with one"
-            )
-        words.add(pattern.value)
-    return frozenset(words)
-
-
-_FIRST_WORD_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
-
-
-def opens_with_a_program_keyword(text: str) -> bool:
-    """Whether the first word of *text*, after comments, is one of
-    :func:`program_keywords`.  Nothing after that word is read: selection is
-    fail-closed, so a block is gated whether or not it is valid."""
-    from vera.lexical import blank_comments
-
-    m = _FIRST_WORD_RE.match(blank_comments(text).lstrip())
-    return m is not None and m.group(0) in program_keywords()
-
-
 def selects(block: CodeBlock) -> bool:
-    """Whether the gate reads *block* as Vera (see the module docstring)."""
-    lang = block.lang.lower()
-    if lang == "vera":
-        return True
-    if lang != "":
-        return False
-    return opens_with_a_program_keyword(block.content)
+    """Whether the gate reads *block* as Vera: its tag says so."""
+    return block.lang.lower() == "vera"
+
+
+def language_problem(block: CodeBlock) -> str | None:
+    """Why *block* does not say what language it holds, or None."""
+    if not block.lang:
+        return (
+            f"line {block.line}: a code block with no language tag — tag it "
+            f"vera, or the language it holds ({', '.join(sorted(LANGUAGES))}; "
+            f"text for output and prose)"
+        )
+    if block.lang.lower() not in LANGUAGES:
+        return (
+            f"line {block.line}: the language tag {block.lang!r} is not one "
+            f"the gated documents use ({', '.join(sorted(LANGUAGES))}) — "
+            f"correct it, or add the language to LANGUAGES"
+        )
+    return None
+
+
+def unread(blocks: Iterable[CodeBlock]) -> Counter[str]:
+    """The Vera blocks a marker stops at the parse stage, by category, less
+    the WRONG ones: what the stages never read."""
+    return Counter(
+        a.category
+        for block in blocks if selects(block)
+        for a in block.annotations
+        if a.stage == "parse" and a.category != "WRONG"
+    )
+
+
+def ceiling_errors(count: Counter[str], ceiling: dict[str, int]) -> list[str]:
+    """Where *count* differs from *ceiling*, in either direction."""
+    errors: list[str] = []
+    for category in sorted({*count, *ceiling}):
+        found, held = count[category], ceiling.get(category, 0)
+        if found > held:
+            errors.append(
+                f"{found} blocks marked vera:skip-parse {category}, and "
+                f"UNREAD_CEILING holds {held} — a block that is not a whole "
+                f"program names a template (vera:in) instead of being skipped"
+            )
+        elif found < held:
+            errors.append(
+                f"{found} blocks marked vera:skip-parse {category}, and "
+                f"UNREAD_CEILING holds {held} — lower it to {found}, so the "
+                f"count cannot rise again"
+            )
+    return errors
 
 
 def scan_document(path: Path) -> tuple[list[CodeBlock], list[str]]:
@@ -403,9 +392,9 @@ def parse_error(content: str) -> StageFailure | None:
     except VeraError as exc:
         d = exc.diagnostic
         return StageFailure(
-            f"[{d.error_code}] block line {d.location.line}: "
-            f"{_first_line(d.description)}",
+            f"[{d.error_code}] {_first_line(d.description)}",
             (d.error_code or "none",),
+            d.location.line,
         )
     except Exception as exc:  # noqa: BLE001 — any parser crash is this block's parse failure, reported
         return StageFailure(f"{type(exc).__name__}: {_first_line(str(exc))}")
@@ -429,11 +418,15 @@ def _code(diagnostic: dict[str, Any]) -> str:
 
 
 def _diagnostic_text(diagnostic: dict[str, Any]) -> str:
-    line = (diagnostic.get("location") or {}).get("line")
     return (
-        f"[{diagnostic.get('error_code')}] block line {line}: "
+        f"[{diagnostic.get('error_code')}] "
         f"{_first_line(diagnostic.get('description') or '')}"
     )
+
+
+def _diagnostic_line(diagnostic: dict[str, Any]) -> int | None:
+    line = (diagnostic.get("location") or {}).get("line")
+    return line if isinstance(line, int) else None
 
 
 def cli_stage_error(
@@ -474,12 +467,15 @@ def cli_stage_error(
         return StageFailure(f"exited {code} with no diagnostic")
     codes = tuple(sorted(_code(d) for d in [*errors, *failing]))
     if errors:
-        return StageFailure(_diagnostic_text(errors[0]), codes)
+        return StageFailure(
+            _diagnostic_text(errors[0]), codes, _diagnostic_line(errors[0])
+        )
     return StageFailure(
         f"{_diagnostic_text(failing[0])} — the command only warns, but "
         f"{_code(failing[0])} is not a warning the gate lets a block through "
         f"with (BENIGN_CHECK_WARNINGS)",
         codes,
+        _diagnostic_line(failing[0]),
     )
 
 
@@ -739,7 +735,7 @@ class Workspace:
     def write(self, doc: str, block: CodeBlock) -> Path:
         slug = re.sub(r"[^A-Za-z0-9]+", "_", doc).strip("_")
         path = self.blocks / f"{slug}_L{block.line}.vera"
-        path.write_text(block.content + "\n", encoding="utf-8")
+        path.write_text(block.program + "\n", encoding="utf-8")
         return path
 
 
@@ -768,6 +764,8 @@ class DocReport(NamedTuple):
     total_blocks: int
     results: tuple[BlockResult, ...]
     problems: tuple[str, ...]
+    other: int  # blocks in a declared language other than Vera
+    unread: Counter[str]  # what `unread` counts
 
 
 def gate_document(
@@ -794,7 +792,7 @@ def _run_decision(
     from vera.ast import format_type_expr
 
     where = f"{doc} line {block.line}"
-    program = _program(block.content)
+    program = _program(block.program)
     exports = exported_functions(program)
     aliases = _aliases(program)
     by_name = {fn.name: fn for fn in exports}
@@ -871,20 +869,29 @@ def gate_file(
     implied, pair_problems = diagnostic_markers(path)
     problems += [f"{doc} {p}" for p in pair_problems]
     results: list[BlockResult] = []
+    other = 0
 
     for block in blocks:
         if block.line in implied:
             block = block._replace(
                 annotations=(*block.annotations, implied[block.line])
             )
+        unstated = language_problem(block)
+        if unstated is not None:
+            problems.append(f"{doc} {unstated}")
+            continue
         if not selects(block):
-            if block.annotations or block.runs or block.no_runs:
+            if block.marked:
                 problems.append(
                     f"{doc} line {block.line}: a vera marker on a block the "
                     f"gate does not read as Vera (language "
                     f"{block.lang!r}) — remove it"
                 )
+            else:
+                other += 1
             continue
+        if block.within is not None and block.template is None:
+            continue  # the scan reported why its template cannot be used
         if (block.runs or block.no_runs) and block.annotations:
             problems.append(
                 f"{doc} line {block.line}: a run decision on a block with a "
@@ -917,7 +924,10 @@ def gate_file(
         results.append(
             BlockResult(doc, block, tuple(outcomes), tuple(run_errors), coverage)
         )
-    return DocReport(doc, len(blocks), tuple(results), tuple(problems))
+    return DocReport(
+        doc, len(blocks), tuple(results), tuple(problems), other,
+        unread(blocks),
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1118,9 +1128,15 @@ def tracked_documents(root: Path) -> list[str]:
 
 
 def has_vera_blocks(path: Path) -> bool:
-    """Whether *path* holds a block the gate would read as Vera."""
+    """Whether *path* holds a Vera block."""
     blocks, _problems = scan_document(path)
     return any(selects(b) for b in blocks)
+
+
+def untagged_blocks(path: Path) -> list[int]:
+    """The line of each block of *path* that states no language."""
+    blocks, _problems = scan_document(path)
+    return [b.line for b in blocks if not b.lang]
 
 
 def check_coverage(
@@ -1144,6 +1160,13 @@ def check_coverage(
             f"{doc} has Vera blocks the gate does not read — add it to "
             f"DOC_GATES, or to NOT_GATED with the reason it is exempt"
         )
+    for doc in sorted(set(tracked) - set(gated) - set(not_gated)):
+        errors += [
+            f"{doc} line {line}: a code block with no language tag, in a "
+            f"document the gate does not read — tag it, so a Vera block "
+            f"cannot go unread"
+            for line in untagged_blocks(root / doc)
+        ]
     for doc in sorted(set(gated) & set(not_gated)):
         errors.append(
             f"{doc} is in both DOC_GATES and NOT_GATED — a document is "
@@ -1186,11 +1209,10 @@ def collect(reports: list[DocReport]) -> Findings:
                         f" — fix the block or mark it with vera:skip-"
                         f"{last.stage} (a category and a reason)"
                     )
-                    if r.block.lang == "":
+                    if last.stage == "parse" and r.block.within is None:
                         hint += (
-                            "; an untagged block that opens with a program "
-                            "keyword is read as Vera, so code in another "
-                            "language takes its own language tag"
+                            "; a block that is not a whole program names the "
+                            "template it is compiled inside (vera:in)"
                         )
                 failures.append(f"{where} [{last.stage}]: {last.error}{hint}")
             elif last.status == "stale":
@@ -1207,6 +1229,21 @@ def collect(reports: list[DocReport]) -> Findings:
                 if error is not None:
                     failures.append(f"{where} [run, marker line {run.line}]: {error}")
     return Findings(failures, stale, problems)
+
+
+def tally(reports: Iterable[DocReport]) -> tuple[int, int, int, int]:
+    """Where every block of *reports* ended: compiled through the stages,
+    stopped by a marker, in a declared other language, or none of the three,
+    which is a block the gate reports."""
+    total = compiled = stopped = other = 0
+    for report in reports:
+        total += report.total_blocks
+        other += report.other
+        for r in report.results:
+            status = r.outcomes[-1].status
+            compiled += status == "ok"
+            stopped += status == "skipped"
+    return compiled, stopped, other, total - compiled - stopped - other
 
 
 def summary_lines(report: DocReport) -> list[str]:
@@ -1262,6 +1299,14 @@ def report(
     for doc_report in reports:
         for line in summary_lines(doc_report):
             print(line)
+    compiled, stopped, other, reported = tally(reports)
+    print(
+        f"\nOf every block: {compiled} compiled, {stopped} stopped by a "
+        f"marker, {other} in another language, {reported} reported below"
+    )
+    left = sum((r.unread for r in reports), Counter())
+    cats = ", ".join(f"{c} {n}" for c, n in sorted(left.items())) or "none"
+    print(f"Marked before they parse, so still unread: {left.total()} ({cats})")
     used = sorted({
         r.outcomes[-1].annotation.category
         for d in reports for r in d.results
@@ -1308,7 +1353,8 @@ def report(
             'stage it fails: <!-- vera:skip-<stage> category="..." '
             'code="..." reason="..." --> on the line before its fence '
             f"(categories: {', '.join(CATEGORIES)}; see "
-            "scripts/doc_annotations.py).  A block that exports a function "
+            "scripts/doc_annotations.py).  A block that is not a whole "
+            "program names a template (vera:in).  A block that exports a function "
             "names an invocation (vera:run) or says why it cannot run "
             "(vera:no-run).  A failing vera:run marker means the document "
             "states an output the program does not print.",
@@ -1393,6 +1439,10 @@ def main(argv: list[str] | None = None) -> int:
             )
 
     reports = run_gate(ROOT, docs)
+    if not requested:
+        coverage += ceiling_errors(
+            sum((r.unread for r in reports), Counter()), UNREAD_CEILING
+        )
     return report(
         reports, collect(reports), coverage, every_document=not requested
     )

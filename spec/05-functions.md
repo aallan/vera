@@ -17,7 +17,7 @@ All components are mandatory: there are no defaults, no shortcuts, and no omissi
 The canonical form of a function declaration:
 
 <!-- vera:skip-parse category="FRAGMENT" reason="fn function_name(@ParamType1 ...)" -->
-```
+```vera
 private fn function_name(@ParamType1, @ParamType2 -> @ReturnType)
   requires(precondition)
   ensures(postcondition)
@@ -58,7 +58,7 @@ The same one-canonical-form reasoning rejects redefining a built-in function (**
 ### 5.2.1 Complete Example
 
 <!-- vera:run fn="absolute_value" args="3" stdout="3" -->
-```
+```vera
 public fn absolute_value(@Int -> @Nat)
   requires(@Int.0 > -9223372036854775808)
   ensures(@Nat.result == if @Int.0 >= 0 then { @Int.0 } else { -@Int.0 })
@@ -79,7 +79,7 @@ The precondition excludes `-2^63`, whose negation `2^63` is outside the `Int` ra
 Multiple `requires` and `ensures` clauses may be specified. They are conjunctive (all must hold):
 
 <!-- vera:run fn="safe_divide" args="2 10" stdout="5" -->
-```
+```vera
 public fn safe_divide(@Int, @Int -> @Int)
   requires(@Int.1 > 0)
   requires(@Int.0 >= 0)
@@ -100,7 +100,7 @@ The equivalence rests on §4.6's short-circuit `&&`: a later conjunct is evaluat
 Parameters are bound left-to-right, with the leftmost parameter having the highest De Bruijn index and the rightmost parameter having index 0:
 
 <!-- vera:skip-parse category="FRAGMENT" reason="a signature shape, not a declaration" -->
-```
+```vera
 fn(@Int, @String, @Int -> @Bool)
 ```
 
@@ -115,7 +115,17 @@ This follows the De Bruijn convention where the most recently introduced binding
 
 Every function MUST have at least one `requires` clause and one `ensures` clause. The trivial contract is:
 
-```
+<!-- vera:template name="contract"
+private fn example(@Int -> @Int)
+$fence
+  effects(pure)
+{
+  @Int.0
+}
+-->
+
+<!-- vera:in template="contract" -->
+```vera
 requires(true)
 ensures(true)
 ```
@@ -128,12 +138,12 @@ Contract syntax and semantics are detailed in Chapter 6.
 
 Every function MUST declare its effects:
 
-```
-effects(pure)                           -- no effects
-effects(<IO>)                           -- performs IO
-effects(<IO, State<Int>>)               -- performs IO and uses Int state
-effects(<E>)                            -- polymorphic over effect E (function types only)
-effects(<IO, E>)                        -- IO plus additional effects E (function types only)
+```vera
+type Pure = fn(Int -> Int) effects(pure);                   -- no effects
+type Printing = fn(Int -> Int) effects(<IO>);               -- performs IO
+type Counting = fn(Int -> Int) effects(<IO, State<Int>>);   -- performs IO and uses Int state
+type Any<E> = fn(Int -> Int) effects(<E>);                  -- polymorphic over effect E (function types only)
+type PrintingAny<E> = fn(Int -> Int) effects(<IO, E>);      -- IO plus additional effects E (function types only)
 ```
 
 A function that declares `effects(pure)` MUST NOT perform any effects in its body. A function that declares `effects(<IO>)` may perform IO operations but no other effects. An effect variable such as `E` is bound by the function's `forall` and stands in a function type's row, such as a parameter's; a function's own row that names one is refused (Section 5.9.1).
@@ -152,7 +162,7 @@ Whether a function is recursive is decided over the program's **call graph**. It
 A contract, or a refinement predicate in a type the function names or in a field of a constructor it applies, MUST NOT call back into its own function, directly or through other calls: such a call is rejected with `E138` (Chapter 6, Section 6.3.1).
 
 <!-- vera:run fn="factorial" args="5" stdout="120" -->
-```
+```vera
 public fn factorial(@Nat -> @Nat)
   requires(@Nat.0 <= 20)
   ensures(@Nat.result >= 1)
@@ -180,7 +190,7 @@ The `decreases` clause specifies an expression that must strictly decrease (in a
 
 Lexicographic decrease:
 
-```
+```vera
 private fn ackermann(@Nat, @Nat -> @Nat)
   requires(true)
   ensures(true)
@@ -213,7 +223,7 @@ The tuple `(@Nat.1, @Nat.0)` decreases lexicographically on each recursive call.
 Mutually recursive functions are commonly declared together in a `where` block, but a cycle through top-level functions is mutual recursion in the same sense. Every function on the cycle whose effect row does not name `Diverge` MUST have its own `decreases` clause, and the verifier checks the measure on every call from one member of the cycle to another: the callee's measure, evaluated at the call's arguments, must be strictly less than the caller's measure at entry. The members' measures must therefore have a common type; where they do not, or where a call cannot be proved to decrease, the obligation is Tier 3, and the runtime guard of Section 5.6.1 checks it wherever the backend generates one. Section 5.6.1 lists the exclusions (a parameterised or indirectly parameterised ADT measure, a function declaring `Exn`, a measure the backend cannot translate); for those, the Tier 3 obligation has no runtime check. Two functions on one cycle, each with its own measure:
 
 <!-- vera:run fn="is_even" args="4" stdout="1" -->
-```
+```vera
 public fn is_even(@Nat -> @Bool)
   requires(true)
   ensures(true)
@@ -253,7 +263,7 @@ A `where`-helper is a closed, param-rooted scope: its body resolves slot referen
 Anonymous functions (lambdas/closures) use the same `fn` keyword without a name:
 
 <!-- vera:skip-parse category="FRAGMENT" reason="an anonymous function, an expression rather than a declaration" -->
-```
+```vera
 fn(@Int -> @Int) effects(pure) {
   @Int.0 + 1
 }
@@ -272,7 +282,7 @@ A closure's body is checked under the effects the closure declares, not the encl
 Anonymous functions capture bindings from enclosing scopes by reference. The captured bindings are immutable (since all bindings in Vera are immutable):
 
 <!-- vera:skip-parse category="FRAGMENT" reason="fn make_adder returns fn(...) inline" -->
-```
+```vera
 private fn make_adder(@Int -> fn(Int -> Int) effects(pure))
   requires(true)
   ensures(true)
@@ -288,7 +298,7 @@ private fn make_adder(@Int -> fn(Int -> Int) effects(pure))
 
 When passing closures to higher-order functions:
 
-```
+```vera
 type IntPred = fn(Int -> Bool) effects(pure);
 
 private fn filter_positive(@Array<Int> -> @Array<Int>)
@@ -305,7 +315,7 @@ private fn filter_positive(@Array<Int> -> @Array<Int>)
 Every top-level `fn` and `data` declaration MUST have an explicit visibility modifier: either `public` or `private`. There is no default visibility. Omitting the modifier is a compile error. This enforces design principle 3 ("one canonical form"): every declaration has exactly one valid shape, eliminating ambiguity about whether an unadorned `fn` is public or private.
 
 <!-- vera:run fn="add" args="3 3" stdout="6" -->
-```
+```vera
 public fn add(@Int, @Int -> @Int)
   requires(true)
   ensures(@Int.result == @Int.0 + @Int.1)
@@ -327,7 +337,7 @@ private fn helper(@Int -> @Int)
 
 The same rule applies to `data` declarations:
 
-```
+```vera
 public data Color {
   Red,
   Green,
@@ -342,7 +352,7 @@ private data InternalState {
 
 For generic functions, the visibility modifier precedes `forall`:
 
-```
+```vera
 private forall<T> fn identity(@T -> @T)
   requires(true)
   ensures(true)
@@ -360,7 +370,7 @@ Chapter 8 gives the full module system: imports, resolution, cross-module type c
 
 Functions may be parameterised by type variables using `forall`:
 
-```
+```vera
 private forall<T> fn identity(@T -> @T)
   requires(true)
   ensures(true)
@@ -370,7 +380,7 @@ private forall<T> fn identity(@T -> @T)
 }
 ```
 
-```
+```vera
 private forall<A, B> fn pair(@A, @B -> @Tuple<A, B>)
   requires(true)
   ensures(true)
@@ -391,7 +401,7 @@ A type variable takes the type its arguments give it.  Where they give it differ
 Functions can be polymorphic over effects:
 
 <!-- vera:skip-parse category="FRAGMENT" reason="fn(A -> B) in param position" -->
-```
+```vera
 private forall<A, B, E> fn map_option(@Option<A>, fn(A -> B) effects(<E>) -> @Option<B>)
   requires(true)
   ensures(true)
@@ -411,7 +421,7 @@ The stored function value is applied with `apply_fn` (Section 11.10.5). The effe
 The type of a function with parameters `P1, P2, ..., Pn`, return type `R`, and effects `E` is:
 
 <!-- vera:skip-parse category="FRAGMENT" reason="a function type template, not a declaration" -->
-```
+```vera
 fn(P1, P2, ..., Pn -> R) effects(<E>)
 ```
 
@@ -426,7 +436,7 @@ Functions are first-class values, which can be:
 A Vera program's entry point is a function named `main`:
 
 <!-- vera:run fn="main" stdout="Hello, Vera!" -->
-```
+```vera
 public fn main(@Unit -> @Unit)
   requires(true)
   ensures(true)

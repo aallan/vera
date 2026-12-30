@@ -318,7 +318,7 @@ private fn clamp_to_range(@Int, @Int, @Int -> @Int)
 
 Vera has no variable names. Every binding is referenced by type and index. See [`DE_BRUIJN.md`](https://github.com/aallan/vera/blob/main/DE_BRUIJN.md) for the academic background, deeper examples, and the commutative-operations trap.
 
-```
+```vera
 @Type.index
 ```
 
@@ -2412,7 +2412,8 @@ import vera.math(magnitude, larger);
 ### Trying to use raw or multi-line strings
 
 WRONG: Vera does not support raw strings or multi-line literals:
-```
+
+```vera
 r"path\to\file"
 """multi-line
 string"""

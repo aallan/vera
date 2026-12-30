@@ -872,7 +872,7 @@ def _corpus() -> list[tuple[str, str, str | None]]:
         blocks, _ = cde.scan_document(ROOT / rel)
         for i, b in enumerate(blocks):
             if cde.selects(b):
-                out.append((f"{rel}#{i}", b.content, "doc_block.vera"))
+                out.append((f"{rel}#{i}", b.program, "doc_block.vera"))
     return out
 
 

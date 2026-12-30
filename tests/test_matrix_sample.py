@@ -712,6 +712,7 @@ MARKED_FILES = (
     "test_expr_fold.py",
     "test_extend_in_place_1731.py",
     "test_facts_under_their_branch_2072.py",
+    "test_doc_fences_2135.py",
     "test_file_bytes_1731.py",
     "test_filesystem_lookup_errors_1919.py",
     "test_fits_one_variable_one_type_1684.py",

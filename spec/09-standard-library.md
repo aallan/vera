@@ -83,7 +83,7 @@ The primitive types (`Int`, `Nat`, `Bool`, `Byte`, `Float64`, `String`, `Unit`, 
 ### 9.3.1 Option\<T\>
 
 <!-- vera:skip-check category="ILLUSTRATIVE" code="E158" reason="the prelude's own declaration of a reserved name, shown as the compiler injects it (#1469)" -->
-```
+```vera
 public data Option<T> {
   Some(T),
   None
@@ -98,7 +98,7 @@ Constructors:
 
 Pattern matching on `Option<T>` is exhaustive: both `Some` and `None` must be handled.
 
-```
+```vera
 private fn safe_head(@Array<Int> -> @Option<Int>)
   requires(true)
   ensures(true)
@@ -115,7 +115,7 @@ private fn safe_head(@Array<Int> -> @Option<Int>)
 ### 9.3.2 Result\<T, E\>
 
 <!-- vera:skip-check category="ILLUSTRATIVE" code="E158" reason="the prelude's own declaration of a reserved name, shown as the compiler injects it (#1469)" -->
-```
+```vera
 public data Result<T, E> {
   Ok(T),
   Err(E)
@@ -130,7 +130,7 @@ Constructors:
 
 Pattern matching on `Result<T, E>` is exhaustive: both `Ok` and `Err` must be handled.
 
-```
+```vera
 private fn checked_nat(@Int -> @Result<Nat, String>)
   requires(true)
   ensures(true)
@@ -147,7 +147,7 @@ private fn checked_nat(@Int -> @Result<Nat, String>)
 ### 9.3.3 UrlParts
 
 <!-- vera:skip-check category="ILLUSTRATIVE" code="E158 E188" reason="the prelude's own UrlParts declaration, a reserved name, shown without visibility (#1469)" -->
-```
+```vera
 data UrlParts {
   UrlParts(String, String, String, String, String)
 }
@@ -163,7 +163,7 @@ See §9.6.18 for the `url_parse` and `url_join` function specifications.
 ### 9.3.4 Future\<T\>
 
 <!-- vera:skip-check category="ILLUSTRATIVE" code="E158 E188" reason="prelude-injected Future<T> declaration shown without visibility" -->
-```
+```vera
 data Future<T> { Future(T) }
 ```
 
@@ -177,7 +177,7 @@ See §9.5.4 for the `async` and `await` function specifications.
 ### 9.3.5 MdInline
 
 <!-- vera:skip-check category="ILLUSTRATIVE" code="E158" reason="the prelude's own declaration of a reserved name, shown as the compiler injects it (#1469)" -->
-```
+```vera
 public data MdInline {
   MdText(String),
   MdCode(String),
@@ -203,7 +203,7 @@ See §9.7.3 for the Markdown function specifications.
 ### 9.3.6 MdBlock
 
 <!-- vera:skip-check category="ILLUSTRATIVE" code="E158" reason="the prelude's own declaration of a reserved name, shown as the compiler injects it (#1469)" -->
-```
+```vera
 public data MdBlock {
   MdParagraph(Array<MdInline>),
   MdHeading(Nat, Array<MdInline>),
@@ -263,7 +263,19 @@ Combinators follow the `domain_verb` naming convention (see §9.1.1). They are i
 
 **Syntax:**
 
-```
+<!-- vera:template name="int-value"
+public fn example(@Unit -> @Int)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+$fence
+}
+-->
+
+<!-- vera:in template="int-value" -->
+<!-- vera:run fn="example" stdout="1" -->
+```vera
 let @Array<Int> = [1, 2, 3];
 @Array<Int>.0[0]
 ```
@@ -299,7 +311,7 @@ Set is an opaque built-in type, the persistent hash trie Section 9.4.3 describes
 | `set_to_array(s)` | `forall<T> Set<T> -> Array<T>` | All elements as an array |
 <!-- render_lists:end signatures-set -->
 
-```
+```vera
 private fn set_demo(-> @Int)
   requires(true)
   ensures(@Int.result == 2)
@@ -396,7 +408,7 @@ The `IO` effect is registered as a built-in: the operations above are in scope f
 
 The same rule holds for every built-in effect, marker effects included. Chapter 7, Section 7.7 states it once for the whole registered set rather than naming them here, so the rule cannot fall out of step with the registry as effects are added.
 
-```
+```vera
 private fn hello(-> @Unit)
   requires(true)
   ensures(true)
@@ -409,7 +421,7 @@ private fn hello(-> @Unit)
 File operations return `Result` types for error handling:
 
 <!-- vera:no-run category="fixture" reason="reads data.txt, which the block does not create" -->
-```
+```vera
 public fn main(-> @Unit)
   requires(true)
   ensures(true)
@@ -458,7 +470,7 @@ The `State<T>` effect provides mutable state operations. Functions that read or 
 
 Multiple independent state types can be used in the same function by declaring them in the effect row. State operations (`get`, `put`) are called without qualification; the type checker resolves which state cell is targeted from the types:
 
-```
+```vera
 private fn increment(-> @Unit)
   requires(true)
   ensures(new(State<Int>) == old(State<Int>) + 1)
@@ -472,7 +484,7 @@ private fn increment(-> @Unit)
 
 State is handled by providing an initial value and a handler that manages the mutable cell:
 
-```
+```vera
 private fn run_increment(@Unit -> @Int)
   requires(true)
   ensures(true)
@@ -513,7 +525,7 @@ This fits naturally with Vera's algebraic effect system and makes network I/O ex
 `Http.get` returns a string. To get typed data, compose with `json_parse`:
 
 <!-- vera:no-run category="network" reason="calls Http, so a run would reach the network" -->
-```
+```vera
 public fn fetch_json(@String -> @Result<Json, String>)
   requires(string_length(@String.0) > 0)
   ensures(true)
@@ -549,7 +561,7 @@ This follows the same pattern as Markdown: `json_parse(Http.get(url))`, not a de
 
 Http composes with the `<Async>` effect for concurrent requests:
 
-```
+```vera
 private fn fetch_both(@String, @String -> @Tuple<Result<String, String>, Result<String, String>>)
   requires(true)
   ensures(true)
@@ -572,14 +584,14 @@ The `<Async>` effect enables asynchronous computation via `async(expr)` and `awa
 **Built-in functions:**
 
 <!-- vera:skip-parse category="FRAGMENT" reason="async/await signatures (no body)" -->
-```
+```vera
 fn async<T>(@T.0 -> @Future<T>) effects(<Async>)
 fn await<T>(@Future<T>.0 -> @T) effects(<Async>)
 ```
 
 **Example:**
 
-```
+```vera
 private fn compute(@Nat, @Nat -> @Int)
   requires(true)
   ensures(true)
@@ -676,7 +688,7 @@ public fn handle(@Request -> @Response)
 **Built-in types** (prelude ADTs, injected when referenced; their names are reserved):
 
 <!-- vera:skip-check category="ILLUSTRATIVE" code="E158 E158 E188 E188" reason="the prelude's own Request/Response declarations, reserved names, shown without visibility (#305, #1469)" -->
-```
+```vera
 data Request { Request(String, String, Map<String, String>, String) }
 data Response { Response(Int, Map<String, String>, String) }
 ```
@@ -774,7 +786,7 @@ Built-in functions are always in scope as the single canonical definition of eac
 ### 9.6.1 array\_length
 
 <!-- vera:skip-parse category="FRAGMENT" reason="array_length signature (no body)" -->
-```
+```vera
 public forall<T> fn array_length(@Array<T> -> @Int)
   requires(true)
   ensures(@Int.result >= 0)
@@ -785,7 +797,9 @@ Returns the number of elements in an array. The result is always non-negative. `
 
 The result is also below the length no array of its element type reaches. An array that is not empty lies in one block the allocator handed out, of at least its length times the bytes one element takes (Chapter 11, Section 11.12.1), and the allocator refuses a request at its limit or above (Chapter 12, Section 12.5.2), so that product is below the limit. An empty array has length 0, and may have no block at all. The verifier assumes both facts of every array (Chapter 6, Section 6.8), with the element size its model of the array fixes, which is not always the size an element takes. It is the element's own size for an element of type `Int`, `Nat`, `Float64`, `Bool` or `String`, and a pair's for an array of arrays whose elements it models as arrays (the result of an `array_map` to arrays, say). Every other array is bounded with one byte an element, the smallest size any element takes, so its bound is the weakest one: an array of `Byte`, of a data type (a tuple, an `Option` and every other built-in data type among them), of a `Future` of any payload, of a `Map` or a `Set`, of a type variable or of a function, and an array of arrays passed as a parameter. So `array_range(0, array_length(@Array<Int>.0))` meets `array_range`'s precondition (Section 9.6.3) while `array_range(0, array_length(@Array<Int>.0) + 1)` does not, and neither the length of an `Array<Byte>` nor that of an `Array<Future<Int>>`, whose elements take eight bytes each, bounds an `Array<Int>` range.
 
-```
+<!-- vera:in template="int-value" -->
+<!-- vera:run fn="example" stdout="3" -->
+```vera
 let @Array<Int> = [10, 20, 30];
 array_length(@Array<Int>.0)
 ```
@@ -797,7 +811,7 @@ For the compilation of `array_length`, see Chapter 11, Section 11.12.
 ### 9.6.2 array\_append
 
 <!-- vera:skip-parse category="FRAGMENT" reason="array_append signature (no body)" -->
-```
+```vera
 public forall<T> fn array_append(@Array<T>, @T -> @Array<T>)
   requires(true)
   ensures(true)
@@ -808,7 +822,9 @@ Returns a new array with the element appended at the end. The returned array has
 
 **Cost.** Appending to the newest version of an array (the one the last append returned, while nothing has appended to that version since) extends it in place when its block has room, and otherwise copies it into a block with room for as many elements again when that block fits below the heap's ceiling (Section 12.5.2 states the condition), so building an array of `n` elements by repeated `array_append` copies `O(n)` bytes in all while the grown blocks fit. Where a grown block does not fit, the copy has room for the new element alone, and each such append copies the whole array. Appending to any other version copies it, and leaves every version unchanged (Section 12.5.2).
 
-```
+<!-- vera:in template="int-value" -->
+<!-- vera:run fn="example" stdout="4" -->
+```vera
 let @Array<Int> = array_append([10, 20, 30], 40);
 array_length(@Array<Int>.0)
 ```
@@ -940,7 +956,7 @@ Vera provides eight built-in numeric functions for common mathematical operation
 #### abs
 
 <!-- vera:skip-parse category="FRAGMENT" reason="abs signature (no body)" -->
-```
+```vera
 public fn abs(@Int -> @Nat)
   requires(true)
   ensures(@Nat.result >= 0)
@@ -949,7 +965,9 @@ public fn abs(@Int -> @Nat)
 
 Returns the absolute value of an integer. The result type is `Nat` because absolute values are always non-negative. Both `Nat` and `Int` are `i64` at the WASM level, so this involves no runtime conversion.  One argument has an absolute value no `Nat` holds: `-9223372036854775808`, whose absolute value is `2^63` (§2.2).  The call traps there as an `overflow`, and carries the overflow obligation of §6.4.3 at the call site, proved where a precondition or path condition excludes that argument, a runtime check otherwise.
 
-```
+<!-- vera:in template="int-value" -->
+<!-- vera:run fn="example" stdout="42" -->
+```vera
 abs(-42)
 ```
 
@@ -958,7 +976,7 @@ This expression evaluates to `42`.
 #### min
 
 <!-- vera:skip-parse category="FRAGMENT" reason="min signature (no body)" -->
-```
+```vera
 public fn min(@Int, @Int -> @Int)
   requires(true)
   ensures(@Int.result <= @Int.0 && @Int.result <= @Int.1)
@@ -967,7 +985,9 @@ public fn min(@Int, @Int -> @Int)
 
 Returns the smaller of two integers.
 
-```
+<!-- vera:in template="int-value" -->
+<!-- vera:run fn="example" stdout="3" -->
+```vera
 min(3, 7)
 ```
 
@@ -976,7 +996,7 @@ This expression evaluates to `3`.
 #### max
 
 <!-- vera:skip-parse category="FRAGMENT" reason="max signature (no body)" -->
-```
+```vera
 public fn max(@Int, @Int -> @Int)
   requires(true)
   ensures(@Int.result >= @Int.0 && @Int.result >= @Int.1)
@@ -985,7 +1005,9 @@ public fn max(@Int, @Int -> @Int)
 
 Returns the larger of two integers.
 
-```
+<!-- vera:in template="int-value" -->
+<!-- vera:run fn="example" stdout="7" -->
+```vera
 max(3, 7)
 ```
 
@@ -994,7 +1016,7 @@ This expression evaluates to `7`.
 #### floor
 
 <!-- vera:skip-parse category="FRAGMENT" reason="floor signature (no body)" -->
-```
+```vera
 public fn floor(@Float64 -> @Int)
   requires(true)
   ensures(true)
@@ -1003,7 +1025,9 @@ public fn floor(@Float64 -> @Int)
 
 Returns the largest integer less than or equal to the input. Compiles to `f64.floor` followed by `i64.trunc_f64_s`, behind a domain check: NaN, an infinity, or a result outside `[-2^63, 2^63)` traps as `float_conversion` (Section 11.8.5), so each call carries the `E529` domain obligation over the rounded value (§6.4.3): decided for a constant argument, checked at run time for a computed one.
 
-```
+<!-- vera:in template="int-value" -->
+<!-- vera:run fn="example" stdout="3" -->
+```vera
 floor(3.7)
 ```
 
@@ -1012,7 +1036,7 @@ This expression evaluates to `3`.
 #### ceil
 
 <!-- vera:skip-parse category="FRAGMENT" reason="ceil signature (no body)" -->
-```
+```vera
 public fn ceil(@Float64 -> @Int)
   requires(true)
   ensures(true)
@@ -1021,7 +1045,9 @@ public fn ceil(@Float64 -> @Int)
 
 Returns the smallest integer greater than or equal to the input. Compiles to `f64.ceil` followed by `i64.trunc_f64_s`, behind a domain check: NaN, an infinity, or a result outside `[-2^63, 2^63)` traps as `float_conversion` (Section 11.8.5), so each call carries the `E529` domain obligation over the rounded value (§6.4.3): decided for a constant argument, checked at run time for a computed one.
 
-```
+<!-- vera:in template="int-value" -->
+<!-- vera:run fn="example" stdout="4" -->
+```vera
 ceil(3.2)
 ```
 
@@ -1030,7 +1056,7 @@ This expression evaluates to `4`.
 #### round
 
 <!-- vera:skip-parse category="FRAGMENT" reason="round signature (no body)" -->
-```
+```vera
 public fn round(@Float64 -> @Int)
   requires(true)
   ensures(true)
@@ -1039,7 +1065,9 @@ public fn round(@Float64 -> @Int)
 
 Rounds to the nearest integer, and a value exactly halfway between two integers rounds away from zero: `round(2.5)` is `3`, `round(-2.5)` is `-3`, `round(0.5)` is `1` and `round(-0.5)` is `-1`. A value that is not halfway rounds to the integer nearer to it, so `round(0.49999999999999994)` (the largest `Float64` below `0.5`) is `0`. WebAssembly has no instruction for this rule (`f64.nearest` takes a tie to the even neighbour), so it compiles to `f64.trunc`, then a step of one away from zero where the magnitude of the part `f64.trunc` dropped is at least `0.5` (the subtraction and the step are both exact), followed by `i64.trunc_f64_s`, behind a domain check: NaN, an infinity, or a result outside `[-2^63, 2^63)` traps as `float_conversion` (Section 11.8.5), so each call carries the `E529` domain obligation over the rounded value (§6.4.3): decided for a constant argument, checked at run time for a computed one.
 
-```
+<!-- vera:in template="int-value" -->
+<!-- vera:run fn="example" stdout="4" -->
+```vera
 round(3.7)
 ```
 
@@ -1048,7 +1076,7 @@ This expression evaluates to `4`.
 #### sqrt
 
 <!-- vera:skip-parse category="FRAGMENT" reason="sqrt signature (no body)" -->
-```
+```vera
 public fn sqrt(@Float64 -> @Float64)
   requires(true)
   ensures(true)
@@ -1057,7 +1085,19 @@ public fn sqrt(@Float64 -> @Float64)
 
 Returns the square root of a floating-point number. Compiles directly to the WASM `f64.sqrt` instruction.
 
-```
+<!-- vera:template name="float-value"
+public fn example(@Unit -> @Float64)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+$fence
+}
+-->
+
+<!-- vera:in template="float-value" -->
+<!-- vera:run fn="example" stdout="2.0" -->
+```vera
 sqrt(4.0)
 ```
 
@@ -1066,7 +1106,7 @@ This expression evaluates to `2.0`.
 #### pow
 
 <!-- vera:skip-parse category="FRAGMENT" reason="pow signature (no body)" -->
-```
+```vera
 public fn pow(@Float64, @Int -> @Float64)
   requires(true)
   ensures(true)
@@ -1075,7 +1115,9 @@ public fn pow(@Float64, @Int -> @Float64)
 
 Raises a floating-point base to an integer exponent. The exponent is `Int`, not `Float64`, which avoids silent truncation of fractional exponents. Negative exponents produce reciprocals (`pow(2.0, -1)` evaluates to `0.5`). Implemented via exponentiation by squaring for efficiency.
 
-```
+<!-- vera:in template="float-value" -->
+<!-- vera:run fn="example" stdout="1024.0" -->
+```vera
 pow(2.0, 10)
 ```
 
@@ -1150,7 +1192,7 @@ let @Int = clamp(15, 0, 10)       -- evaluates to 10
 `clamp(v, lo, hi)` and `float_clamp(v, lo, hi)` each require `lo <= hi`, and return `min(max(v, lo), hi)`, the value of `[lo, hi]` nearest to `v`. The precondition is the built-in's declared `requires`, obligated at each call as a user function's is (§6.4.2, §6.4.3): `vera verify` proves it at the call, reports `E501` where a counterexample exists (`clamp(5, 10, 0)`, or bounds that are parameters nothing orders), and reports `E532`, a warning, where it cannot decide it (bounds from an effect operation's result, say). The check is compiled into every call, whether or not the verifier ran or proved it (`vera compile` and `vera run` do not verify), and a call that reaches run time with its bounds reversed stops with a contract violation naming the built-in and the precondition (Section 11.8.5); no reversed interval returns a value.
 
 <!-- vera:skip-parse category="FRAGMENT" reason="the two clamp signatures with their declared preconditions (no body)" -->
-```
+```vera
 public fn clamp(@Int, @Int, @Int -> @Int)
   requires(@Int.1 <= @Int.0) ensures(true) effects(pure)
 
@@ -1167,7 +1209,7 @@ Vera has no implicit numeric conversions. The following built-in functions provi
 #### Widening conversions (always succeed)
 
 <!-- vera:skip-parse category="FRAGMENT" reason="int_to_float signature (no body)" -->
-```
+```vera
 public fn int_to_float(@Int -> @Float64)
   requires(true)
   ensures(true)
@@ -1176,14 +1218,16 @@ public fn int_to_float(@Int -> @Float64)
 
 Converts an integer to a floating-point number. Compiled to `f64.convert_i64_s`.
 
-```
+<!-- vera:in template="float-value" -->
+<!-- vera:run fn="example" stdout="42.0" -->
+```vera
 int_to_float(42)
 ```
 
 This expression evaluates to `42.0`.
 
 <!-- vera:skip-parse category="FRAGMENT" reason="nat_to_int signature (no body)" -->
-```
+```vera
 public fn nat_to_int(@Nat -> @Int)
   requires(true)
   ensures(@Int.result >= 0)
@@ -1192,14 +1236,16 @@ public fn nat_to_int(@Nat -> @Int)
 
 Converts a natural number to a signed integer. This is a no-op at runtime. Both types share the same representation (i64), and a `Nat` holds `0 .. 2^63 - 1`. The postcondition captures the invariant that the result is non-negative.  It is never needed to widen: a `Nat` is an `Int` as it stands (§2.2.1), and `nat_to_int` serves only where an operation on `Nat` values is meant to give an `Int` (`nat_to_int(@Nat.1) - @Nat.0` may be negative where `@Nat.1 - @Nat.0` traps).
 
-```
+<!-- vera:in template="int-value" -->
+<!-- vera:run fn="example" stdout="42" -->
+```vera
 nat_to_int(abs(42))
 ```
 
 This expression evaluates to `42`.
 
 <!-- vera:skip-parse category="FRAGMENT" reason="byte_to_int signature (no body)" -->
-```
+```vera
 public fn byte_to_int(@Byte -> @Int)
   requires(true)
   ensures(@Int.result >= 0)
@@ -1208,14 +1254,25 @@ public fn byte_to_int(@Byte -> @Int)
 
 Converts a byte (0–255) to a signed integer. Compiled to `i64.extend_i32_u` (unsigned zero-extension from i32 to i64).
 
-```
+<!-- vera:template name="byte-parameter"
+private fn example(@Byte -> @Int)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+$fence
+}
+-->
+
+<!-- vera:in template="byte-parameter" -->
+```vera
 byte_to_int(@Byte.0)
 ```
 
 #### Narrowing conversions (may fail)
 
 <!-- vera:skip-parse category="FRAGMENT" reason="float_to_int signature (no body)" -->
-```
+```vera
 public fn float_to_int(@Float64 -> @Int)
   requires(true)
   ensures(true)
@@ -1224,14 +1281,16 @@ public fn float_to_int(@Float64 -> @Int)
 
 Truncates a floating-point number toward zero. Traps as `float_conversion` on NaN, an infinity, or a value outside `[-2^63, 2^63)` (consistent with `floor`, `ceil`, and `round`; Section 11.8.5), and each call carries the `E529` domain obligation (§6.4.3). Compiled to `i64.trunc_f64_s` behind that domain check.
 
-```
+<!-- vera:in template="int-value" -->
+<!-- vera:run fn="example" stdout="3" -->
+```vera
 float_to_int(3.9)
 ```
 
 This expression evaluates to `3` (truncation toward zero, not rounding).
 
 <!-- vera:skip-parse category="FRAGMENT" reason="int_to_nat signature (no body)" -->
-```
+```vera
 public fn int_to_nat(@Int -> @Option<Nat>)
   requires(true)
   ensures(true)
@@ -1240,7 +1299,9 @@ public fn int_to_nat(@Int -> @Option<Nat>)
 
 Checked narrowing from signed integer to natural number. Returns `Some(n)` if the input is non-negative, `None` otherwise.
 
-```
+<!-- vera:in template="int-value" -->
+<!-- vera:run fn="example" stdout="42" -->
+```vera
 match int_to_nat(42) {
   Some(@Nat) -> @Nat.0,
   None -> 0 - 1
@@ -1250,7 +1311,7 @@ match int_to_nat(42) {
 This expression evaluates to `42`.
 
 <!-- vera:skip-parse category="FRAGMENT" reason="int_to_byte signature (no body)" -->
-```
+```vera
 public fn int_to_byte(@Int -> @Option<Byte>)
   requires(true)
   ensures(true)
@@ -1259,7 +1320,9 @@ public fn int_to_byte(@Int -> @Option<Byte>)
 
 Checked narrowing from signed integer to byte. Returns `Some(b)` if the input is in the range 0–255, `None` otherwise.
 
-```
+<!-- vera:in template="int-value" -->
+<!-- vera:run fn="example" stdout="65" -->
+```vera
 match int_to_byte(65) {
   Some(@Byte) -> byte_to_int(@Byte.0),
   None -> 0 - 1
@@ -1273,7 +1336,7 @@ This expression evaluates to `65`.
 A `String` is held as its UTF-8 bytes (Section 2.2), and an `Array<Byte>` holds bytes one to an element. These two functions convert between them. Like every built-in above they compile to inline WebAssembly, so every host runs the same code for them.
 
 <!-- vera:skip-parse category="FRAGMENT" reason="string_to_bytes signature (no body)" -->
-```
+```vera
 public fn string_to_bytes(@String -> @Array<Byte>)
   requires(true)
   ensures(true)
@@ -1282,14 +1345,16 @@ public fn string_to_bytes(@String -> @Array<Byte>)
 
 Returns the bytes of a string: its UTF-8 encoding, one byte per element. It is total, and the empty string gives the empty array.
 
-```
+<!-- vera:in template="int-value" -->
+<!-- vera:run fn="example" stdout="6" -->
+```vera
 array_length(string_to_bytes("héllo"))
 ```
 
 This expression evaluates to `6`: `é` is the two bytes `195, 169`.
 
 <!-- vera:skip-parse category="FRAGMENT" reason="bytes_to_string signature (no body)" -->
-```
+```vera
 public fn bytes_to_string(@Array<Byte> -> @Result<String, String>)
   requires(true)
   ensures(true)
@@ -1298,7 +1363,19 @@ public fn bytes_to_string(@Array<Byte> -> @Result<String, String>)
 
 Decodes UTF-8. An array that is well-formed UTF-8, by the table of well-formed byte sequences in the Unicode Standard (Section 3.9, Table 3-7), is `Ok` with the string those bytes are. Any other array is `Err("invalid UTF-8 at byte N")`, where `N` is the zero-based offset of the first byte of the first sequence that is not well formed. Such a sequence is a byte that begins none (`80`–`C1`, `F5`–`FF`), a lead byte whose next byte is outside its range, a sequence the array ends inside, an overlong form, an encoded surrogate, or a value above `U+10FFFF`. The empty array gives `Ok("")`. For every string `s` whose bytes are well-formed UTF-8, `bytes_to_string(string_to_bytes(s))` is `Ok(s)`.
 
-```
+<!-- vera:template name="string-value"
+public fn example(@Unit -> @String)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+$fence
+}
+-->
+
+<!-- vera:in template="string-value" -->
+<!-- vera:run fn="example" stdout="héllo" -->
+```vera
 match bytes_to_string(string_to_bytes("héllo")) {
   Ok(@String) -> @String.0,
   Err(@String) -> @String.0
@@ -1310,7 +1387,7 @@ This expression evaluates to `"héllo"`. Applied to the bytes `97, 255, 98`, `by
 #### float_to_string
 
 <!-- vera:skip-parse category="FRAGMENT" reason="float_to_string signature (no body)" -->
-```
+```vera
 public fn float_to_string(@Float64 -> @String)
   requires(true)
   ensures(true)
@@ -1348,7 +1425,9 @@ Renders a `Float64` as the shortest decimal that reads back as the same value ([
 
 `float_to_string` compiles to WebAssembly in the module (no host import), with exact integer arithmetic for its digits, so the Python host runtime, the browser runtime and a WASI 0.2 host execute the same code and emit the same bytes by construction. Because the math built-ins commit to IEEE 754 semantics (`log(0.0)` returns `-∞` and out-of-domain inputs return `NaN`, §9.6.10), these are ordinary, reachable values, not errors; rendering them never traps ([#857](https://github.com/aallan/vera/issues/857)). Rendering carries no obligation (§6.4.3): the verifier states nothing about the text, so a contract over it is checked at run time.
 
-```
+<!-- vera:in template="string-value" -->
+<!-- vera:run fn="example" stdout="-inf" -->
+```vera
 float_to_string(log(0.0))
 ```
 
@@ -1361,7 +1440,7 @@ Vera provides built-in functions for testing and constructing IEEE 754 special f
 #### Predicates
 
 <!-- vera:skip-parse category="FRAGMENT" reason="float_is_nan signature (no body)" -->
-```
+```vera
 public fn float_is_nan(@Float64 -> @Bool)
   requires(true)
   ensures(true)
@@ -1380,7 +1459,7 @@ public fn test_is_nan(@Unit -> @Int)
 This expression evaluates to `1`.
 
 <!-- vera:skip-parse category="FRAGMENT" reason="float_is_infinite signature (no body)" -->
-```
+```vera
 public fn float_is_infinite(@Float64 -> @Bool)
   requires(true)
   ensures(true)
@@ -1401,7 +1480,7 @@ This expression evaluates to `1`.
 #### Constants
 
 <!-- vera:skip-parse category="FRAGMENT" reason="nan signature (no body)" -->
-```
+```vera
 public fn nan(-> @Float64)
   requires(true)
   ensures(true)
@@ -1539,7 +1618,7 @@ String transformation functions produce new strings by modifying characters or s
 #### string\_strip
 
 <!-- vera:skip-parse category="FRAGMENT" reason="string_strip signature (no body)" -->
-```
+```vera
 public fn string_strip(@String -> @String)
   requires(true) ensures(true) effects(pure)
 ```
@@ -1576,7 +1655,7 @@ string_slice("é x", 0, 1)       -- stops: byte 1 is inside 'é'
 #### string\_char\_code
 
 <!-- vera:skip-parse category="FRAGMENT" reason="string_char_code signature (no body)" -->
-```
+```vera
 public fn string_char_code(@String, @Int -> @Nat)
   requires(@Int.0 >= 0 && @Int.0 < string_length(@String.0)) ensures(true) effects(pure)
 ```
@@ -1852,7 +1931,7 @@ parse_bool("")             -- Err("expected true or false")
 #### base64\_encode
 
 <!-- vera:skip-parse category="FRAGMENT" reason="base64_encode signature (no body)" -->
-```
+```vera
 public fn base64_encode(@String -> @String)
   requires(true)
   ensures(string_length(@String.result) == ((string_length(@String.0) + 2) / 3) * 4
@@ -1873,7 +1952,7 @@ base64_encode("")                 -- ""
 #### base64\_decode
 
 <!-- vera:skip-parse category="FRAGMENT" reason="base64_decode signature (no body)" -->
-```
+```vera
 public fn base64_decode(@String -> @Result<String, String>)
   requires(true)
   ensures(true)
@@ -1902,7 +1981,7 @@ base64_decode("/w==")                  -- Err("invalid UTF-8 at byte 0")
 #### base64\_encode\_bytes
 
 <!-- vera:skip-parse category="FRAGMENT" reason="base64_encode_bytes signature (no body)" -->
-```
+```vera
 public fn base64_encode_bytes(@Array<Byte> -> @String)
   requires(true)
   ensures(true)
@@ -1914,7 +1993,7 @@ Encodes bytes to standard Base64 (RFC 4648), as `base64_encode` encodes a string
 #### base64\_decode\_bytes
 
 <!-- vera:skip-parse category="FRAGMENT" reason="base64_decode_bytes signature (no body)" -->
-```
+```vera
 public fn base64_decode_bytes(@String -> @Result<Array<Byte>, String>)
   requires(true)
   ensures(true)
@@ -1930,7 +2009,7 @@ The two pairs are two operations over two types. `base64_encode` and `base64_dec
 #### url\_encode
 
 <!-- vera:skip-parse category="FRAGMENT" reason="url_encode signature (no body)" -->
-```
+```vera
 public fn url_encode(@String -> @String)
   requires(true)
   ensures(true)
@@ -1951,7 +2030,7 @@ url_encode("")                  -- ""
 #### url\_decode
 
 <!-- vera:skip-parse category="FRAGMENT" reason="url_decode signature (no body)" -->
-```
+```vera
 public fn url_decode(@String -> @Result<String, String>)
   requires(true)
   ensures(true)
@@ -1987,7 +2066,7 @@ url_decode("%FF%ZZ")               -- Err("invalid percent-encoding")
 The `UrlParts` ADT is defined in §9.3.3 and injected by the standard prelude (§9.1.2).
 
 <!-- vera:skip-parse category="FRAGMENT" reason="url_parse signature (no body)" -->
-```
+```vera
 public fn url_parse(@String -> @Result<UrlParts, String>)
   requires(true)
   ensures(true)
@@ -1996,19 +2075,33 @@ public fn url_parse(@String -> @Result<UrlParts, String>)
 
 Decomposes a URL string into its RFC 3986 components. Returns `Ok(UrlParts(scheme, authority, path, query, fragment))` on success, or `Err("missing scheme")` if no `:` delimiter is found. Missing optional components (authority, query, fragment) are represented as empty strings.
 
-```
-url_parse("https://example.com/path?q=1#frag")
+<!-- vera:template name="listed"
+private fn example(@Unit -> @Unit)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+Tuple(
+$fence
+);
+  ()
+}
+-->
+
+<!-- vera:in template="listed" -->
+```vera
+url_parse("https://example.com/path?q=1#frag"),
   -- Ok(UrlParts("https", "example.com", "/path", "q=1", "frag"))
-url_parse("http:")
+url_parse("http:"),
   -- Ok(UrlParts("http", "", "", "", ""))
-url_parse("file:///path")
+url_parse("file:///path"),
   -- Ok(UrlParts("file", "", "/path", "", ""))
 url_parse("no-scheme")
   -- Err("missing scheme")
 ```
 
 <!-- vera:skip-parse category="FRAGMENT" reason="url_join signature (no body)" -->
-```
+```vera
 public fn url_join(@UrlParts -> @String)
   requires(true)
   ensures(true)
@@ -2017,8 +2110,9 @@ public fn url_join(@UrlParts -> @String)
 
 Reassembles a `UrlParts` value into a URL string. If the scheme is non-empty, the `://` separator is inserted. The `?` and `#` delimiters are only included when their respective components are non-empty.
 
-```
-url_join(UrlParts("https", "example.com", "/path", "q=1", "frag"))
+<!-- vera:in template="listed" -->
+```vera
+url_join(UrlParts("https", "example.com", "/path", "q=1", "frag")),
   -- "https://example.com/path?q=1#frag"
 url_join(UrlParts("", "", "", "", ""))
   -- ""
@@ -2029,7 +2123,7 @@ url_join(UrlParts("", "", "", "", ""))
 > **Status: Not implemented.** Requires `Inference.embed` (returning `Array<Float64>`), which is not implemented. `Inference.complete` is implemented ([#61](https://github.com/aallan/vera/issues/61)); `embed` is tracked separately ([#370](https://github.com/aallan/vera/issues/370)).
 
 <!-- vera:skip-parse category="FRAGMENT" reason="similarity signature (no body)" -->
-```
+```vera
 public fn similarity(@Array<Float64>, @Array<Float64> -> @Float64)
   requires(array_length(@Array<Float64>.0) == array_length(@Array<Float64>.1))
   ensures(@Float64.result >= -1.0 && @Float64.result <= 1.0)
@@ -2132,7 +2226,7 @@ These bound `s` above by 1000 times the pattern's length. Nothing else in a patt
 #### The functions
 
 <!-- vera:skip-parse category="FRAGMENT" reason="regex_match signature (no body)" -->
-```
+```vera
 public fn regex_match(@String, @String -> @Result<Bool, String>)
   requires(true)
   ensures(true)
@@ -2142,7 +2236,7 @@ public fn regex_match(@String, @String -> @Result<Bool, String>)
 `Ok(true)` when the pattern (second argument) matches a span of the input (first argument), anywhere in it, and `Ok(false)` otherwise.
 
 <!-- vera:skip-parse category="FRAGMENT" reason="regex_find signature (no body)" -->
-```
+```vera
 public fn regex_find(@String, @String -> @Result<Option<String>, String>)
   requires(true)
   ensures(true)
@@ -2152,7 +2246,7 @@ public fn regex_find(@String, @String -> @Result<Option<String>, String>)
 `Ok(Some(s))`, `s` being the text of the chosen span, or `Ok(None)` when the pattern matches nowhere.
 
 <!-- vera:skip-parse category="FRAGMENT" reason="regex_find_all signature (no body)" -->
-```
+```vera
 public fn regex_find_all(@String, @String -> @Result<Array<String>, String>)
   requires(true)
   ensures(true)
@@ -2162,7 +2256,7 @@ public fn regex_find_all(@String, @String -> @Result<Array<String>, String>)
 The text of each successive match, group 0, in order. A *search from* position `p` finds the chosen span among the spans that start at `p` or after it. The first search is from position 0. After a search finds the span from `s` to `e`, the next search is from `e` when the span is not empty, and from the position one code point after `e` when it is empty (the searching ends when `e` is the end of the input). A span is reported unless it is empty and starts where the span the previous search found ends. The searching also ends when a search finds no span. So `regex_find_all("aaa", "a*")` is `Ok(["aaa"])`, `regex_find_all("abc", "x*")` is four empty strings, `regex_find_all("baaa", "a*")` is `Ok(["", "aaa"])`, and an empty match advances by one code point, never by part of one.
 
 <!-- vera:skip-parse category="FRAGMENT" reason="regex_replace signature (no body)" -->
-```
+```vera
 public fn regex_replace(@String, @String, @String -> @Result<String, String>)
   requires(true)
   ensures(true)
@@ -2755,7 +2849,7 @@ private fn get_name(@String -> @Result<String, String>)
 
 Refinement types can express JSON schemas:
 
-```
+```vera
 type ApiResponse = { @Json | json_has_field(@Json.0, "status") };
 ```
 
@@ -2784,7 +2878,7 @@ Its value is the value of the shortest decimal that reads back as `f`, the digit
 **`decimal_from_string` grammar:** it accepts exactly the language `[+-]? ( digits ( "." digits? )? | "." digits ) ( ("e" | "E") [+-]? digits )?` where `digits` is one or more ASCII `0`–`9`, applied after ignoring surrounding whitespace, which here is six code points and no others: `0x09`, `0x0A`, `0x0B`, `0x0C`, `0x0D` and `0x20`. They are this grammar's own set, as its digits are, and not a character class of §9.6.22: what `string_is_whitespace` answers does not decide what a decimal's text may hold. The exponent token, when present, MUST satisfy `|exp| <= 999999`, which keeps a literal's magnitude bounded. Only finite decimals are accepted: special values (`NaN`, `sNaN`, `Infinity`), digit-group underscores (`1_000`), non-ASCII digits, and out-of-range exponent tokens are all rejected with `None`. The accepted domain is this grammar and nothing else (DESIGN.md: explicit over implicit). The token's bound is read from its digits' value, so a token of any length is accepted or refused by its value (`1e` followed by 5,000 zeros is `1`). This `|exp| <= 999999` bound constrains **input literals** only; exact arithmetic on accepted operands can carry the exponent past it, as squaring the largest accepted literal shows, up to the range of exponents a `Decimal` holds (**Bounds**, below).
 
 <!-- vera:run fn="square_of_the_largest_literal" stdout="1E+1999998" -->
-```
+```vera
 -- The |exp| <= 999999 bound constrains input LITERALS.  Exact
 -- arithmetic on accepted operands can carry the exponent past it.
 public fn square_of_the_largest_literal(@Unit -> @String)
@@ -2822,7 +2916,7 @@ Returns `1E+1999998`. `decimal_from_string` yields an
 **Exact arithmetic; division alone rounds** ([#1978](https://github.com/aallan/vera/issues/1978)). `decimal_add`, `decimal_sub`, `decimal_mul`, `decimal_neg` and `decimal_abs` return the exact result, every digit of it: `10^28 + 1` is `10000000000000000000000000001`, and the product of two 28-digit values has all 55 or 56 of its digits. A sum or a difference is written at the smaller of the two operands' exponents, a product at their sum, and a negation or an absolute value at its operand's. The sign of a zero result is stated, because `decimal_to_float` shows it: a sum that is zero is a negative zero only where both operands are negative zeros (a difference `a - b` as the sum of `a` and `b` with its sign turned), a product's sign is negative where exactly one operand's is, and the negation or the absolute value of either zero is a positive zero. `decimal_div` alone rounds: its result is the quotient to 28 significant digits, and a quotient exactly halfway between two 28-digit values goes to the one farther from zero, the tie rule `round` and `decimal_round` take (below), so the language has one: `10000000000000000000000000005` divided by `10` is `1000000000000000000000000001`, divided by `-10` is `-1000000000000000000000000001`, and `19999999999999999999999999999` divided by `2` is `1.000000000000000000000000000E+28`, the tie carrying into a new digit. A quotient that is exact in fewer digits is written with the exponent nearest the difference of the operands' exponents that holds it (`2.00` divided by `4` is `0.50`). So `1` divided by `3` is `0.3333333333333333333333333333`, and that times `3` is exactly `0.9999999999999999999999999999`: the rounding is the division's, which no finite decimal avoids.
 
 <!-- vera:run fn="ten_to_the_28_plus_one" stdout="10000000000000000000000000001" -->
-```
+```vera
 -- Addition keeps every digit: 29 here, past the 28 that division rounds to.
 public fn ten_to_the_28_plus_one(@Unit -> @String)
   requires(true)
@@ -2875,7 +2969,7 @@ Markdown is the lingua franca of large language models: they read it and write i
 Markdown is represented as two mutually defined ADTs: `MdBlock` for block-level elements (§9.3.6) and `MdInline` for inline-level content (§9.3.5). The two-level design makes illegal states unrepresentable. A heading cannot contain another heading at the type level.
 
 <!-- vera:skip-check category="ILLUSTRATIVE" code="E158" reason="the prelude's own declaration of a reserved name, shown as the compiler injects it (#1469)" -->
-```
+```vera
 public data MdInline {
   MdText(String),
   MdCode(String),
@@ -2895,7 +2989,7 @@ public data MdInline {
 - `MdImage(@String, @String)`: image, with alt text and source URL.
 
 <!-- vera:skip-check category="ILLUSTRATIVE" code="E158" reason="the prelude's own declaration of a reserved name, shown as the compiler injects it (#1469)" -->
-```
+```vera
 public data MdBlock {
   MdParagraph(Array<MdInline>),
   MdHeading(Nat, Array<MdInline>),
@@ -2929,7 +3023,7 @@ public data MdBlock {
 **Parse and render operations:**
 
 <!-- vera:skip-parse category="FRAGMENT" reason="md_parse signature (no body)" -->
-```
+```vera
 public fn md_parse(@String -> @MdBlock)
   requires(true)
   ensures(true)
@@ -2981,7 +3075,7 @@ Rule 9's stopping set is exactly the patterns of the constructs that claim a lin
 
 
 <!-- vera:skip-parse category="FRAGMENT" reason="md_render" -->
-```
+```vera
 public fn md_render(@MdBlock -> @String)
   requires(true)
   ensures(true)
@@ -3006,7 +3100,7 @@ bite: a parser cannot produce an empty list item or a space-bounded code
 span, so only a constructed `MdBlock` reaches them.
 
 <!-- vera:run fn="quote_rules" stdout="> one\n>\n> ```sh\n> a\n> b\n> ```\n\n>" -->
-```
+```vera
 -- A container prefixes every line of every child, separates adjacent
 -- children with a bare '>', and still writes a line for an empty one.
 public fn quote_rules(@Unit -> @String)
@@ -3024,7 +3118,7 @@ Renders `> one`, `>`, `> ```sh`, `> a`, `> b`, `> ``` `, a blank line, and
 its own line.
 
 <!-- vera:run fn="span_rules" stdout="``a`b`` `  x  `\n\n- " -->
-```
+```vera
 -- A code span is fenced longer than its content, and padded when the
 -- content would otherwise merge with the fence or lose its own spaces.
 public fn span_rules(@Unit -> @String)
@@ -3044,7 +3138,7 @@ the empty item keeps its place as a marker and a space.
 **Accessor functions for contracts:**
 
 <!-- vera:skip-parse category="FRAGMENT" reason="md_has_heading" -->
-```
+```vera
 public fn md_has_heading(@MdBlock, @Nat -> @Bool)
   requires(@Nat.0 >= 1 && @Nat.0 <= 6)
   ensures(true)
@@ -3054,7 +3148,7 @@ public fn md_has_heading(@MdBlock, @Nat -> @Bool)
 Returns `true` if the document contains a heading of the given level.
 
 <!-- vera:skip-parse category="FRAGMENT" reason="md_has_code_block" -->
-```
+```vera
 public fn md_has_code_block(@MdBlock, @String -> @Bool)
   requires(true)
   ensures(true)
@@ -3064,7 +3158,7 @@ public fn md_has_code_block(@MdBlock, @String -> @Bool)
 Returns `true` if the document contains a code block with the given language tag.
 
 <!-- vera:skip-parse category="FRAGMENT" reason="md_extract_code_blocks" -->
-```
+```vera
 public fn md_extract_code_blocks(@MdBlock, @String -> @Array<String>)
   requires(true)
   ensures(true)
@@ -3077,7 +3171,7 @@ Extracts the code content from all code blocks with the given language tag. This
 
 Refinement types can express structural requirements on Markdown documents:
 
-```
+```vera
 type HasTitle = { @MdBlock | md_has_heading(@MdBlock.0, 1) };
 type HasVeraCode = { @MdBlock | md_has_code_block(@MdBlock.0, "vera") };
 ```
@@ -3089,7 +3183,7 @@ These predicates call pure functions, placing them in Tier 2 (extended, function
 Document conversion (PDF, Word, HTML, etc. to Markdown) is not part of the language specification. Vera provides the types; conversion uses the `IO` effect with host bindings that delegate to external tools:
 
 <!-- vera:skip-parse category="FUTURE" reason="convert_to_markdown" -->
-```
+```vera
 public fn convert_to_markdown(@String -> @Result<MdBlock, String>)
   requires(true)
   ensures(true)
@@ -3102,7 +3196,18 @@ The host runtime can import tools like MarkItDown or pandoc. The WASM module rec
 
 `Inference.complete()` (Section 9.5.5) returns `Result<String, String>`. Callers compose explicitly to get Markdown:
 
-```
+<!-- vera:template name="report-on-a-topic"
+private fn example(@String -> @MdBlock)
+  requires(true)
+  ensures(true)
+  effects(<Inference>)
+{
+$fence
+}
+-->
+
+<!-- vera:in template="report-on-a-topic" -->
+```vera
 let @Result<String, String> = Inference.complete(
   string_concat("Write a report about: ", @String.0)
 );
@@ -3121,7 +3226,7 @@ HTML is the primary output format of web applications and the most common docume
 HTML is represented as a single ADT `HtmlNode` with four constructors:
 
 <!-- vera:skip-check category="ILLUSTRATIVE" code="E158" reason="the prelude's own declaration of a reserved name, shown as the compiler injects it (#1469)" -->
-```
+```vera
 public data HtmlNode {
   HtmlElement(String, Map<String, String>, Array<HtmlNode>),
   HtmlText(String),
@@ -3150,7 +3255,7 @@ public data HtmlNode {
 **Parse and serialize operations:**
 
 <!-- vera:skip-parse category="FRAGMENT" reason="html_parse" -->
-```
+```vera
 public fn html_parse(@String -> @Result<HtmlNode, String>)
   requires(true)
   ensures(true)
@@ -3239,7 +3344,7 @@ The rules look at the characters and not at what they mean, so `a&&b` in a scrip
 In the unexpected-character sentence `<c>` is the character itself when it is printable ASCII, and otherwise its code point in Vera's string escape form (`\u{E9}`, `\u{1}`). Each sentence is the whole `Err` string, and `html_parse` returns no other `Err`.
 
 <!-- vera:skip-parse category="FRAGMENT" reason="html_to_string" -->
-```
+```vera
 public fn html_to_string(@HtmlNode -> @String)
   requires(vera_html_writable(@HtmlNode.0))
   ensures(true)
@@ -3275,7 +3380,7 @@ A browser that reads what `html_to_string` writes as a document reads no string 
 **Query and extraction operations:**
 
 <!-- vera:skip-parse category="FRAGMENT" reason="html_query" -->
-```
+```vera
 public fn html_query(@HtmlNode, @String -> @Result<Array<HtmlNode>, String>)
   requires(true)
   ensures(true)
@@ -3300,7 +3405,7 @@ compound  = IDENT | "." IDENT | "#" IDENT | "[" IDENT "]"
 `<n>` is the position of `<c>` in the selector, and `<c>` is written as in `html_parse`'s sentences (`\u{1}`, `\u{7F}`). Each sentence is the whole `Err` string, and `html_query` returns no other `Err`.
 
 <!-- vera:skip-parse category="FRAGMENT" reason="html_text" -->
-```
+```vera
 public fn html_text(@HtmlNode -> @String)
   requires(true)
   ensures(true)
@@ -3310,7 +3415,7 @@ public fn html_text(@HtmlNode -> @String)
 The concatenation, in document order, of every `HtmlText` in the tree, the node itself included. Comments and the doctype contribute nothing; the text of `script` and `style` elements is included.
 
 <!-- vera:skip-parse category="FRAGMENT" reason="html_attr" -->
-```
+```vera
 private fn html_attr(@HtmlNode, @String -> @Option<String>)
   requires(true)
   ensures(true)
@@ -3330,7 +3435,7 @@ The five functions are pure Vera functions in the standard library's source (Sec
 Vera supports restricted abilities for constraining type variables in generic functions. To support practical generic programming (sorting, hashing, serialisation), type variables need constraints. Vera adopts restricted abilities rather than full typeclasses:
 
 <!-- vera:skip-check category="ILLUSTRATIVE" code="E185 E185" reason="the built-in Eq and Ord abilities' interfaces, shown as declarations beside a use; a program declaring either is refused" -->
-```
+```vera
 ability Eq<T> {
   op eq(T, T -> Bool);
 }
@@ -3384,7 +3489,7 @@ A refinement satisfies what the type it refines does. No other type satisfies an
 **Eq\<T\>**: equality comparison.
 
 <!-- vera:skip-check category="ILLUSTRATIVE" code="E185" reason="the built-in Eq ability's interface; a program declaring it is refused" -->
-```
+```vera
 ability Eq<T> {
   op eq(T, T -> Bool);
 }
@@ -3397,7 +3502,7 @@ An ADT whose constructors contain only Eq-satisfying field types satisfies it by
 **Ord\<T\>**: ordering comparison.
 
 <!-- vera:skip-check category="ILLUSTRATIVE" code="E185" reason="the built-in Ord ability's interface; a program declaring it is refused" -->
-```
+```vera
 ability Ord<T> {
   op compare(T, T -> Ordering);
 }
@@ -3408,7 +3513,7 @@ Operation: `compare(@T, @T -> @Ordering)`. Returns `Less`, `Equal`, or `Greater`
 The `Ordering` ADT is a built-in type:
 
 <!-- vera:skip-check category="ILLUSTRATIVE" code="E158" reason="the prelude's own declaration of a reserved name, shown as the compiler injects it (#1469)" -->
-```
+```vera
 public data Ordering {
   Less,
   Equal,
@@ -3425,7 +3530,7 @@ A user-defined ADT is **not** Ord-derivable (unlike `Eq` / `Hash` / `Show`, whic
 **Hash\<T\>**: hashing.
 
 <!-- vera:skip-check category="ILLUSTRATIVE" code="E185" reason="the built-in Hash ability's interface; a program declaring it is refused" -->
-```
+```vera
 ability Hash<T> {
   op hash(T -> Int);
 }
@@ -3438,7 +3543,7 @@ A composite type whose fields or elements all satisfy `Hash` satisfies it by der
 **Show\<T\>**: string representation.
 
 <!-- vera:skip-check category="ILLUSTRATIVE" code="E185" reason="the built-in Show ability's interface; a program declaring it is refused" -->
-```
+```vera
 ability Show<T> {
   op show(T -> String);
 }

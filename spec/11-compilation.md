@@ -161,7 +161,7 @@ When both operands of a comparison are `Bool` (i32), the compiler uses `i32` com
 
 `IfExpr` compiles to a WASM structured `if/else`:
 
-```
+```wat
 [condition]
 if (result <type>)
   [then_branch]
@@ -176,7 +176,7 @@ If both branches have type `Unit`, the `(result ...)` annotation is omitted.
 
 `LetStmt` allocates a new WASM local, evaluates the initialiser, and stores it:
 
-```
+```wat
 [initialiser]
 local.set $N
 ```
@@ -189,7 +189,7 @@ The new local is registered in the `WasmSlotEnv` so subsequent `SlotRef` nodes r
 
 `FnCall(name, args)` compiles to:
 
-```
+```wat
 [arg0] [arg1] ... [argN]
 call $:name
 ```
@@ -200,7 +200,7 @@ A declaration's function is named `$:` followed by its link name: the declared n
 
 `QualifiedCall(IO, print, args)` compiles to a call to the corresponding host import:
 
-```
+```wat
 [args]
 call $vera.print
 ```
@@ -438,7 +438,7 @@ An instruction that traps by itself names its cause through what the engine says
 
 ### 11.9.1 `vera compile`
 
-```
+```text
 vera compile <file.vera>
 ```
 
@@ -453,7 +453,7 @@ Flags:
 
 ### 11.9.2 `vera run`
 
-```
+```text
 vera run <file.vera>
 ```
 
@@ -475,7 +475,7 @@ Anonymous functions (`AnonFn`) compile to closure values: heap-allocated structs
 
 A closure is an `i32` heap pointer to a struct:
 
-```
+```text
 offset 0:   func_table_idx (i32) — index into the WASM function table
 offset 4+:  capture_0 (type varies, 8-byte aligned)
 offset N:   capture_1 ...

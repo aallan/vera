@@ -822,7 +822,7 @@ To run the environment-gated programs locally: set `VERA_ANTHROPIC_API_KEY` (or 
 
 ### Directory structure
 
-```
+```text
 tests/conformance/
 ├── manifest.json              # Machine-readable test metadata
 ├── ch01_int_literals.vera     # Chapter 1: Integer literals
@@ -1623,9 +1623,10 @@ pytestmark = pytest.mark.matrix(decides=["vera/narrowing.py"])
 The nightly lane, the push of a release merge and the coverage job run every
 marked cell (`--matrix=full`), and so does any pull request that changes the
 file or a module it names: CI's `plan` job lists the files under `vera/`,
-the `tests/test_*.py` files and the two scripts a matrix decides on
-(`scripts/mutate_diff.py`, `scripts/check_pragma_placement.py`) that the
-pull request changes since its merge base,
+the `tests/test_*.py` files and the scripts a matrix decides on
+(`scripts/mutate_diff.py`, `scripts/check_pragma_placement.py`,
+`scripts/matrix_rerun.py`, `scripts/doc_annotations.py`,
+`scripts/check_doc_examples.py`) that the pull request changes since its merge base,
 and the shards and the test matrix hand that list to the suite as `VERA_MATRIX_CHANGED`
 (one path per line).  Every other pull request runs a stratified sample of
 the file (`tests/matrix_sample.py`), pinned for a week: a cell is chosen by a
@@ -1845,7 +1846,7 @@ The scripts in `scripts/` validate cross-cutting concerns beyond unit tests.  `b
 | `check_examples.py` | local (CI runs the suite's `tests/test_verifier_contracts.py` and `tests/test_pipeline.py` instead) | Every `.vera` example passes `vera check` + `vera verify` |
 | `check_corpus_canonical.py` | hook, CI `lint` | Every corpus program (recursive over `examples/` + `tests/conformance/`) is in canonical form under `vera fmt` |
 | `check_examples_readme.py` | hook, CI `lint` | Every `vera run` command in examples/README.md references an existing file and exported function |
-| `check_doc_examples.py` | hook (CI runs the suite's `tests/test_check_doc_examples.py` instead) | Every Vera block in the agent-facing documents (SKILL.md, README.md, FAQ.md, EXAMPLES.md, DE_BRUIJN.md, PYPI_README.md, `spec/*.md`, `docs/index.html`, `docs/index.md`) parses, passes `vera check` (with no warning outside a named benign set) and `vera verify`, and prints exactly what each `vera:run` marker says, or carries a `vera:skip-<stage>` marker naming the stage and the codes it fails with; a block that exports a function names an invocation or a `vera:no-run` property that holds of each export it does not run; every `vera run examples/...` a document names is run unless `check_examples_run.py` already runs that exact invocation or skips that example by property; a tracked document with Vera blocks in neither `DOC_GATES` nor `NOT_GATED` fails it (see "Documentation example pipeline" below) |
+| `check_doc_examples.py` | hook (CI runs the suite's `tests/test_check_doc_examples.py` instead) | Every Vera block in the agent-facing documents (SKILL.md, README.md, FAQ.md, EXAMPLES.md, DE_BRUIJN.md, PYPI_README.md, `spec/*.md`, `docs/index.html`, `docs/index.md`) parses, passes `vera check` (with no warning outside a named benign set) and `vera verify`, and prints exactly what each `vera:run` marker says, or carries a `vera:skip-<stage>` marker naming the stage and the codes it fails with; a block that exports a function names an invocation or a `vera:no-run` property that holds of each export it does not run; every `vera run examples/...` a document names is run unless `check_examples_run.py` already runs that exact invocation or skips that example by property; a block with no language tag fails it; a fragment is compiled inside the template it names; a tracked document with Vera blocks in neither `DOC_GATES` nor `NOT_GATED` fails it (see "Documentation example pipeline" below) |
 | `check_diagnostic_examples.py` | hook, CI `lint` | Every `vera:diagnostic`-annotated ```` ```text ```` fence is byte-identical to the live diagnostic its program produces |
 | `check_site_assets.py` | hook, CI `lint` | Generated site assets under `docs/` are up-to-date, and `check_fact_coherence()` verifies the load-bearing facts of `docs/index.html` and `docs/index.md` agree |
 | `check_history_rows.py` | hook, CI `lint` | Every row of HISTORY.md's stage tables, a version's or an unversioned change's, is one sentence of at most 35 words, with at most one issue link and no em dash, and each stage's prose, its tagline included, is at most 85 words (#1880) |
@@ -1895,7 +1896,28 @@ The marker is compared as a whole stripped line, so a quotation of it inside a s
 
 `check_doc_examples.py` holds every agent-facing document to one standard.  Its `DOC_GATES` list names the documents; `NOT_GATED` names the tracked documents with Vera blocks it leaves alone (the generated `docs/SKILL.md` and `docs/llms-full.txt`, which `check_site_assets.py` holds equal to their gated sources, and the issue templates' empty fences), each with its reason.  A tracked document with Vera blocks in neither list fails the gate, and so does an entry that no longer matches a document.
 
-Fences are read as CommonMark reads them: backtick or tilde runs of three or more, indented or not, with the language taken from the first word of the info string.  A fence tagged `vera` is always gated.  An untagged fence, or an HTML `<pre>` block, is gated when its first word is a keyword in FIRST(`start`) of the compiler's grammar.  The rule is fail-closed: it reads that word and nothing else, so whether a block is gated never depends on whether it is valid, and a mistake in the second token fails at parse instead of hiding the block.  A keyword-led block that is not a program, such as a function type `fn(@Int -> @Int)` or a quantifier, carries a `vera:skip-parse` marker with its reason, and code in another language takes its own language tag; the gate's failure message says so.  Most of the spec's programs, and all of the landing page's, are written untagged.  Each gated block goes through four stages in order, and stops at the first it fails:
+Fences are read as CommonMark reads them: backtick or tilde runs of three or more, indented or not.  `read_document` in `scripts/doc_annotations.py` is the one reader of them, and every script that needs a fence calls it.  A fence's language is its tag, the first word of its info string, and nothing else; an HTML `<pre>` block states its language as a `language-<name>` class.  A block with no tag fails the gate, with its file and line, and so does a tag outside the closed set `LANGUAGES` (`text` is the tag for output, diagrams and pseudocode).  The gate never guesses a language from what a block holds.  A tracked document in neither list may have no untagged block either, since one would hide a Vera block from the rule above.
+
+A `vera` block is a whole program, or a fragment of one.  A fragment names a **template**, the program text it belongs in, written once in the same document as a comment that no reader sees:
+
+```text
+<!-- vera:template name="int-value"
+public fn example(@Unit -> @Int)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+$fence
+}
+-->
+
+<!-- vera:in template="int-value" -->
+<!-- vera:run fn="example" stdout="3" -->
+```
+
+The hole, `$fence`, is on a line of its own and outside every comment and string, and a template has exactly one.  The gate puts the fence's lines there and infers nothing: the result goes through the stages a whole block goes through, every other marker applies to it, and a diagnostic names the document's own line.  A template that is unnamed, defined twice, named by no fence, or missing its hole fails the gate.
+
+Each gated block goes through four stages in order, and stops at the first it fails:
 
 | Stage | Passes when |
 |-------|-------------|
@@ -1910,13 +1932,15 @@ A block that is deliberately wrong or partial carries `<!-- vera:skip-<stage> ca
 
 | Category | Meaning |
 |----------|---------|
-| FRAGMENT | not a complete program: an expression, a statement, a clause, a signature or a template |
+| FRAGMENT | not a complete program: an expression, a statement, a clause or a signature.  A template reads it instead, and `UNREAD_CEILING` holds the number that still carry this marker |
 | INCOMPLETE | complete declarations that use a function, type or module the block does not define |
 | FUTURE | syntax or a feature the spec describes that the reference compiler does not implement |
 | ILLUSTRATIVE | a construct shown in a form the toolchain does not accept as written: a deliberately loose contract, or a declaration shown the way the compiler injects it |
 | WRONG | a deliberate mistake the prose labels as one; the marked stage is where the toolchain rejects it |
 
 The `vera:no-run` properties are a second closed vocabulary, `NO_RUN_PROPERTIES` in the gate.  A block carries at most one `vera:no-run` marker per category, so exports that need different properties each have one.  `network`, `api-key`, `stdin` and `long-running` take `check_examples_run.py`'s own definitions, and `non-scalar-entry`, `typed-hole` and `fixture` are the gate's.  Each property is held per exported function, over the functions of the block that export reaches through its calls: an export the property does not hold of runs under its own `vera:run` marker, and a marker that holds of no export the block leaves unrun is stale.  A typed hole is held of the whole block, because `vera run` refuses a program that holds one (E614).  A run marker gives a `reason` in place of `stdout` only for a function whose result `vera run` prints as an address (a returned array, `Option` or `Result`); a scalar or a String prints as a value, so its marker pins `stdout`.  An unpinned run still runs, so a trap still fails it.
+
+A marker at the parse stage means nothing reads the block: no program was compiled from it.  The gate prints the number of those per category (WRONG apart, whose blocks are meant not to parse) and `UNREAD_CEILING` in the gate holds each one.  A count above its ceiling fails, and so does one below it, until the ceiling is lowered to match; `tests/test_doc_fences_2135.py` holds that no ceiling rises.
 
 Every `vera run examples/<name>.vera` invocation a gated document names is run too, unless `check_examples_run.py` already runs that exact invocation or skips that example by property.
 
@@ -2025,7 +2049,7 @@ Full list:
 | `pytest-collect` | Collect the whole suite (`pytest --collect-only`), so an import broken in a test file nobody staged fails in seconds |
 | `check_corpus_canonical.py` | Every `examples/` + `tests/conformance/` program (recursive) is in canonical form (`vera fmt`) |
 | `check_examples_readme.py` | `vera run` commands in `examples/README.md` reference existing files and exported functions |
-| `check_doc_examples.py` | Every agent-facing document's Vera blocks parse, check, verify, and print what each `vera:run` marker says, or carry a `vera:skip-<stage>` marker naming the codes they fail with; a block that exports a function names an invocation or a `vera:no-run` property; every `vera run examples/...` a document names is run unless `check_examples_run.py` already runs that exact invocation or skips that example by property; every tracked document with Vera blocks is gated or listed as exempt |
+| `check_doc_examples.py` | Every agent-facing document's Vera blocks parse, check, verify, and print what each `vera:run` marker says, or carry a `vera:skip-<stage>` marker naming the codes they fail with; a block that exports a function names an invocation or a `vera:no-run` property; every `vera run examples/...` a document names is run unless `check_examples_run.py` already runs that exact invocation or skips that example by property; every block states its language, a fragment is compiled inside the template it names, and every tracked document with Vera blocks is gated or listed as exempt |
 | `check_diagnostic_examples.py` | Every `vera:diagnostic` fence matches the live diagnostic |
 | `check_doc_builtin_shadowing.py` | No doc example defines a function named after an opaque built-in (would fail `vera check` with E151); `spec/09` signature reference exempt |
 | `check_grammar_alignment.py` | Spec EBNF and Lark grammar agree on every rule name, every terminal, and the symbols each shared production refers to |

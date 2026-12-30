@@ -12,7 +12,7 @@ Nicolaas Govert de Bruijn introduced nameless representations of lambda terms in
 
 De Bruijn's solution was to replace each variable with a number indicating how many binders lie between the reference and its binding site:
 
-```
+```text
 λ. λ. 2      -- classical notation: λx. λy. x (refers to the outer binder, 2 steps out)
 λ. λ. 1      -- classical notation: λx. λy. y (refers to the inner binder, 1 step out)
 ```

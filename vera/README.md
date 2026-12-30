@@ -225,7 +225,7 @@ The parser is **lazily constructed and cached**: `_get_parser()` builds the Lark
 
 The AST is a shallow class hierarchy. Every node is a frozen dataclass carrying an optional source `Span`.
 
-```
+```text
 Node
 ├── Expr                                    Expressions
 │   ├── IntLit, FloatLit, StringLit         Literals
@@ -605,7 +605,7 @@ Each consulted disclosure records its `DisclosureSite`, and the demotion cites i
 
 When Z3 finds a satisfying assignment to the negated postcondition (a counterexample), the verifier reads the model at the function's inputs and includes them in the diagnostic. `SmtContext._extract_counterexample` returns a `Counterexample` holding two things: the model's value of each input the verifier declared with `declare_input` (each parameter, by its slot reference, or a refinement predicate's binder), which a decision such as a fix's clause reads, and each value written as the program would write it (`vera/literals.py`, through the canonical formatter), which `counterexample_text`, the one writer of the block every emitter calls, prints. A constant the context declares for itself (a call's stand-in, an array literal) is not an input and is never listed; a zero-size input is not listed, one with no literal form is named with a note, and with nothing to list there is no header. For `ensures(@Int.result > @Int.0)` on a function returning `@Int.0 + @Int.1`:
 
-```
+```text
 [E500] Error at ce.vera, line 3, column 3:
 
       ensures(@Int.result > @Int.0)
@@ -634,7 +634,7 @@ When Z3 finds a satisfying assignment to the negated postcondition (a counterexa
 
 `compile()` in `codegen/api.py` takes the typed program a clean check built (`vera.typed.build(...)`), the source text and the file name, and produces a `CompileResult` containing WAT text, WASM bytes, export names, and diagnostics.
 
-```
+```text
 TypedProgram → CodeGenerator._compile_program()
                  Pass 0     hoist where-helpers (the entry's, each module's,
                             the library's the module holds)
@@ -713,7 +713,7 @@ The allocator and garbage collector are implemented entirely in WASM, with no ho
 
 **Memory layout** (when the program allocates):
 
-```
+```text
 [0, data_end)            String constants (data section)
 [stack_base, +16K)       GC shadow stack's first chunk (4094 root slots)
 [stack_base+16K, +80K)   GC mark worklist (16384 entries)
@@ -743,7 +743,7 @@ The module declares the pages that hold everything below the heap, at least one 
 
 **File:** `errors.py`
 
-```
+```text
 VeraError (exception hierarchy)
 ├── ParseError       ← raised, stops pipeline
 ├── TransformError   ← raised, stops pipeline

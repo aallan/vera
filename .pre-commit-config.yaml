@@ -146,7 +146,7 @@ repos:
         entry: .venv/bin/python scripts/check_doc_builtin_shadowing.py
         language: system
         pass_filenames: false
-        files: '(\.md$|vera/environment\.py$|vera/prelude\.py$)'
+        files: '(\.md$|vera/environment\.py$|vera/prelude\.py$|scripts/(check_doc_builtin_shadowing|doc_annotations)\.py$)'
 
       # #683 — fails when a rule name exists in spec/10-grammar.md's EBNF but
       # not in vera/grammar.lark, or the other way round.  Chapter 10 is the
@@ -160,7 +160,7 @@ repos:
         entry: .venv/bin/python scripts/check_grammar_alignment.py
         language: system
         pass_filenames: false
-        files: '(vera/grammar\.lark$|spec/10-grammar\.md$|scripts/check_grammar_alignment\.py$)'
+        files: '(vera/grammar\.lark$|spec/10-grammar\.md$|scripts/(check_grammar_alignment|doc_annotations)\.py$)'
 
       - id: test-drivers
         name: test drivers
@@ -244,7 +244,7 @@ repos:
         entry: .venv/bin/python scripts/check_limitations_sync.py
         language: system
         pass_filenames: false
-        files: '(limitations\.json$|KNOWN_ISSUES\.md$|SKILL\.md$|scripts/check_limitations_sync\.py$|scripts/render_lists\.py$)'
+        files: '(limitations\.json$|KNOWN_ISSUES\.md$|SKILL\.md$|scripts/(check_limitations_sync|render_lists|doc_annotations)\.py$)'
 
       - id: license-check
         name: license check

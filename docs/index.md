@@ -109,7 +109,7 @@ SQL injection won't compile. Nearly every SQL injection starts the same way, wit
 
 When the model gets it wrong, every error comes back as an instruction:
 
-```
+```text
 [E001] Error at main.vera, line 2, column 1:
 
     {

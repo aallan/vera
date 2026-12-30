@@ -322,7 +322,8 @@ private fn clamp_to_range(@Int, @Int, @Int -> @Int)
 
 Vera has no variable names. Every binding is referenced by type and index. See [`DE_BRUIJN.md`](DE_BRUIJN.md) for the academic background, deeper examples, and the commutative-operations trap.
 
-```
+<!-- vera:skip-parse category="ILLUSTRATIVE" code="E005" reason="the form of a slot reference, with placeholder names" -->
+```vera
 @Type.index
 ```
 
@@ -2504,7 +2505,19 @@ import vera.math(magnitude, larger);
 ### Trying to use raw or multi-line strings
 
 WRONG: Vera does not support raw strings or multi-line literals:
-```
+<!-- vera:template name="expression"
+private fn example(@Unit -> @String)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+$fence
+}
+-->
+
+<!-- vera:skip-parse category="WRONG" code="E005" reason="raw strings and multi-line strings are not supported" -->
+<!-- vera:in template="expression" -->
+```vera
 r"path\to\file"
 """multi-line
 string"""

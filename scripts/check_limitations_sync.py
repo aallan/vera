@@ -23,8 +23,9 @@ is closed or whose state cannot be determined.
 
 ``.github/workflows/limitations-sync.yml`` runs ``--check-states`` weekly
 on a bare Python, so the script imports nothing beyond the standard
-library and ``render_lists.py``, which reads the data file with the
-standard library alone.
+library, ``render_lists.py``, which reads the data file with the standard
+library alone, and ``doc_annotations.py``, whose reader of fences is the
+standard library's too.
 """
 
 import argparse
@@ -36,6 +37,9 @@ from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from doc_annotations import FencedBlock, read_document
 
 _ISSUE_LINK_RE = re.compile(r"\[#(\d+)\]\(https://github\.com/[^)]+\)")
 
@@ -56,9 +60,6 @@ def _row_issue_links(line: str, issue_column_only: bool) -> set[int]:
     """
     source = line.strip().strip("|").split("|")[-1] if issue_column_only else line
     return {int(n) for n in _ISSUE_LINK_RE.findall(source)}
-
-
-_FENCE_RE = re.compile(r"^ {0,3}(?P<delim>`{3,}|~{3,})(?P<info>.*)$")
 
 
 def _section_body_lines(
@@ -87,11 +88,10 @@ def _section_body_lines(
     caller either count its rows as claims or, worse, take it for the
     section's table and stop at the closing fence before the real one.
     The fence state is tracked from the top of the file, so a fenced
-    heading cannot open a section either, and a block is closed only by
-    a run of the SAME character at least as long as the one that opened
-    it — a four-backtick block quoting a three-backtick one would
-    otherwise toggle closed on its own content and put the rest of the
-    example back into the document (PR #1411 review).
+    heading cannot open a section either, and `read_document` decides
+    where a block ends: a four-backtick block quoting a three-backtick
+    one must not close on its own content and put the rest of the example
+    back into the document (PR #1411 review).
 
     With ``fence_breaks`` a fenced block inside the section leaves one
     blank line in the body where its opener stood, so a reader that ends a
@@ -104,28 +104,12 @@ def _section_body_lines(
     """
     body: list[str] = []
     started = False
-    fence: tuple[str, int] | None = None
-    for line in text.splitlines():
-        marker = _FENCE_RE.match(line)
-        if marker is not None:
-            delim = marker.group("delim")
-            if fence is None:
-                fence = (delim[0], len(delim))
-                if fence_breaks and started:
-                    body.append("")
-                continue
-            # A closing fence carries no info string, and must be the
-            # same character run at least as long as the opener.
-            char, length = fence
-            if (
-                delim[0] == char
-                and len(delim) >= length
-                and not marker.group("info").strip()
-            ):
-                fence = None
+    for part in read_document(text.splitlines()):
+        if isinstance(part, FencedBlock):
+            if fence_breaks and started:
+                body.append("")
             continue
-        if fence is not None:
-            continue
+        line = part.text
         if not started:
             if is_heading(line):
                 started = True
@@ -286,9 +270,9 @@ def row_cells(line: str) -> list[str]:
 _DELIMITER_RE = re.compile(r"^\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?$")
 
 # A line that starts another block, which ends a table as a blank line does:
-# a heading, a block quote, or a fence (`_section_body_lines` leaves a blank
-# line where a fence opened, so a fence ends a table there already).
-_BLOCK_START_RE = re.compile(r"^ {0,3}(#{1,6}(\s|$)|>|`{3,}|~{3,})")
+# a heading or a block quote.  A fence ends one too, by the blank line
+# `_section_body_lines` leaves where it opened.
+_BLOCK_START_RE = re.compile(r"^ {0,3}(#{1,6}(\s|$)|>)")
 
 
 def table_shape_errors(text: str, heading: str, document: str) -> list[str]:

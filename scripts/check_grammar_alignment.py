@@ -82,6 +82,10 @@ import sys
 from pathlib import Path
 from typing import NamedTuple
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from doc_annotations import fenced_lines
+
 LARK = "vera/grammar.lark"
 SPEC = "spec/10-grammar.md"
 
@@ -262,13 +266,7 @@ def extract_lark_aliases(text: str) -> set[tuple[str, str]]:
 def extract_spec_rules(path: Path) -> set[str]:
     """Rule-header names inside the ```ebnf fences of a spec chapter."""
     names = set()
-    in_fence = False
-    for line in path.read_text(encoding="utf-8").splitlines():
-        if line.lstrip().startswith("```"):
-            in_fence = line.lstrip().startswith("```ebnf")
-            continue
-        if not in_fence:
-            continue
+    for line in ebnf_fence_lines(path.read_text(encoding="utf-8")):
         match = _HEADER.match(strip_comment(line))
         if match:
             names.add(match.group(2))
@@ -353,15 +351,7 @@ _SKIPPED_GROUP = "skipped"
 
 def ebnf_fence_lines(text: str) -> list[str]:
     """Every line inside a spec chapter's ```ebnf fences, fences excluded."""
-    lines: list[str] = []
-    in_fence = False
-    for line in text.splitlines():
-        if line.lstrip().startswith("```"):
-            in_fence = line.lstrip().startswith("```ebnf")
-            continue
-        if in_fence:
-            lines.append(line)
-    return lines
+    return [line for _lineno, line in fenced_lines(text, "ebnf")]
 
 
 def rule_bodies(lines: list[str]) -> dict[str, list[str]]:

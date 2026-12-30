@@ -72,6 +72,10 @@ import tempfile
 from pathlib import Path
 from typing import NamedTuple
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from doc_annotations import TextLine, read_document
+
 
 # ---------------------------------------------------------------------------
 # Classification tables
@@ -738,20 +742,14 @@ def parse_testing_table(text: str) -> dict[str, str] | None:
 
     # A `#` at column 0 inside a fenced block is a shell comment or a
     # heading in sample Markdown, not a heading of this document — and
-    # TESTING.md has 32 such lines.  Tracking fences keeps one from
+    # TESTING.md has 32 such lines.  Reading the fences keeps one from
     # ending the subsection early, which would empty the table and fail
     # the gate on a document that is perfectly well formed.
-    def _headings(seq: list[str]) -> list[bool]:
-        out, in_fence = [], False
-        for line in seq:
-            if line.lstrip().startswith("```"):
-                in_fence = not in_fence
-                out.append(False)
-                continue
-            out.append(not in_fence and line.startswith("#"))
-        return out
-
-    is_heading = _headings(lines)
+    headings = {
+        part.line - 1 for part in read_document(lines)
+        if isinstance(part, TextLine) and part.text.startswith("#")
+    }
+    is_heading = [i in headings for i in range(len(lines))]
     start = None
     for i, line in enumerate(lines):
         if is_heading[i] and _TABLE_HEADING in line:

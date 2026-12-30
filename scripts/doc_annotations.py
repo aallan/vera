@@ -9,7 +9,12 @@ the lines immediately before its opening fence (or its ``<pre>`` tag)::
     List<Result<User, Error>>
     ```
 
-``scripts/check_doc_examples.py`` reads three kinds of marker.  Every marker
+A fence's language is its tag, the first word of its info string, and nothing
+else: :data:`LANGUAGES` is the closed list of tags a gated document uses, and
+a fence with no tag, or with one outside the list, fails the gate.  An HTML
+document states the same tag as ``<pre class="language-vera">``.
+
+``scripts/check_doc_examples.py`` reads four kinds of marker.  Every marker
 is a list of ``name="value"`` attributes; a value may use ``\n``, ``\t``,
 ``\"`` and ``\\``, and any other name, a repeated name, or text outside the
 attributes is a problem rather than something to ignore.
@@ -45,10 +50,41 @@ attributes is a problem rather than something to ignore.
   no-run marker per category, so exports that need different properties
   each have one.  A block the run stage reaches carries run markers,
   no-run markers or both, never neither.
+- **Template markers** — ``vera:in`` — name the template a fragment is
+  compiled inside.  A fragment (an expression, a ``let`` sequence, a contract
+  clause, a ``match`` arm, a handler clause, a signature without a body) is
+  not a program, so its author writes the rest of the program beside it, in a
+  comment of its own::
+
+      <!-- vera:template name="two-ints"
+      private fn example(@Int, @Int -> @Int)
+        requires(true)
+        ensures(true)
+        effects(pure)
+      {
+      $fence
+      }
+      -->
+
+      <!-- vera:in template="two-ints" -->
+      ```vera
+      @Int.0 |> min(@Int.1)
+      ```
+
+  A template is whole-program text with one :data:`HOLE`, on a line of its
+  own and outside every comment and string.  It is written once in its
+  document, under a name, wherever suits, and every fence that names it gets
+  the fence's text put in place of the hole's line.  The result goes through
+  the stages a whole block goes through, and the markers above apply to it as
+  they do to a block.  ``$`` begins no Vera token, so the hole cannot be
+  mistaken for a program.  A diagnostic is reported at the fence's own line in
+  the document.  The gate infers nothing: a fragment with no ``vera:in`` is
+  read as the whole program it is not, and fails.
 
 A fence is recognised the way CommonMark recognises one: a run of three or
 more backticks or tildes, indented or not, whose language is the first word
-of its info string, closed by a run of the same character at least as long.
+of its info string, closed by a run of the same character at least as long.  :func:`read_document`
+is the one reader of fences, and every script that reads them uses it.
 
 The markers travel with their fence through document edits, so there are no
 line numbers to maintain.  This replaced the line-number-keyed ``ALLOWLIST``
@@ -85,7 +121,7 @@ import re
 import shlex
 import sys
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 from typing import NamedTuple
 
@@ -120,8 +156,8 @@ REPLAYED_STAGES: tuple[str, ...] = ("check",)
 # why without opening this file.
 CATEGORIES: dict[str, str] = {
     "FRAGMENT": (
-        "not a complete program: an expression, a statement, a clause, a "
-        "signature or a template"
+        "not a complete program: an expression, a statement, a clause or a "
+        "signature.  A template reads it instead of this marker"
     ),
     "INCOMPLETE": (
         "complete declarations that use a function, type or module the "
@@ -142,16 +178,30 @@ CATEGORIES: dict[str, str] = {
     ),
 }
 
+# The language tags a gated document may put on a fence.  Closed, so a
+# misspelt `vera` is reported instead of read as another language.
+LANGUAGES = frozenset({
+    "bash", "bibtex", "ebnf", "javascript", "json", "jsonc", "text", "vera",
+    "wat",
+})
+
+# Where a template takes the fence's text.
+HOLE = "$fence"
+
 # A marker line, of any kind; its attributes are parsed by `_parse_attrs`.
 # The kind must end where a word or a hyphenated suffix would continue it,
 # so `vera:runs` and `vera:skip-run` are not markers of a known kind.
 MARKER_RE = re.compile(
-    r"^\s*<!--\s*vera:(?P<kind>skip-(?:parse|check|verify)|run|no-run)"
+    r"^\s*<!--\s*vera:(?P<kind>skip-(?:parse|check|verify)|run|no-run|in)"
     r"(?![\w-])(?P<body>.*?)-->\s*$"
 )
 _ATTR_RE = re.compile(r'\s*([A-Za-z_]+)="((?:[^"\\]|\\.)*)"')
 _ESCAPES = {"n": "\n", "t": "\t", '"': '"', "\\": "\\"}
 _ESCAPE_RE = re.compile(r"\\(.)")
+# The line that opens a template's comment, and the line that closes it.
+_TEMPLATE_OPEN_RE = re.compile(r"^\s*<!--\s*vera:template(?![\w-])(?P<body>.*)$")
+_TEMPLATE_CLOSE_RE = re.compile(r"^\s*-->\s*$")
+_TEMPLATE_NAME_RE = re.compile(r"^[a-z][a-z0-9-]*$")
 _FN_NAME_RE = re.compile(r"^[a-z_][A-Za-z0-9_]*$")
 _CODE_RE = re.compile(r"^(?:[EW]\d{3}|none)$")
 
@@ -160,6 +210,8 @@ _MARKER_ATTRS: dict[str, tuple[frozenset[str], frozenset[str]]] = {
     "skip": (frozenset({"category", "reason"}), frozenset({"code"})),
     "run": (frozenset({"fn"}), frozenset({"args", "stdout", "reason"})),
     "no-run": (frozenset({"category", "reason"}), frozenset()),
+    "in": (frozenset({"template"}), frozenset()),
+    "template": (frozenset({"name"}), frozenset()),
 }
 
 # Anything that *looks* like a marker attempt: a comment opening on a
@@ -170,20 +222,13 @@ _MARKER_ATTRS: dict[str, tuple[frozenset[str], frozenset[str]]] = {
 # un-skip (or fail to skip) a block, and a misspelt directive such as
 # `vera:rn` must not quietly run nothing.
 ANNOTATION_HINT_RE = re.compile(
-    r"<!--(?:\s*vera:(?!diagnostic\b)|.*\bvera:(?:skip|run|no-run))",
+    r"<!--(?:\s*vera:(?!diagnostic\b)|.*\bvera:(?:skip|run|no-run|template))",
     re.IGNORECASE,
-)
-
-# Used by build_site.py to keep markers out of generated site assets.
-_ANNOTATION_LINE_RE = re.compile(
-    r"^[ \t]*<!--\s*vera:(?:skip-|run\b|no-run\b)[^\n]*-->[ \t]*\n",
-    re.MULTILINE,
 )
 
 # scripts/render_lists.py's block markers, which are repo tooling too.
 _RENDER_LISTS_LINE_RE = re.compile(
-    r"^[ \t]*<!--\s*render_lists:(?:begin|end)\b[^\n]*-->[ \t]*\n",
-    re.MULTILINE,
+    r"^[ \t]*<!--\s*render_lists:(?:begin|end)\b.*-->[ \t]*$"
 )
 
 
@@ -238,6 +283,70 @@ def _dedent(line: str, fence: Fence) -> str:
     while i < width and i < len(line) and line[i] in " \t":
         i += 1
     return line[i:]
+
+
+class TextLine(NamedTuple):
+    """A line of a document outside every fence."""
+
+    line: int  # 1-based
+    text: str
+
+
+class FencedBlock(NamedTuple):
+    """A fence and what it holds, as :func:`read_document` reads one."""
+
+    line: int  # 1-based line of the opening fence
+    fence: Fence
+    opener: str  # the opening line, as written
+    body: tuple[str, ...]  # the lines between the fences, as written
+    closer: str | None  # the closing line, None when the document ends first
+
+    @property
+    def content(self) -> str:
+        """The body with the fence's own indentation removed."""
+        return "\n".join(_dedent(line, self.fence) for line in self.body)
+
+    @property
+    def source(self) -> tuple[str, ...]:
+        """Every line of the block as written, its fences included."""
+        closer = () if self.closer is None else (self.closer,)
+        return (self.opener, *self.body, *closer)
+
+
+def read_document(lines: Sequence[str]) -> Iterator[TextLine | FencedBlock]:
+    """Split a Markdown document into its fences and the lines outside them.
+
+    The one reader of fences: every script that selects, skips or strips by
+    fence reads through it, so no two of them can disagree about where a
+    fence starts or ends.  Every line is accounted for, in order.
+    """
+    i = 0
+    while i < len(lines):
+        fence = fence_opener(lines[i])
+        if fence is None:
+            yield TextLine(i + 1, lines[i])
+            i += 1
+            continue
+        start = i
+        i += 1
+        while i < len(lines) and not fence_closes(fence, lines[i]):
+            i += 1
+        yield FencedBlock(
+            start + 1, fence, lines[start], tuple(lines[start + 1:i]),
+            lines[i] if i < len(lines) else None,
+        )
+        i += 1
+
+
+def fenced_lines(text: str, lang: str) -> list[tuple[int, str]]:
+    """The ``(1-based line, text)`` of every line inside *text*'s fences
+    tagged *lang*, the fences themselves excluded."""
+    return [
+        (part.line + offset, line)
+        for part in read_document(text.splitlines())
+        if isinstance(part, FencedBlock) and part.fence.lang.lower() == lang
+        for offset, line in enumerate(part.body, start=1)
+    ]
 
 
 # `vera:diagnostic` — rendered-diagnostic replay (#1291).  A ```text fence
@@ -314,44 +423,48 @@ def scan_diagnostic_examples(path: Path) -> tuple[list[DiagnosticExample], list[
     marker lines are stripped, not just skipped over) so it can be
     handed to the parser exactly as the example gate hands a fence body.
     """
-    lines = path.read_text(encoding="utf-8").splitlines()
+    parts = list(read_document(path.read_text(encoding="utf-8").splitlines()))
     examples: list[DiagnosticExample] = []
     problems: list[str] = []
+
+    def text_at(k: int) -> str | None:
+        part = parts[k] if k < len(parts) else None
+        return part.text if isinstance(part, TextLine) else None
+
     i = 0
-    while i < len(lines):
-        line = lines[i]
+    while i < len(parts):
+        line = text_at(i)
+        i += 1
+        if line is None:
+            continue
+        start_line = parts[i - 1].line
         open_match = _DIAGNOSTIC_OPEN_RE.match(line)
         if open_match:
-            start_line = i + 1
             file_attr, stage_attr, code_attr = open_match.groups()
-            stage = stage_attr or "check"
-            i += 1
-            program_lines: list[str] = []
-            closed = False
-            while i < len(lines):
-                if _DIAGNOSTIC_CLOSE_RE.match(lines[i]):
-                    closed = True
-                    i += 1
+            first = i
+            while i < len(parts):
+                inner = text_at(i)
+                if inner is not None and (
+                    _DIAGNOSTIC_CLOSE_RE.match(inner)
+                    or _DIAGNOSTIC_OPEN_RE.match(inner)
+                ):
                     break
-                if _DIAGNOSTIC_OPEN_RE.match(lines[i]):
-                    break  # a second open before this one closed
-                program_lines.append(lines[i])
                 i += 1
-            if not closed:
+            closer = text_at(i)
+            if closer is None or not _DIAGNOSTIC_CLOSE_RE.match(closer):
                 problems.append(
                     f"line {start_line}: vera:diagnostic annotation has no "
                     f"matching <!-- /vera:diagnostic --> before the next "
                     f"annotation or end of file"
                 )
                 continue
-            program_open = fence_opener(program_lines[0]) if program_lines else None
-            malformed_fence = (
-                len(program_lines) < 2
-                or program_open is None
-                or program_open.lang.lower() != "vera"
-                or not fence_closes(program_open, program_lines[-1])
-            )
-            if program_open is None or malformed_fence:
+            enclosed = parts[first:i]
+            i += 1
+            program = enclosed[0] if len(enclosed) == 1 else None
+            if (
+                not isinstance(program, FencedBlock)
+                or program.fence.lang.lower() != "vera"
+            ):
                 problems.append(
                     f"line {start_line}: vera:diagnostic annotation body "
                     f"must be wrapped in its own ```vera fence (so the "
@@ -359,55 +472,45 @@ def scan_diagnostic_examples(path: Path) -> tuple[list[DiagnosticExample], list[
                     f"between the two annotation comments"
                 )
                 continue
-            program_lines = [_dedent(ln, program_open) for ln in program_lines[1:-1]]
-            while i < len(lines) and lines[i].strip() == "":
+            while (blank := text_at(i)) is not None and blank.strip() == "":
                 i += 1
-            text_fence = fence_opener(lines[i]) if i < len(lines) else None
-            if text_fence is None:
+            rendered = parts[i] if i < len(parts) else None
+            if not isinstance(rendered, FencedBlock):
                 problems.append(
                     f"line {start_line}: vera:diagnostic annotation is not "
                     f"immediately followed by a code fence"
                 )
                 continue
-            if text_fence.lang.lower() != "text":
+            if rendered.fence.lang.lower() != "text":
                 problems.append(
                     f"line {start_line}: vera:diagnostic annotation is "
-                    f"followed by a ```{text_fence.lang} fence, not ```text"
+                    f"followed by a ```{rendered.fence.lang} fence, not ```text"
                 )
                 continue
-            fence_line = i + 1
             i += 1
-            fence_lines: list[str] = []
-            while i < len(lines) and not fence_closes(text_fence, lines[i]):
-                fence_lines.append(_dedent(lines[i], text_fence))
-                i += 1
-            if i >= len(lines):
+            if rendered.closer is None:
                 problems.append(
-                    f"line {fence_line}: unterminated code fence "
+                    f"line {rendered.line}: unterminated code fence "
                     f"(no closing ``` before end of file)"
                 )
                 continue
-            i += 1
             examples.append(DiagnosticExample(
-                start_line, file_attr, stage, code_attr,
-                "\n".join(program_lines), fence_line, "\n".join(fence_lines),
+                start_line, file_attr, stage_attr or "check", code_attr,
+                program.content, rendered.line, rendered.content,
             ))
             continue
         if _DIAGNOSTIC_CLOSE_RE.match(line):
             problems.append(
-                f"line {i + 1}: <!-- /vera:diagnostic --> with no "
+                f"line {start_line}: <!-- /vera:diagnostic --> with no "
                 f"preceding <!-- vera:diagnostic ... -->"
             )
-            i += 1
-            continue
-        if _DIAGNOSTIC_HINT_RE.search(line):
+        elif _DIAGNOSTIC_HINT_RE.search(line):
             problems.append(
-                f"line {i + 1}: malformed vera:diagnostic annotation: "
+                f"line {start_line}: malformed vera:diagnostic annotation: "
                 f"{line.strip()!r} (expected "
                 '<!-- vera:diagnostic file="..." [stage="..."] '
                 '[error_code="..."] -->)'
             )
-        i += 1
     return examples, problems
 
 
@@ -494,23 +597,75 @@ class NoRunMarker(NamedTuple):
     reason: str
 
 
+class Template(NamedTuple):
+    """One vera:template: a program with a hole for a fence's text."""
+
+    line: int  # 1-based line that opens its comment
+    name: str
+    before: tuple[str, ...]  # its lines above the hole
+    after: tuple[str, ...]  # its lines below the hole
+
+    def wrap(self, content: str) -> str:
+        """The program with *content* in place of the hole's line."""
+        return "\n".join((*self.before, content, *self.after))
+
+
 class CodeBlock(NamedTuple):
     """A code block plus the markers attached to it."""
 
     line: int  # 1-based line of the opening fence / <pre> tag
-    lang: str  # fence language ("" for an untagged fence or a <pre> block)
+    lang: str  # the language tag, "" when the block states none
     content: str
     annotations: tuple[Annotation, ...]
     runs: tuple[RunMarker, ...] = ()
     no_runs: tuple[NoRunMarker, ...] = ()
+    within: str | None = None  # the template its vera:in marker names
+    template: Template | None = None  # that template, None when it has none
+    content_line: int | None = None  # 1-based line of the content's first line
+
+    @property
+    def marked(self) -> bool:
+        """Whether any marker is attached."""
+        return bool(
+            self.annotations or self.runs or self.no_runs
+            or self.within is not None
+        )
+
+    @property
+    def program(self) -> str:
+        """The text the stages compile: the block's own, or its template
+        with the block's text in the hole."""
+        if self.template is None:
+            return self.content
+        return self.template.wrap(self.content)
+
+    def where(self, line: int | None) -> str:
+        """Where *line* of :attr:`program` is, for a reader of the document.
+
+        A line of the fence is its own line in the document.  A line of the
+        template, or no line at all, is the fence, because the fence is what
+        the template was asked to hold.
+        """
+        if line is None or line < 1:
+            return f"line {self.line}"
+        if self.template is not None:
+            line -= len(self.template.before)
+            if not 1 <= line <= len(self.content.split("\n")):
+                return (
+                    f"line {self.line}, around the fence in its template "
+                    f"{self.template.name!r}"
+                )
+        first = self.line + 1 if self.content_line is None else self.content_line
+        return f"line {first + line - 1}"
 
 
 class StageFailure(NamedTuple):
-    """Why a stage refused a block: a message, and the code of each
-    diagnostic it carried, sorted, repeats included."""
+    """Why a stage refused a block: a message, the code of each diagnostic it
+    carried, sorted, repeats included, and the program line it points at."""
 
     message: str
     codes: tuple[str, ...] = ()
+    line: int | None = None
 
 
 class StageOutcome(NamedTuple):
@@ -530,26 +685,32 @@ class _Pending:
         self.skips: list[Annotation] = []
         self.runs: list[RunMarker] = []
         self.no_runs: list[NoRunMarker] = []
+        self.within: str | None = None
         self.first_line: int | None = None
 
     def __bool__(self) -> bool:
-        return bool(self.skips or self.runs or self.no_runs)
+        return bool(
+            self.skips or self.runs or self.no_runs or self.within is not None
+        )
 
     def note(self, lineno: int) -> None:
         if self.first_line is None:
             self.first_line = lineno
 
-    def take(
-        self,
-    ) -> tuple[tuple[Annotation, ...], tuple[RunMarker, ...], tuple[NoRunMarker, ...]]:
-        taken = (tuple(self.skips), tuple(self.runs), tuple(self.no_runs))
+    def attach(self, block: CodeBlock) -> CodeBlock:
+        """*block* with the waiting markers, which then wait no longer."""
+        marked = block._replace(
+            annotations=tuple(self.skips), runs=tuple(self.runs),
+            no_runs=tuple(self.no_runs), within=self.within,
+        )
         self.clear()
-        return taken
+        return marked
 
     def clear(self) -> None:
         self.skips.clear()
         self.runs.clear()
         self.no_runs.clear()
+        self.within = None
         self.first_line = None
 
 
@@ -583,6 +744,8 @@ _EXPECTED = {
     "skip": '<!-- vera:skip-<stage> category="..." [code="..."] reason="..." -->',
     "run": '<!-- vera:run fn="..." [args="..."] stdout="..." (or reason="...") -->',
     "no-run": '<!-- vera:no-run category="..." reason="..." -->',
+    "in": '<!-- vera:in template="..." -->',
+    "template": '<!-- vera:template name="...", its program, and --> on a line of its own',
 }
 
 
@@ -715,6 +878,15 @@ def _take_annotation(
         if isinstance(attrs, str):
             problems.append(attrs)
             return True
+        if kind == "in":
+            if pending.within is not None:
+                problems.append(
+                    f"line {lineno}: a second vera:in marker for the same "
+                    f"block — a fragment is compiled inside one template"
+                )
+            else:
+                pending.within = attrs["template"]
+            return True
         if kind == "no-run":
             if any(m.category == attrs["category"] for m in pending.no_runs):
                 problems.append(
@@ -740,116 +912,241 @@ def _take_annotation(
     if ANNOTATION_HINT_RE.search(line):
         problems.append(
             f"line {lineno}: malformed vera marker: {line.strip()!r} "
-            f"(expected {_EXPECTED['skip']}, {_EXPECTED['run']} or "
-            f"{_EXPECTED['no-run']})"
+            f"(expected {_EXPECTED['skip']}, {_EXPECTED['run']}, "
+            f"{_EXPECTED['no-run']}, {_EXPECTED['in']} or "
+            f"{_EXPECTED['template']})"
         )
         return True
     return False
 
 
+def _hole_in_code(before: Sequence[str], after: Sequence[str]) -> bool:
+    """Whether the line between *before* and *after* is code: outside every
+    comment and string, so text put there is compiled.  The compiler's own
+    comment scanner answers, by whether it sees a comment opened there."""
+    from vera.lexical import scan_comments
+
+    offset = sum(len(line) + 1 for line in before)
+    probe = "\n".join((*before, "--", *after))
+    return any(span.start == offset for span in scan_comments(probe))
+
+
+def _read_template(
+    opener: str, line: int, body: Sequence[str], problems: list[str],
+) -> tuple[str | None, Template | None]:
+    """The name a vera:template comment declares and the template it holds;
+    either is None where the comment does not follow the grammar."""
+    m = _TEMPLATE_OPEN_RE.match(opener)
+    attrs = _parse_attrs("template", m.group("body") if m else "", opener, line)
+    if isinstance(attrs, str):
+        problems.append(attrs)
+        return None, None
+    name = attrs["name"]
+    if not _TEMPLATE_NAME_RE.match(name):
+        problems.append(
+            f"line {line}: vera:template name={name!r} is not a template name "
+            f"(a lower-case word, with digits and hyphens)"
+        )
+        return name, None
+    holes = sum(text.count(HOLE) for text in body)
+    alone = [i for i, text in enumerate(body) if text.strip() == HOLE]
+    if holes != 1 or len(alone) != 1:
+        problems.append(
+            f"line {line}: vera:template {name!r} has {holes} hole(s), "
+            f"{len(alone)} of them on a line of its own — a template takes the "
+            f"fence's text at one {HOLE}, alone on its line"
+        )
+        return name, None
+    before, after = tuple(body[:alone[0]]), tuple(body[alone[0] + 1:])
+    if not _hole_in_code(before, after):
+        problems.append(
+            f"line {line}: vera:template {name!r} has its hole inside a "
+            f"comment or a string, where the fence's text would not be compiled"
+        )
+        return name, None
+    return name, Template(line, name, before, after)
+
+
+class _MarkerReader:
+    """The marker layer of a document, Markdown or HTML: the markers waiting
+    for the next block, and the templates the document defines."""
+
+    def __init__(self) -> None:
+        self.pending = _Pending()
+        self.problems: list[str] = []
+        self.templates: dict[str, Template | None] = {}
+        self._open: tuple[int, str, list[str]] | None = None
+
+    def take(self, line: str, lineno: int) -> bool:
+        """Consume *line* when it is a marker or part of a template."""
+        if self._open is not None:
+            start, opener, body = self._open
+            if _TEMPLATE_CLOSE_RE.match(line):
+                self._open = None
+                self._define(start, *_read_template(opener, start, body, self.problems))
+            elif "-->" in line:
+                self._open = None
+                self.problems.append(
+                    f"line {lineno}: '-->' ends the vera:template comment of "
+                    f"line {start} inside its program — close the comment with "
+                    f"--> on a line of its own"
+                )
+            else:
+                body.append(line)
+            return True
+        m = _TEMPLATE_OPEN_RE.match(line)
+        if m is not None:
+            if "-->" in line:
+                self.problems.append(
+                    f"line {lineno}: malformed vera:template marker: "
+                    f"{line.strip()!r} (expected {_EXPECTED['template']})"
+                )
+            else:
+                self._open = (lineno, line, [])
+            return True
+        return _take_annotation(line, lineno, self.pending, self.problems)
+
+    def _define(
+        self, line: int, name: str | None, template: Template | None,
+    ) -> None:
+        if name is None:
+            return
+        if name in self.templates:
+            self.problems.append(
+                f"line {line}: a second vera:template named {name!r} — a "
+                f"document writes a template once"
+            )
+            return
+        self.templates[name] = template
+
+    def interrupt(self) -> None:
+        """A block starts here: a template comment still open never closed."""
+        if self._open is not None:
+            self.problems.append(
+                f"line {self._open[0]}: vera:template comment is not closed "
+                f"with --> on a line of its own before the next block or end "
+                f"of file"
+            )
+            self._open = None
+
+    def finish(self, blocks: list[CodeBlock], what: str) -> list[CodeBlock]:
+        """Give each block the template it names, at the end of the document."""
+        self.interrupt()
+        _flush_pending(self.pending, self.problems, what)
+        used = {block.within for block in blocks}
+        for name, template in self.templates.items():
+            if name not in used and template is not None:
+                self.problems.append(
+                    f"line {template.line}: no block uses the vera:template "
+                    f"{name!r} — remove it"
+                )
+        return [self._resolve(block) for block in blocks]
+
+    def _resolve(self, block: CodeBlock) -> CodeBlock:
+        from vera.lexical import blank_comments
+
+        if block.within is None:
+            return block
+        if block.within not in self.templates:
+            known = ", ".join(sorted(self.templates)) or "none"
+            self.problems.append(
+                f"line {block.line}: vera:in names the template "
+                f"{block.within!r}, which this document does not define "
+                f"(it defines: {known})"
+            )
+        template = self.templates.get(block.within)
+        if template is not None and not blank_comments(block.content).strip():
+            self.problems.append(
+                f"line {block.line}: the fence holds no code, so its template "
+                f"{block.within!r} would be compiled around nothing"
+            )
+            template = None
+        return block._replace(template=template)
+
+
 def scan_markdown(path: Path) -> tuple[list[CodeBlock], list[str]]:
     """Extract fenced code blocks (with markers) from a Markdown file.
 
-    A fence is read as CommonMark reads one (:func:`fence_opener`), its
-    content de-indented by the opener's indentation.  Returns ``(blocks,
+    Fences are read by :func:`read_document`.  Returns ``(blocks,
     problems)``.  ``problems`` lists malformed, dangling, and duplicate
-    markers and unterminated fences — the gate treats a non-empty list as
-    failure.
+    markers, unusable templates and unterminated fences — the gate treats a
+    non-empty list as failure.
     """
-    lines = path.read_text(encoding="utf-8").splitlines()
     blocks: list[CodeBlock] = []
-    problems: list[str] = []
-    pending = _Pending()
-    i = 0
-    while i < len(lines):
-        line = lines[i]
-        if _take_annotation(line, i + 1, pending, problems):
-            i += 1
+    reader = _MarkerReader()
+    for part in read_document(path.read_text(encoding="utf-8").splitlines()):
+        if isinstance(part, TextLine):
+            if not reader.take(part.text, part.line):
+                _flush_pending(reader.pending, reader.problems, "a code fence")
             continue
-        fence = fence_opener(line)
-        if fence is not None:
-            start_line = i + 1  # 1-based
-            content_lines: list[str] = []
-            i += 1
-            while i < len(lines) and not fence_closes(fence, lines[i]):
-                content_lines.append(_dedent(lines[i], fence))
-                i += 1
-            if i >= len(lines):
-                # The fence ran to EOF — malformed markdown must fail
-                # loudly, not be tested (or skip-annotated) as if
-                # well-formed.
-                problems.append(
-                    f"line {start_line}: unterminated code fence "
-                    f"(no closing {fence.char * fence.length} before end of file)"
-                )
-                pending.clear()
-                break
-            skips, runs, no_runs = pending.take()
-            blocks.append(
-                CodeBlock(
-                    start_line, fence.lang, "\n".join(content_lines),
-                    skips, runs, no_runs,
-                )
+        reader.interrupt()
+        if part.closer is None:
+            # The fence ran to EOF — malformed markdown must fail loudly, not
+            # be tested (or skip-annotated) as if well-formed.
+            reader.problems.append(
+                f"line {part.line}: unterminated code fence (no closing "
+                f"{part.fence.char * part.fence.length} before end of file)"
             )
-            i += 1
+            reader.pending.clear()
             continue
-        _flush_pending(pending, problems, "a code fence")
-        i += 1
-    _flush_pending(pending, problems, "a code fence")
-    return blocks, problems
+        blocks.append(reader.pending.attach(
+            CodeBlock(part.line, part.fence.lang, part.content, ())
+        ))
+    return reader.finish(blocks, "a code fence"), reader.problems
+
+
+_PRE_RE = re.compile(r"<pre\b(?P<attrs>[^>]*)>(?P<content>.*?)</pre>", re.DOTALL)
+_PRE_LANG_RE = re.compile(r"""\bclass="(?:[^"]*\s)?language-(?P<lang>[^"\s]+)""")
 
 
 def scan_html(path: Path) -> tuple[list[CodeBlock], list[str]]:
     """Extract ``<pre>`` code blocks (with markers) from an HTML file.
 
-    Strips HTML tags and decodes entities to recover plain text content.
-    A marker applies to the ``<pre>`` block opening on the line
-    immediately after it.  Returns ``(blocks, problems)`` like
-    :func:`scan_markdown`.
+    Strips HTML tags and decodes entities to recover plain text content.  A
+    block's language is the ``language-`` class of its ``<pre>``, as a
+    Markdown fence's is its tag.  A marker applies to the ``<pre>`` block
+    opening on the line immediately after it.  Returns ``(blocks, problems)``
+    like :func:`scan_markdown`.
     """
     lines = path.read_text(encoding="utf-8").splitlines()
     blocks: list[CodeBlock] = []
-    problems: list[str] = []
-    pending = _Pending()
+    reader = _MarkerReader()
     i = 0
     while i < len(lines):
         line = lines[i]
-        if _take_annotation(line, i + 1, pending, problems):
+        if "<pre>" not in line and "<pre " not in line:
+            if not reader.take(line, i + 1):
+                _flush_pending(reader.pending, reader.problems, "a <pre> block")
             i += 1
             continue
-        if "<pre>" in line or "<pre " in line:
-            start_line = i + 1  # 1-based
-            pre_lines: list[str] = []
-            while i < len(lines):
-                pre_lines.append(lines[i])
-                if "</pre>" in lines[i]:
-                    break
-                i += 1
-            raw_html = "\n".join(pre_lines)
-            m = re.search(r"<pre[^>]*>(.*?)</pre>", raw_html, re.DOTALL)
-            if m:
-                content = m.group(1)
-                content = re.sub(r"<[^>]+>", "", content)
-                content = html.unescape(content)
-                skips, runs, no_runs = pending.take()
-                blocks.append(
-                    CodeBlock(start_line, "", content.strip(), skips, runs, no_runs)
-                )
-            else:
-                # The collect loop only exits without a match when </pre>
-                # never appeared — malformed HTML must fail loudly even
-                # with no marker pending.
-                problems.append(
-                    f"line {start_line}: unterminated <pre> block "
-                    f"(no closing </pre> before end of file)"
-                )
-                pending.clear()
+        reader.interrupt()
+        start_line = i + 1  # 1-based
+        pre_lines: list[str] = []
+        while i < len(lines):
+            pre_lines.append(lines[i])
+            if "</pre>" in lines[i]:
+                break
             i += 1
-            continue
-        _flush_pending(pending, problems, "a <pre> block")
         i += 1
-    _flush_pending(pending, problems, "a <pre> block")
-    return blocks, problems
+        m = _PRE_RE.search("\n".join(pre_lines))
+        if m is None:
+            # The collect loop only exits without a match when </pre> never
+            # appeared — malformed HTML must fail loudly even with no marker
+            # pending.
+            reader.problems.append(
+                f"line {start_line}: unterminated <pre> block "
+                f"(no closing </pre> before end of file)"
+            )
+            reader.pending.clear()
+            continue
+        lang = _PRE_LANG_RE.search(m.group("attrs"))
+        content = html.unescape(re.sub(r"<[^>]+>", "", m.group("content")))
+        leading = content[:len(content) - len(content.lstrip())]
+        blocks.append(reader.pending.attach(CodeBlock(
+            start_line, lang.group("lang") if lang else "", content.strip(), (),
+            content_line=start_line + leading.count("\n"),
+        )))
+    return reader.finish(blocks, "a <pre> block"), reader.problems
 
 
 def _as_failure(result: str | StageFailure | None) -> StageFailure | None:
@@ -866,7 +1163,8 @@ def evaluate_block(
 ) -> list[StageOutcome]:
     """Run a block through ordered pipeline stages, honoring skip markers.
 
-    Each runner takes the block content and returns ``None`` on success, or
+    Each runner takes the block's program (:attr:`CodeBlock.program`: a
+    fragment's is its template with the fragment in the hole) and returns ``None`` on success, or
     the failure: a :class:`StageFailure` carrying the codes of what failed,
     or a plain message.  For each stage in order:
 
@@ -883,7 +1181,11 @@ def evaluate_block(
     outcomes: list[StageOutcome] = []
     for stage, runner in stage_runners:
         annotation = by_stage.get(stage)
-        failure = _as_failure(runner(block.content))
+        failure = _as_failure(runner(block.program))
+        if failure is not None and failure.line is not None:
+            failure = failure._replace(
+                message=f"{block.where(failure.line)}: {failure.message}"
+            )
         if annotation is not None:
             if failure is None:
                 outcomes.append(StageOutcome(stage, "stale", None, annotation))
@@ -909,7 +1211,22 @@ def evaluate_block(
 
 
 def strip_annotations(text: str) -> str:
-    """Remove vera:skip, vera:run and vera:no-run marker lines, and the
-    render_lists block markers (used by build_site.py so the markers never
-    leak into generated site assets)."""
-    return _RENDER_LISTS_LINE_RE.sub("", _ANNOTATION_LINE_RE.sub("", text))
+    """Remove the vera:skip, vera:run, vera:no-run and vera:in marker lines,
+    the vera:template comments, and the render_lists block markers (used by
+    build_site.py so the markers never leak into generated site assets).
+    What a fence holds is left as it is."""
+    kept: list[str] = []
+    in_template = False
+    for part in read_document(text.splitlines(keepends=True)):
+        if isinstance(part, FencedBlock):
+            in_template = False
+            kept.extend(part.source)
+            continue
+        line = part.text.rstrip("\n")
+        if in_template:
+            in_template = "-->" not in line
+        elif _TEMPLATE_OPEN_RE.match(line):
+            in_template = "-->" not in line
+        elif not (MARKER_RE.match(line) or _RENDER_LISTS_LINE_RE.match(line)):
+            kept.append(part.text)
+    return "".join(kept)

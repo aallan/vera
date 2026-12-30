@@ -292,7 +292,7 @@
       <div class="sample">
         <div class="code">
 <!-- vera:run fn="safe_divide" args="2 10" stdout="5" -->
-<pre><span class="kw">public</span> <span class="kw">fn</span> safe_divide(<span class="sl">@Int</span>, <span class="sl">@Int</span> -> <span class="sl">@Int</span>)
+<pre class="language-vera"><span class="kw">public</span> <span class="kw">fn</span> safe_divide(<span class="sl">@Int</span>, <span class="sl">@Int</span> -> <span class="sl">@Int</span>)
   <span class="ct">requires</span>(<span class="sl">@Int.1</span> > <span class="num">0</span>)
   <span class="ct">ensures</span>(<span class="sl">@Int.result</span> == <span class="sl">@Int.0</span> / <span class="sl">@Int.1</span>)
   <span class="ct">effects</span>(pure)
@@ -308,7 +308,7 @@
       <div class="sample">
         <div class="code">
 <!-- vera:run fn="fizzbuzz" args="15" stdout="FizzBuzz" -->
-<pre><span class="kw">public</span> <span class="kw">fn</span> fizzbuzz(<span class="sl">@Nat</span> -> <span class="sl">@String</span>)
+<pre class="language-vera"><span class="kw">public</span> <span class="kw">fn</span> fizzbuzz(<span class="sl">@Nat</span> -> <span class="sl">@String</span>)
   <span class="ct">requires</span>(<span class="num">true</span>)
   <span class="ct">ensures</span>(<span class="num">true</span>)
   <span class="ct">effects</span>(pure)
@@ -336,7 +336,7 @@
       <div class="sample">
         <div class="code">
 <!-- vera:no-run category="api-key" reason="calls Inference, which needs a provider key" -->
-<pre><span class="kw">public</span> <span class="kw">fn</span> classify_sentiment(<span class="sl">@String</span> -> <span class="sl">@Result&lt;String, String&gt;</span>)
+<pre class="language-vera"><span class="kw">public</span> <span class="kw">fn</span> classify_sentiment(<span class="sl">@String</span> -> <span class="sl">@Result&lt;String, String&gt;</span>)
   <span class="ct">requires</span>(string_length(<span class="sl">@String.0</span>) > <span class="num">0</span>)
   <span class="ct">ensures</span>(<span class="num">true</span>)
   <span class="ct">effects</span>(&lt;Inference&gt;)
@@ -353,7 +353,7 @@
       <div class="sample">
         <div class="code">
 <!-- vera:no-run category="network" reason="calls Http, so a run would reach the network" -->
-<pre><span class="kw">public</span> <span class="kw">fn</span> research_topic(<span class="sl">@String</span> -> <span class="sl">@Result&lt;String, String&gt;</span>)
+<pre class="language-vera"><span class="kw">public</span> <span class="kw">fn</span> research_topic(<span class="sl">@String</span> -> <span class="sl">@Result&lt;String, String&gt;</span>)
   <span class="ct">requires</span>(string_length(<span class="sl">@String.0</span>) > <span class="num">0</span>)
   <span class="ct">ensures</span>(<span class="num">true</span>)
   <span class="ct">effects</span>(&lt;Http, Inference&gt;)
@@ -374,7 +374,7 @@
       <div class="sample">
         <div class="code">
 <!-- vera:no-run category="fixture" reason="queries a users table the block does not create" -->
-<pre><span class="kw">public</span> <span class="kw">fn</span> find_user(<span class="sl">@String</span> -> <span class="sl">@Result&lt;Array&lt;Array&lt;Option&lt;String&gt;&gt;&gt;, String&gt;</span>)
+<pre class="language-vera"><span class="kw">public</span> <span class="kw">fn</span> find_user(<span class="sl">@String</span> -> <span class="sl">@Result&lt;Array&lt;Array&lt;Option&lt;String&gt;&gt;&gt;, String&gt;</span>)
   <span class="ct">requires</span>(string_length(<span class="sl">@String.0</span>) > <span class="num">0</span>)
   <span class="ct">ensures</span>(<span class="num">true</span>)
   <span class="ct">effects</span>(&lt;DB&gt;)
@@ -389,7 +389,7 @@
 
       <div class="sample">
         <div class="code">
-<pre><span class="err-head">[E001] Error at main.vera, line 2, column 1:</span>
+<pre class="language-text"><span class="err-head">[E001] Error at main.vera, line 2, column 1:</span>
 
     <span class="err-code">{</span>
     <span class="err-caret">^</span>
@@ -562,7 +562,7 @@
         <div>
           <h3>Command line</h3>
           <div class="code-block">
-<pre><span class="cm">$ vera run examples/hello_world.vera</span>
+<pre class="language-bash"><span class="cm">$ vera run examples/hello_world.vera</span>
 Hello, World!
 
 <span class="cm">$ vera run examples/factorial.vera --fn factorial -- 10</span>
@@ -573,7 +573,7 @@ Hello, World!
         <div>
           <h3>Browser</h3>
           <div class="code-block">
-<pre><span class="cm">$ vera compile --target browser \
+<pre class="language-bash"><span class="cm">$ vera compile --target browser \
     examples/hello_world.vera</span>
 Browser bundle: examples/hello_world_browser/
   module.wasm
@@ -585,7 +585,7 @@ Browser bundle: examples/hello_world_browser/
         <div>
           <h3>WASI components</h3>
           <div class="code-block">
-<pre><span class="cm">$ vera compile --target wasi-p2 --world server \
+<pre class="language-bash"><span class="cm">$ vera compile --target wasi-p2 --world server \
     examples/http_server.vera</span>
 Compiled (WASI Preview 2 server component
 (run with: wasmtime serve &lt;file&gt;)): examples/http_server.wasm
@@ -607,7 +607,7 @@ Serving HTTP on http://0.0.0.0:8080/</pre>
       <p style="color:var(--ink-500);max-width:56ch">Python 3.11+. Everything installs into a virtual environment.</p>
 
       <div class="code-block">
-<pre><span class="cm"># Install the toolchain from PyPI</span>
+<pre class="language-bash"><span class="cm"># Install the toolchain from PyPI</span>
 python -m venv .venv
 source .venv/bin/activate
 python -m pip install veralang
@@ -622,7 +622,7 @@ python -m pip install "veralang[lsp]"</pre>
       <p style="color:var(--ink-500);margin-top:1.25rem">The wheel installs the compiler and the <code>vera</code> command. Install from source for the full environment (the bundled examples, the conformance suite and the specification the agent docs teach from) or to work on the compiler itself.</p>
 
       <div class="code-block">
-<pre><span class="cm"># Clone and install from source</span>
+<pre class="language-bash"><span class="cm"># Clone and install from source</span>
 git clone https://github.com/aallan/vera.git
 cd vera
 python -m venv .venv
@@ -674,14 +674,14 @@ vera compile --target browser examples/hello_world.vera</pre>
 
       <p>Claude Code discovers <a href="/SKILL.md">SKILL.md</a> and <a href="https://github.com/aallan/vera/blob/main/CLAUDE.md">CLAUDE.md</a> automatically when working inside the repo. For other projects, install the skill manually:</p>
       <div class="code-block">
-<pre>mkdir -p ~/.claude/skills/vera-language
+<pre class="language-bash">mkdir -p ~/.claude/skills/vera-language
 cp /path/to/vera/SKILL.md ~/.claude/skills/vera-language/SKILL.md</pre>
       </div>
       <p>For other models, point them at <a href="/SKILL.md">SKILL.md</a> through the system prompt, a file attachment or retrieval. It&rsquo;s self-contained and works with any model that reads markdown. Every Vera example in it, and on this page, is tested in CI.</p>
 
       <p style="margin-top:2rem">The documents above are how machines <em>read</em> Vera. The <a href="https://github.com/aallan/vera/blob/main/LSP_SERVER.md">language server</a> is how they <em>interrogate</em> it. <code>vera lsp</code> holds a warm, incremental Z3 session between edits, and four custom methods (<code>vera/speculativeEdit</code>, <code>vera/proposeEdit</code>, <code>vera/strengthenContract</code> and <code>vera/addEffect</code>) tell an agent whether an edit <em>keeps</em>, <em>breaks</em> or <em>strengthens</em> a program&rsquo;s proofs before it commits, then apply the edit only through the verification gate.</p>
       <div class="code-block">
-<pre><span class="cm"># vera/speculativeEdit: the proof delta for an in-memory edit</span>
+<pre class="language-jsonc"><span class="cm"># vera/speculativeEdit: the proof delta for an in-memory edit</span>
 {
   <span class="sl">"ok"</span>: <span class="num">true</span>,
   <span class="sl">"proof_delta"</span>: {

@@ -293,7 +293,7 @@ def _extract_readme_error_block() -> str:
             continue
         if in_section and (line.startswith("## ") or line.startswith("### ")):
             break  # next section or subsection
-        if in_section and not in_fence and line.strip() == "```":
+        if in_section and not in_fence and line.strip() == "```text":
             in_fence = True
             continue
         if in_fence and line.strip() == "```":
@@ -311,7 +311,7 @@ def _extract_html_error_block() -> str:
     text = INDEX_HTML.read_text(encoding="utf-8")
     # Find the <pre> block containing the E001 error
     match = re.search(
-        r"<pre>(<span[^>]*>\[E001\].*?)</pre>", text, re.DOTALL
+        r"<pre[^>]*>(<span[^>]*>\[E001\].*?)</pre>", text, re.DOTALL
     )
     assert match, "Could not find E001 error block in docs/index.html"
     raw = match.group(1)
@@ -332,7 +332,7 @@ def _extract_spec_error_block() -> str:
             continue
         if in_section and line.startswith("### "):
             break  # next subsection
-        if in_section and not in_fence and line.strip() == "```":
+        if in_section and not in_fence and line.strip() == "```text":
             in_fence = True
             continue
         if in_fence and line.strip() == "```":
@@ -503,7 +503,7 @@ class TestErrorDisplaySync:
         for this mirror; both are kept because the field-by-field
         failures are more specific about WHAT drifted."""
         text = INDEX_HTML.read_text(encoding="utf-8")
-        match = re.search(r"<pre>(<span[^>]*>\[E001\].*?)</pre>", text, re.DOTALL)
+        match = re.search(r"<pre[^>]*>(<span[^>]*>\[E001\].*?)</pre>", text, re.DOTALL)
         assert match, "Could not find E001 error block in docs/index.html"
         assert match.group(1) == render_e001_doc_example_html()
 

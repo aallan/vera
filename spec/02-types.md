@@ -81,7 +81,14 @@ public fn use_poll(@Unit -> @Int)
 
 ### 2.3.1 Tuple Types
 
-```
+<!-- vera:template name="named-type"
+type Example =
+$fence
+;
+-->
+
+<!-- vera:in template="named-type" -->
+```vera
 Tuple<Int, String, Bool>
 ```
 
@@ -91,7 +98,8 @@ Tuple elements are accessed by type-indexed slot references within the destructu
 
 ### 2.3.2 Array Types
 
-```
+<!-- vera:in template="named-type" -->
+```vera
 Array<Int>
 ```
 
@@ -101,14 +109,15 @@ Array elements are accessed by integer index: `@Array<Int>.0[3]` accesses the el
 
 ### 2.3.3 Option Type
 
-```
+<!-- vera:in template="named-type" -->
+```vera
 Option<Int>
 ```
 
 `Option<T>` is a built-in algebraic data type equivalent to:
 
 <!-- vera:skip-check category="ILLUSTRATIVE" code="E158" reason="the prelude's own declaration of a reserved name, shown as the compiler injects it (#1469)" -->
-```
+```vera
 public data Option<T> {
   Some(T),
   None
@@ -119,14 +128,15 @@ It represents a value that may or may not be present.
 
 ### 2.3.4 Result Type
 
-```
+<!-- vera:in template="named-type" -->
+```vera
 Result<Int, String>
 ```
 
 `Result<T, E>` is a built-in algebraic data type equivalent to:
 
 <!-- vera:skip-check category="ILLUSTRATIVE" code="E158" reason="the prelude's own declaration of a reserved name, shown as the compiler injects it (#1469)" -->
-```
+```vera
 public data Result<T, E> {
   Ok(T),
   Err(E)
@@ -139,21 +149,21 @@ It represents a computation that may succeed with a value of type `T` or fail wi
 
 User-defined algebraic data types are declared with the `data` keyword:
 
-```
+```vera
 private data List<T> {
   Cons(T, List<T>),
   Nil
 }
 ```
 
-```
+```vera
 private data Tree<T> {
   Leaf(T),
   Node(Tree<T>, Tree<T>)
 }
 ```
 
-```
+```vera
 private data Color {
   Red,
   Green,
@@ -185,7 +195,7 @@ Rules:
 An ADT may declare an invariant that all values must satisfy:
 
 <!-- vera:skip-check category="FUTURE" code="E130 E200" reason="the data invariant clause is not implemented yet (#686), so vera check reports E130; is_sorted is defined elsewhere (E200)" -->
-```
+```vera
 private data SortedList<T>
   invariant(is_sorted(@SortedList<T>.0))
 {
@@ -201,17 +211,17 @@ The contract verifier checks the invariant at every construction site.  The refe
 Function types include parameter types, return type, and effect annotation. The parameter and return types are written without the `@` a slot declaration carries:
 
 <!-- vera:skip-parse category="FRAGMENT" reason="a bare function type, not a declaration" -->
-```
+```vera
 fn(Int, Int -> Int) effects(pure)
 ```
 
 <!-- vera:skip-parse category="FRAGMENT" reason="a bare function type, not a declaration" -->
-```
+```vera
 fn(String -> Unit) effects(<IO>)
 ```
 
 <!-- vera:skip-parse category="FRAGMENT" reason="a bare function type, not a declaration" -->
-```
+```vera
 fn(Array<T>, fn(T -> Bool) effects(<E>) -> Array<T>) effects(<E>)
 ```
 
@@ -223,7 +233,8 @@ Function types are first-class: functions can be passed as arguments, returned f
 
 A refinement type constrains a base type with a logical predicate:
 
-```
+<!-- vera:in template="named-type" -->
+```vera
 { @Int | @Int.0 > 0 }
 ```
 
@@ -231,10 +242,10 @@ This denotes the type of integers greater than zero. The `@Int.0` in the predica
 
 More examples:
 
-```
-{ @Int | @Int.0 >= 0 && @Int.0 < 100 }       -- integers in [0, 100)
-{ @Array<Int> | array_length(@Array<Int>.0) > 0 }   -- non-empty integer arrays
-{ @String | string_length(@String.0) <= 255 }  -- strings of at most 255 bytes
+```vera
+type Percent = { @Int | @Int.0 >= 0 && @Int.0 < 100 };                  -- integers in [0, 100)
+type NonEmpty = { @Array<Int> | array_length(@Array<Int>.0) > 0 };      -- non-empty integer arrays
+type ShortString = { @String | string_length(@String.0) <= 255 };       -- strings of at most 255 bytes
 ```
 
 **Predicate well-formedness.** The predicate `P` is type-checked exactly like a contract predicate (Chapter 6): it MUST evaluate to `Bool`, and its operands are typed by the ordinary expression rules of Chapter 4. A predicate that is not `Bool`, such as the bare value `{ @Int | @Int.0 }`, is rejected with error `E126` (the refinement counterpart of `E123` for a non-`Bool` `requires()` and `E124` for a non-`Bool` `ensures()`), and an ill-typed predicate such as `{ @String | @String.0 < 3 }` is rejected by the offending operator's own rule (here `E142`, comparing a `String` with an `Int`). The predicate binder `@T.0` is the sole slot in scope, bound to the base type `T`. The predicate is checked in an isolated scope, so it cannot reference bindings from a surrounding function body or handler clause (any other slot reference is `E130`), regardless of where the refinement is written.
@@ -289,7 +300,7 @@ The base type `T` is equivalent to `{ @T | true }`.
 
 Type aliases can capture commonly used refinements:
 
-```
+```vera
 type PosInt = { @Int | @Int.0 > 0 };
 type NonEmptyArray<T> = { @Array<T> | array_length(@Array<T>.0) > 0 };
 type Percentage = { @Int | @Int.0 >= 0 && @Int.0 <= 100 };
@@ -354,7 +365,7 @@ The guard is *defence in depth* for the unverified path: where `vera verify` pro
 
 Functions and data types may be parameterised by type variables:
 
-```
+```vera
 private forall<A, B> fn swap(@Tuple<A, B> -> @Tuple<B, A>)
   requires(true)
   ensures(true)
@@ -377,7 +388,7 @@ Type variables:
 Type variables may be constrained using ability constraints:
 
 <!-- vera:skip-parse category="FRAGMENT" reason="a signature with no contracts or body" -->
-```
+```vera
 private forall<T where Ord<T>> fn sort(@Array<T> -> @Array<T>)
 ```
 
