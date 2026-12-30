@@ -294,6 +294,34 @@ def _reads_a_bound_variable(term: z3.ExprRef) -> bool:
     return False
 
 
+#: The stages of a question that reads two calls of one function
+#: (`CallSolver._answer`), in the order they are asked, each with its share of
+#: the question's one budget.  A stage may run until its share and those of
+#: the stages before it are spent, so what one leaves goes to the next, and no
+#: stage can use the share of a later one.
+#:
+#: "whole" has the last share because its answer is always the question's, so
+#: it must be asked whatever the others do: with nothing kept for it, five
+#: programs whose question is hard without the equations and takes some
+#: milliseconds with them were refused.  "without" has the largest, because a
+#: hard question that it proves is often harder with the equations.  The
+#: points are asked only where "without" ended with a model, mostly early, and
+#: take what it left.
+#:
+#: Measured at 2 s over 94 programs, 30 of them with hard premises: the rows
+#: proved were 478 with "without" at 1/4 or 1/3, 483 at 1/2, 487 and 489 at
+#: 2/3 and 485 at 3/4.  From 2/3 up, the rows that differ are answered at the
+#: budget itself and differ between two runs of one division.  So this is the
+#: division of those that keeps the most for "whole".
+STAGE_SHARES: dict[str, Fraction] = {
+    "without": Fraction(16, 24),
+    "point": Fraction(1, 24),
+    "apart": Fraction(1, 24),
+    "point_apart": Fraction(1, 24),
+    "whole": Fraction(5, 24),
+}
+
+
 class CallSolver(z3.Solver):  # type: ignore[misc]
     """A solver that is told of each pure call's result beside its
     assertions (`note_call`, #2107), and puts what it was told to a question
@@ -303,8 +331,8 @@ class CallSolver(z3.Solver):  # type: ignore[misc]
     that reads the result, and the solver has to decide whether they are
     equal.  Three `Float64` divisions took a question from under a
     millisecond to its whole budget, and the question was of the results
-    alone.  So the equations are not assertions.  `check` answers what a
-    solver holding them all as assertions would, and asks for less first.
+    alone.  So the equations are not assertions, and `check` asks for less
+    first.
 
     An equation can matter only where the question reads two results of one
     symbol (`_read`): a single one says what a constant is that nothing else
@@ -322,16 +350,15 @@ class CallSolver(z3.Solver):  # type: ignore[misc]
 
     A point is never left among the assertions, so no `unsat` rests on one.
 
-    The stages are one question and share its budget (`set`'s `timeout`):
-    each may use all that those before it left, and one that nothing is
-    left for is not asked, which leaves the question `unknown`.  So the
-    answer is the one the stages reach in the time of one check, and what
-    the deadline loses came after the budget was spent.  Capping a stage at
-    half of what is left would lose answers that come in time.  Over 88
-    programs at 2 s, 30 of them with hard `Float64` premises, it proved 6
-    rows fewer with every stage but the last capped.  With the points alone
-    capped it proved 3 more, in 4 programs whose answers come at the budget
-    itself.
+    So an answer of `sat` or `unsat` is the one a solver that holds every
+    equation as an assertion would give, and never the other.
+
+    The stages are one question and share its budget (`set`'s `timeout`) as
+    `STAGE_SHARES` says.  The whole question has at least the last share of
+    it, less what the solver ran past the limit of the stage before, and no
+    stage is given time past the budget.  An `unknown` says that the stages
+    did not answer in their shares: a solver that holds every equation may
+    answer that question in the same budget.
     """
 
     def __init__(self, ctx: z3.Context | None = None) -> None:
@@ -346,8 +373,8 @@ class CallSolver(z3.Solver):  # type: ignore[misc]
         self._found: z3.ModelRef | None = None
         #: The budget of one question in milliseconds; None for no limit.
         self._budget_ms: int | None = None
-        #: When the question being asked runs out of it.
-        self._deadline: float | None = None
+        #: When the question being asked was put.
+        self._asked_at = 0.0
 
     def set(self, *args: Any, **keys: Any) -> None:
         super().set(*args, **keys)
@@ -397,59 +424,64 @@ class CallSolver(z3.Solver):  # type: ignore[misc]
         return super().model() if self._found is None else self._found
 
     def check(self, *assumptions: z3.ExprRef) -> z3.CheckSatResult:
-        budget = self._budget_ms
-        self._deadline = (
-            None if budget is None else time.monotonic() + budget / 1000)
+        self._asked_at = time.monotonic()
         try:
             return self._answer(assumptions)
         finally:
-            self._deadline = None
-            if budget is not None:
-                super().set("timeout", budget)
+            if self._budget_ms is not None:
+                super().set("timeout", self._budget_ms)
 
     def _answer(
         self, assumptions: Sequence[z3.ExprRef],
     ) -> z3.CheckSatResult:
         """`check`'s answer, by its stages."""
         self._found = None
-        answer = super().check(*assumptions)
-        if answer == z3.unsat:
-            return answer
         calls = self._read(assumptions)
         if not calls:
+            return self._stage("whole", assumptions)
+        answer = self._stage("without", assumptions)
+        if answer == z3.unsat:
             return answer
         inputs = self._inputs_of(calls) if answer == z3.sat else []
         if inputs:
             point = self._point(inputs)
-            if self._ask(calls, point, assumptions) == z3.sat:
+            if self._ask("point", calls, point, assumptions) == z3.sat:
                 return z3.sat
             point = self._point_apart(inputs, assumptions)
-            if point and self._ask(calls, point, assumptions) == z3.sat:
+            if point and self._ask(
+                    "point_apart", calls, point, assumptions) == z3.sat:
                 return z3.sat
-        return self._ask(calls, [], assumptions)
+        return self._ask("whole", calls, [], assumptions)
 
     def _stage(
-        self, assumptions: Sequence[z3.ExprRef],
+        self, stage: str, assumptions: Sequence[z3.ExprRef],
     ) -> z3.CheckSatResult:
-        """The solver's answer in the time the question has left."""
-        if self._deadline is not None:
-            left = int((self._deadline - time.monotonic()) * 1000)
+        """The solver's answer in the time *stage* has: until the shares of
+        the stages up to it, its own with them, are spent (`STAGE_SHARES`)."""
+        if self._budget_ms is not None:
+            share = Fraction(0)
+            for name, part in STAGE_SHARES.items():
+                share += part
+                if name == stage:
+                    break
+            spent = (time.monotonic() - self._asked_at) * 1000
+            left = int(float(share * self._budget_ms) - spent)
             if left < 1:
                 return z3.unknown
             super().set("timeout", left)
         return super().check(*assumptions)
 
     def _ask(
-        self, calls: list[_Call], point: list[z3.ExprRef],
+        self, stage: str, calls: list[_Call], point: list[z3.ExprRef],
         assumptions: Sequence[z3.ExprRef],
     ) -> z3.CheckSatResult:
-        """The answer with the equations of *calls*, at *point*, and the
+        """*stage*'s answer with the equations of *calls*, at *point*, and the
         model of a `sat`.  Neither is an assertion afterwards."""
         self.push()
         try:
             self.add(*(result == applied for result, applied in calls),
                      *point)
-            answer = self._stage(assumptions)
+            answer = self._stage(stage, assumptions)
             if answer == z3.sat:
                 self._found = super().model()
             return answer
@@ -559,7 +591,7 @@ class CallSolver(z3.Solver):  # type: ignore[misc]
                 alike = [c for c in inputs if c.sort_kind() == kind]
                 if len(alike) > 1:
                     self.add(z3.Distinct(*alike))
-            if self._stage(assumptions) != z3.sat:
+            if self._stage("apart", assumptions) != z3.sat:
                 return []
             return self._point(inputs)
         finally:

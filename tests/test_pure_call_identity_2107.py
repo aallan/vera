@@ -30,6 +30,7 @@ from __future__ import annotations
 import random
 from collections.abc import Callable
 from dataclasses import dataclass
+from itertools import product
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -1147,56 +1148,237 @@ def _two_calls(solver: CallSolver) -> tuple[z3.ExprRef, z3.ExprRef]:
     return results[0], results[1]
 
 
-def _run_on_a_clock(
-    monkeypatch: pytest.MonkeyPatch, budget: int, wanted: int,
-) -> tuple[z3.CheckSatResult, int, float, int]:
-    """One question of five stages on a clock of the test's own, each stage
-    of which takes *wanted* ms, or its budget and no answer where that is
-    less: the answer, how many stages were asked, the ms they took, and the
-    budget the solver has after it."""
-    solver = CallSolver()
-    now, asked, budgets = 0.0, 0, [0]
-    check, configure = z3.Solver.check, z3.Solver.set
+#: What a stage of a question may do: answer the question at once, end at once
+#: with no answer to it, use what time it is given, or run past that.
+DECIDES, PASSES, SPENDS, OVERRUNS = "decides", "passes", "spends", "overruns"
 
-    def timed(self: z3.Solver, *extra: z3.ExprRef) -> z3.CheckSatResult:
-        nonlocal now, asked
-        asked += 1
-        now += min(wanted, budgets[-1]) / 1000
-        return check(self, *extra) if wanted <= budgets[-1] else z3.unknown
-
-    def noted(self: z3.Solver, *args: object, **keys: object) -> None:
-        budgets.append(int(args[1]))  # type: ignore[call-overload]
-
-    first, second = _two_calls(solver)
-    solver.add(first != second)
-    monkeypatch.setattr(
-        smt_module, "time", SimpleNamespace(monotonic=lambda: now),
-        raising=False)
-    monkeypatch.setattr(z3.Solver, "check", timed)
-    monkeypatch.setattr(z3.Solver, "set", noted)
-    solver.set("timeout", budget)
-    answer = solver.check()
-    left = budgets[-1]
-    monkeypatch.setattr(z3.Solver, "check", check)
-    monkeypatch.setattr(z3.Solver, "set", configure)
-    return answer, asked, now * 1000, left
+#: The answers of each stage that decide the question, and the one that ends
+#: the stage without deciding it.  `apart` looks for a point, and what it
+#: finds is put to the next stage.
+VERDICTS = {
+    "without": (z3.unsat, z3.sat),
+    "point": (z3.sat, z3.unsat),
+    "apart": (z3.sat, z3.unsat),
+    "point_apart": (z3.sat, z3.unsat),
+    "whole": (z3.unsat, z3.sat),
+}
+BUDGET = 12_000
+#: How far past its limit a stage that overruns goes, in ms.
+PAST_MS = 300
 
 
-def test_repro_2107_the_stages_of_a_question_share_its_budget(
+class Stub:
+    """A `CallSolver` whose stages do as they are told on a clock of the
+    test's own, which runs on from one question to the next.  `given` is what
+    each stage asked was given, `began` when in the question it was, and
+    `took` what the question took, in ms."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.now, self.limit, self.stage = 0.0, 0, "whole"
+        self.put, self.took = 0.0, 0.0
+        self.does: dict[str, str] = {}
+        self.given: dict[str, int] = {}
+        self.began: dict[str, float] = {}
+        self.solver = CallSolver()
+        first, second = _two_calls(self.solver)
+        self.solver.add(first != second)
+        named = CallSolver._stage
+
+        def staged(solver: CallSolver, stage: str,
+                   assumptions: list[z3.ExprRef]) -> z3.CheckSatResult:
+            self.stage = stage
+            return named(solver, stage, assumptions)
+
+        def answered(_: z3.Solver, *extra: z3.ExprRef) -> z3.CheckSatResult:
+            does = self.does[self.stage]
+            self.given[self.stage] = self.limit
+            self.began[self.stage] = self.now - self.put
+            if does in (DECIDES, PASSES):
+                return VERDICTS[self.stage][does == PASSES]
+            self.now += self.limit + (PAST_MS if does == OVERRUNS else 0)
+            return z3.unknown
+
+        def limited(_: z3.Solver, *args: object, **keys: object) -> None:
+            self.limit = int(args[1])  # type: ignore[call-overload]
+
+        monkeypatch.setattr(CallSolver, "_stage", staged)
+        monkeypatch.setattr(CallSolver, "_point",
+                            lambda *_: [z3.BoolVal(True)])
+        monkeypatch.setattr(z3.Solver, "check", answered)
+        monkeypatch.setattr(z3.Solver, "set", limited)
+        monkeypatch.setattr(z3.Solver, "model", lambda _: None)
+        monkeypatch.setattr(smt_module, "time", SimpleNamespace(
+            monotonic=lambda: self.now / 1000))
+
+    def ask(self, does: dict[str, str]) -> z3.CheckSatResult:
+        """The answer of one question whose stages do as *does* says."""
+        self.now += BUDGET
+        self.put, self.does = self.now, does
+        self.given.clear()
+        self.began.clear()
+        answer = self.solver.check()
+        self.took = self.now - self.put
+        return answer
+
+
+def test_every_stage_has_its_share_whatever_the_others_do(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A question costs what one check may, however many of its stages run:
-    each was given a budget of its own, and one question cost five."""
-    seen = {}
-    for wanted in (1, 150, 199, 240, 300, 450, 900, 2000):
-        answer, asked, spent, left = _run_on_a_clock(
-            monkeypatch, 1000, wanted)
-        assert spent <= 1000.001, (wanted, spent)
-        assert left == 1000, "the next question has a whole budget"
-        assert answer == (z3.unsat if wanted < 200 else z3.unknown), wanted
-        seen[wanted] = asked
-    assert seen[1] == 5, "the question no longer has its five stages"
-    assert seen[2000] == 1, "a stage was asked with no time left"
+    """Every stage the code lists, doing each thing a stage may do: what
+    the stages after it are given, and which answer stands."""
+    shares = {stage: int(part * BUDGET)
+              for stage, part in smt_module.STAGE_SHARES.items()}
+    assert sum(smt_module.STAGE_SHARES.values()) == 1
+    assert list(shares)[-1] == "whole", "the last stage is the question"
+    stub = Stub(monkeypatch)
+    stub.solver.set("timeout", BUDGET)
+    reached = set()
+    for doing in product((DECIDES, PASSES, SPENDS, OVERRUNS),
+                         repeat=len(shares)):
+        does = dict(zip(shares, doing, strict=True))
+        answer, given = stub.ask(does), stub.given
+        ends, late, decided = 0, 0.0, False
+        for stage, share in shares.items():
+            ends += share
+            if stage not in given:
+                continue
+            reached.add((stage, does[stage]))
+            assert not decided, (does, stage, "asked after an answer")
+            decided = does[stage] == DECIDES and stage != "apart"
+            # Its own share, less what the last stage ran past its limit,
+            # and all that the stages before it left, to the millisecond.
+            assert given[stage] >= share - late - 1, (does, stage)
+            assert abs(given[stage] - (ends - stub.began[stage])) <= 1
+            late = PAST_MS if does[stage] == OVERRUNS else 0.0
+        last = list(given)[-1]
+        assert decided or last == "whole", (does, "the question never asked")
+        assert answer == (VERDICTS[last][does[last] == PASSES]
+                          if does[last] in (DECIDES, PASSES)
+                          else z3.unknown), does
+        assert stub.took <= BUDGET + late, (does, "over one budget")
+        assert stub.limit == BUDGET, "the next question has a whole budget"
+    assert reached == set(product(shares, (
+        DECIDES, PASSES, SPENDS, OVERRUNS)))
+
+
+def test_repro_2107_the_whole_question_has_a_share_of_its_own(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The stage before it spent the whole budget, so a question that is
+    hard without the equations and easy with them had no answer."""
+    stub = Stub(monkeypatch)
+    stub.solver.set("timeout", BUDGET)
+    answer = stub.ask(dict.fromkeys(VERDICTS, SPENDS) | {"whole": DECIDES})
+    assert answer == z3.unsat
+    assert stub.given["without"] < BUDGET
+    assert stub.given["whole"] >= BUDGET * smt_module.STAGE_SHARES["whole"]
+
+
+def test_repro_2107_a_question_of_one_result_has_the_whole_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No equation can matter to it, so it is the whole question."""
+    stub = Stub(monkeypatch)
+    stub.solver = CallSolver()
+    stub.solver.set("timeout", BUDGET)
+    stub.solver.add(z3.Int("x") > 0)
+    stub.ask({"whole": SPENDS})
+    assert stub.given == {"whole": BUDGET}
+
+
+def test_repro_2107_a_question_has_the_budget_last_set(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A screen gives the solver a smaller budget for a time.  A question
+    then takes no longer than that one."""
+    stub = Stub(monkeypatch)
+    for budget in (BUDGET, BUDGET // 10, BUDGET):
+        stub.solver.set("timeout", budget)
+        stub.ask(dict.fromkeys(VERDICTS, SPENDS))
+        assert stub.took == pytest.approx(budget, abs=len(VERDICTS))
+
+
+HOLDS = fn("need(@Bool -> @Bool)", "  true", requires="@Bool.0")
+CUBES = ("@Int.0 * @Int.0 * @Int.0 + @Int.1 * @Int.1 * @Int.1 "
+         "== @Int.2 * @Int.2 * @Int.2")
+TO_1000 = " && ".join(f"@Int.{i} > 0 && @Int.{i} < 1000" for i in range(3))
+GUARDED = "if big(@Float64.0) then { need(big(@Float64.0)) } else { true }"
+#: Claims that two calls of one function agree, each beside a fact that takes
+#: the solver its whole budget where the equations are not there.
+HARD_WITHOUT = {
+    "f_ratio": (BIG + HOLDS + fn(
+        "same(@Float64, @Float64, @Float64 -> @Bool)",
+        "  if @Float64.0 / @Float64.1 < @Float64.1 / @Float64.2 && "
+        f"@Float64.0 / @Float64.2 > 3.0 then {{ {GUARDED} }} "
+        "else { true }"), "call_pre"),
+    "f_dist": (BIG + HOLDS + fn(
+        "same(@Float64, @Float64, @Float64 -> @Bool)",
+        "  if @Float64.0 * @Float64.0 + @Float64.1 * @Float64.1 == "
+        f"@Float64.2 * @Float64.2 then {{ {GUARDED} }} else {{ true }}"),
+        "call_pre"),
+    "pre_in_body": (OVER + HOLDS + fn(
+        "same(@Int, @Int, @Int -> @Bool)",
+        f"  if {CUBES} then {{ if over(@Int.0) then "
+        "{ need(over(@Int.0)) } else { true } } else { true }",
+        requires=TO_1000), "call_pre"),
+    "fermat_in_body": (OVER + fn(
+        "same(@Int, @Int, @Int -> @Bool)",
+        f"  if {CUBES} then {{ over(@Int.0) == over(@Int.0) }} "
+        "else { true }", requires=TO_1000, ensures="@Bool.result"),
+        "ensures"),
+    "assert_in_body": (OVER + fn(
+        "same(@Int, @Int, @Int -> @Bool)",
+        f"  if {CUBES} then {{ let @Bool = over(@Int.0);\n"
+        "  assert(over(@Int.0) == @Bool.0);\n  true } else { true }",
+        requires=TO_1000), "assert"),
+}
+
+
+@pytest.mark.parametrize("budget", (2000, 10000))
+@pytest.mark.parametrize("claim", HARD_WITHOUT)
+def test_repro_2107_a_claim_that_is_hard_without_the_equations(
+    monkeypatch: pytest.MonkeyPatch, claim: str, budget: int,
+) -> None:
+    """A question without its equations spends what it is given, on a clock
+    of the test's own; every other question is the solver's to answer."""
+    now, limit, spent = 0.0, 0, 0
+    check, configure = z3.Solver.check, z3.Solver.set
+
+    def answered(self: z3.Solver, *extra: z3.ExprRef) -> z3.CheckSatResult:
+        nonlocal now, spent
+        if isinstance(self, CallSolver) and (calls := self._read(extra)):
+            held = {t.sexpr() for t in self.own_assertions()}
+            if not all((r == a).sexpr() in held for r, a in calls):
+                now += limit / 1000
+                spent += 1
+                return z3.unknown
+        return check(self, *extra)
+
+    def noted(self: z3.Solver, *args: object, **keys: object) -> None:
+        nonlocal limit
+        if args and args[0] == "timeout":
+            limit = int(args[1])  # type: ignore[call-overload]
+        configure(self, *args, **keys)
+
+    monkeypatch.setenv("VERA_Z3_TIMEOUT_MS", str(budget))
+    monkeypatch.setattr(smt_module, "time",
+                        SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(z3.Solver, "check", answered)
+    monkeypatch.setattr(z3.Solver, "set", noted)
+    program, kind = HARD_WITHOUT[claim]
+    rows = _rows(program, kind)
+    assert rows
+    assert set(rows) == PROVED
+    assert spent, "no question was put without its equations"
+
+
+def test_repro_2107_two_calls_beside_quotients_the_solver_cannot_decide(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The solver's own answer to one of them, on the real clock."""
+    monkeypatch.setenv("VERA_Z3_TIMEOUT_MS", "2000")
+    program, kind = HARD_WITHOUT["f_ratio"]
+    assert _rows(program, kind) == [("verified", "")]
 
 
 def test_repro_2107_a_model_is_the_last_questions() -> None:
