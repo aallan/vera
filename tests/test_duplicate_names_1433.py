@@ -276,6 +276,16 @@ NOT_NAMESPACES: dict[str, str] = {
     "TypeChecker._refused_patterns": (
         "keyed by a pattern's IDENTITY, the patterns the check refused, "
         "which the coverage judgement reads as catch-alls (#1697)"),
+    "TypeChecker._nested": (
+        "a table of `_StateForms`, keyed by a handler's IDENTITY: the "
+        "handlers met in its handled body, from the one walk of a clause "
+        "(#2113)"),
+    "TypeChecker._places": (
+        "a memo of `_StateForms`, keyed by what is around a form and a "
+        "cell: the place an `old()` or a `new()` is written in (#2113)"),
+    "TypeChecker._hiders": (
+        "a memo of `_StateForms`, keyed by a handler's IDENTITY and a cell: "
+        "the nested handler whose cell may hide it (#2113)"),
 }
 
 _MAPPING_ORIGINS = ("dict", "Dict", "Mapping", "MutableMapping",

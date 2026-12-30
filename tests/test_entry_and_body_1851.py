@@ -53,6 +53,7 @@ from pathlib import Path
 import pytest
 
 from tests import pipeline
+from tests.codegen_helpers import under_handler
 
 pytestmark = pytest.mark.matrix(decides=[
     "vera/obligations/table.py", "vera/codegen/functions.py",
@@ -176,10 +177,13 @@ def _loop(check: Check, form: str, *, twin: bool, bad: bool,
 def program(check: Check, form: str, *, twin: bool = False,
             bad: bool = False) -> str:
     """The program: *check*'s declarations, the loop in *form*, and
-    `go(acc, n)`, which runs it and returns its value as a `Nat`."""
+    `go(acc, n)`, which runs it and returns its value as a `Nat`; where the
+    check is of a state, `main(acc, n)` runs `go` under a handler."""
     ret = "Nat" if twin else check.ret
     nil = "Nil, " if form == "allocating" else ""
     decls = check.decls + (_LST if form == "allocating" else "")
+    entry = "" if check.effect == "pure" else under_handler(
+        "go(@Nat.1, @Nat.0)", first="7", params="@Nat, @Nat", returns="Nat")
     loop = _loop(check, form, twin=twin, bad=bad)
     go_head = (f"public fn go(@Nat, @Nat -> @Nat)\n"
                "  requires(true)\n  ensures(true)\n"
@@ -187,17 +191,18 @@ def program(check: Check, form: str, *, twin: bool = False,
     if form == "where":
         return (decls + go_head + "{\n"
                 f"  let @{ret} = loop({nil}@Nat.1, @Nat.0);\n"
-                f"  @{ret}.0\n}}\nwhere {{\n" + _indent(loop) + "\n}\n")
+                f"  @{ret}.0\n}}\nwhere {{\n" + _indent(loop) + "\n}\n" + entry)
     if form == "reached" and ret == "Nat":
         body = f"  loop({nil}@Nat.1, @Nat.0)\n"
     else:
         body = (f"  let @{ret} = loop({nil}@Nat.1, @Nat.0);\n"
                 f"  @{ret}.0\n")
-    return decls + "private " + loop + "\n" + go_head + "{\n" + body + "}\n"
+    return decls + "private " + loop + "\n" + go_head + "{\n" + body + "}\n" + entry
 
 
 def _run(source: str, args: list[int]) -> pipeline.Ran:
-    ran = pipeline.run(source, "go", args, file=FILE)
+    entry = "main" if "fn main(" in source else "go"
+    ran = pipeline.run(source, entry, args, file=FILE)
     assert ran.compiled is not None and ran.compiled.ok, [
         (d.error_code, d.description[:120]) for d in ran.compiled.errors
     ] if ran.compiled is not None else "no compile"
@@ -1175,7 +1180,7 @@ public fn go(@Nat -> @Nat)
   put(5);
   tick(@Nat.0)
 }
-"""
+""" + under_handler("go(@Nat.0)", params="@Nat", returns="Nat")
 
 
 def test_repro_the_entry_takes_the_old_state_its_check_reads() -> None:
@@ -1184,7 +1189,7 @@ def test_repro_the_entry_takes_the_old_state_its_check_reads() -> None:
     plus 3.  A snapshot never taken would read 0 and trap."""
     compiled = pipeline.compile(_STATE_FROM_FIVE, file=FILE)
     assert "return_call $:tick@body" in compiled.wat
-    ran = pipeline.run(compiled, "go", [3])
+    ran = pipeline.run(compiled, "main", [3])
     assert ran.trap is None, str(ran.trap)
     assert ran.value == 0
 

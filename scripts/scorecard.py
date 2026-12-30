@@ -44,13 +44,19 @@ import json
 import os
 import re
 import statistics
+import sys
 import xml.etree.ElementTree as ET
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, NamedTuple
 from urllib.parse import urlencode
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from run_jobs import ApiError, Reads, job_listing
 
 AUDIT_DATE = "2026-10-06"
 AUDIT_COMMIT = "6508cc32"
@@ -907,14 +913,17 @@ class RunTiming(NamedTuple):
     runner_minutes: float
 
 
-def _run_jobs(get: Get, run_id: int) -> list[dict[str, Any]]:
-    jobs: list[dict[str, Any]] = []
-    for page in range(1, _PAGES + 1):
-        payload = get(_github(f"actions/runs/{run_id}/jobs", ("per_page", 100), ("page", page)))
-        jobs += payload["jobs"]
-        if not payload["jobs"] or len(jobs) >= payload["total_count"]:
-            break
-    return jobs
+def _api_of(get: Get) -> Callable[..., str]:
+    """`get` as the `gh api` that scripts/run_jobs.py calls.  It takes the
+    path alone: the filter after it keeps the keys that are read."""
+    def api(path: str, *_filter: str) -> str:
+        try:
+            return json.dumps(get(f"{GITHUB_API}/{path}"))
+        except MeasureError as exc:
+            cause = exc.__cause__
+            raise ApiError(str(exc), cause.code if isinstance(cause, HTTPError) else None) from exc
+
+    return api
 
 
 def pr_runs(get: Get, count: int = RUNS) -> list[RunTiming]:
@@ -922,6 +931,7 @@ def pr_runs(get: Get, count: int = RUNS) -> list[RunTiming]:
     each one's wall time, from its start to its last job's end, and its
     runner-minutes, the sum of its jobs' durations."""
     found: list[RunTiming] = []
+    reads = Reads(_api_of(get))
     for page in range(1, _PAGES + 1):
         runs = get(_github(
             "actions/workflows/ci.yml/runs", ("event", "pull_request"),
@@ -930,15 +940,16 @@ def pr_runs(get: Get, count: int = RUNS) -> list[RunTiming]:
         for run in runs:
             if run["conclusion"] not in VERDICTS:
                 continue
-            jobs = [
-                job for job in _run_jobs(get, run["id"])
-                if job.get("started_at") and job.get("completed_at")
-            ]
+            try:
+                listed = job_listing(reads, f"repos/{REPO}/actions/runs/{run['id']}")
+            except ApiError as exc:
+                raise MeasureError(str(exc)) from exc
+            jobs = [job for job in listed if job.started and job.completed]
             if not jobs:
                 continue
-            end = max(_time(job["completed_at"]) for job in jobs)
+            end = max(_time(job.completed) for job in jobs)
             runner = sum(
-                (_time(job["completed_at"]) - _time(job["started_at"])).total_seconds()
+                (_time(job.completed) - _time(job.started)).total_seconds()
                 for job in jobs
             )
             found.append(RunTiming(

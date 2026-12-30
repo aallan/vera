@@ -8,3 +8,18 @@ public fn increment(@Unit -> @Unit)
   put(@Int.0 + 1);
   ()
 }
+
+-- The handler gives the cell its first value, so main is what runs.
+public fn main(@Unit -> @Int)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  handle[State<Int>](@Int = 41) {
+    get(@Unit) -> { resume(@Int.0) },
+    put(@Int) -> { resume(()) }
+  } in {
+    increment(());
+    get(())
+  }
+}

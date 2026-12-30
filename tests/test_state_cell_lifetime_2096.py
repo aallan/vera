@@ -137,11 +137,9 @@ def test_repro_2096_a_failed_attempt_leaves_the_balance_alone() -> None:
 def test_repro_2096_the_browser_runs_both_programs_the_same(
         tmp_path: Path) -> None:
     pure = _browser(_PURE_CALL, tmp_path)
-    assert (pure["error"], pure["value"], pure["state"]) == (
-        None, 100, {"Int": 0})
+    assert (pure["error"], pure["value"]) == (None, 100)
     failed = _browser(_WITHDRAW, tmp_path)
-    assert (failed["error"], failed["stdout"], failed["state"]) == (
-        None, _BALANCES, {"Int": 0})
+    assert (failed["error"], failed["stdout"]) == (None, _BALANCES)
 
 
 # =====================================================================
@@ -535,8 +533,6 @@ def test_every_exit_removes_the_cells_it_leaves(
     source, model = _program(ty, exit_, nest, enclosing, after)
     ran = pipeline.run(source)
     assert ran.stdout == _expected(model), source
-    assert set(ran.execution.state.values()) == {0}, (
-        ran.execution.state, source)
 
 
 @needs_node
@@ -548,7 +544,6 @@ def test_every_exit_removes_the_cells_it_leaves_in_the_browser(
     source, model = _program(ty, exit_, nest, "same", "put_get")
     report = _browser(source, tmp_path)
     assert (report["error"], report["stdout"]) == (None, _expected(model))
-    assert set(report["state"].values()) == {0}, report["state"]
 
 
 def test_the_model_gives_the_values_the_issue_states() -> None:

@@ -101,6 +101,8 @@ vera errors [--json]              # List the diagnostic-code registry (no file n
 pytest tests/ -v                  # Run the test suite
 ```
 
+`vera run file.vera --fn f -- ...` reads each argument by its parameter's declared type, as `parse_int`, `parse_nat`, `parse_float64` and `parse_bool` read text: `-5`, `1.5e3` and `true`, never `1_000`, `inf`, `TRUE` or `1` for a `Bool`. A `Byte` is a whole number from 0 to 255 and a `String` is the text itself. A parameter of any other type (an `Array`, an `Option`, a `data` value, a function) cannot be written on the command line (E909), so call that function from a `main` that builds the value.
+
 Errors are natural language instructions explaining what went wrong and how to fix it. Feed them back into your context to correct the code.
 
 `vera test` generates Z3 inputs for `Int`, `Nat`, `Bool`, `Byte`, `String`, and `Float64` parameters. The decision is made on each parameter's **resolved** type, not its spelling: a type alias or refinement that resolves to one of those six is generated for like any other, so a parameter spelled `@Count` under `type Count = Nat;` is not skipped for its parameter type, and an alias-spelled `requires` still constrains the inputs. (Trials are what a *Tier 3* contract gets; a signature the verifier proves reports `VERIFIED (Tier 1)` instead, unless `vera test --distrust` runs it too, and one with only trivial contracts is skipped as `trivial contracts only`.) A parameter resolving to an ADT or a function type is skipped with a message naming that resolved type: `type MaybeCount = Option<Nat>` skips with `cannot generate Option<Nat> inputs`. A generic function is skipped as `generic function` before its parameter types are considered at all, so a `forall<T>` signature never reports a per-parameter reason even when every parameter is generable. A generable signature is also skipped when a `requires` conjunct, or a refined parameter's predicate, is outside the SMT layer's decidable fragment, since Z3 could not constrain the generated inputs by it; the skip names the conjunct (`cannot generate inputs satisfying `` `string_length(@String.0) > 0` ``), because running trials the precondition never shaped would report the function's own entry-guard trap as a broken contract. `string_length` over a parameter is the usual trigger (Vera counts UTF-8 bytes and Z3's string theory has no byte-length operator), so compare a `string_length` against a literal where you want the function trialled. Float64 uses Z3's mathematical reals (NaN, ±∞, and subnormals are not generated). Strings are capped at 50 characters.
@@ -251,7 +253,7 @@ private fn use_fn(@IntToInt, @Int -> @Int)
 
 Every top-level `fn` and `data` declaration **must** have an explicit visibility modifier. There is no default visibility -- omitting it is an error.
 
-- `public` -- the declaration is visible to other modules that import this one. Only `public` functions are exported as WASM entry points (callable via `vera run`). Use for library APIs, exported functions, and program entry points.
+- `public` -- the declaration is visible to other modules that import this one. Only `public` functions are exported as WASM entry points (callable via `vera run`), and one whose row names `State<T>` is not (`E914`). Use for library APIs, exported functions, and program entry points.
 - `private` -- the declaration is only visible within the current file/module. Private functions compile but are not WASM exports. Use for internal helpers.
 
 ```vera
@@ -1590,7 +1592,9 @@ private fn increment(@Unit -> @Unit)
 }
 ```
 
-In `ensures` clauses, `old(State<T>)` is the state before the call and `new(State<T>)` is the state after.
+In `ensures` clauses, `old(State<T>)` is the state before the call and `new(State<T>)` is the state after.  Both name the cell of the function's own row.  Inside a `handle[State<T>]` for the same `T` or for a type parameter, in an anonymous function, and in a type they are refused (`E191`).  For a handler or an anonymous function, bind the value outside it first, `let @Int = new(State<Int>);`, and use the binding there.  A type's predicate reads only the value it refines, so write that condition in the `ensures` clause itself.
+
+A `State<T>` cell has no default value: a handler gives the first one, `handle[State<Int>](@Int = 0) { ... } in { increment(()) }` (see [Effect handlers](#effect-handlers)). So nothing outside the program runs a function whose row names `State<T>`: `vera run`, `vera serve` and the rest refuse it (`E914`), and `vera test` gives the same code as a warning where it would have run it. Handle the cell in the function's own body, which is the one way for `main` and for an HTTP `handle`, or run a function that calls it inside a handler.
 
 ### Exception effects
 
@@ -1881,7 +1885,7 @@ put(@Int) -> { resume(()) } with @Int = @Int.1 * 2   -- store double the argumen
 
 Because `@T.0` is the pre-store state, `with @T = @T.0` keeps the *old* state, which silently undoes the `put`. For an ordinary "store the argument" `put`, omit `with` entirely; reach for it only to transform the stored value. The `with` expression's type must match the handler's state type.
 
-For the builtin `State` effect the state declaration **is** the `State<T>` cell: its declared type must structurally equal the effect's `T` after alias resolution (for refined types, predicate included), or the handle is a checker error (E336): declare `handle[State<Nat>](@Nat = ...)`, never `(@Int = ...)`. An alias that resolves to `T`, like `type Count = Nat` with `(@Count = ...)`, is fine, and scalar aliases work as the cell type: `handle[State<Count>]`. A refined cell must use a **named** refinement alias on both sides (`type Small = { @Nat | @Nat.0 < 10 }; handle[State<Small>](@Small = 0)`), never an inline refinement literal in the `State<T>` argument (not compilable) or a refinement on the declaration alone (E336: nothing would enforce it). A handler **without** a state declaration binds no state slot in its clauses; in a stateless `put` clause, `@T.0` is the operation's argument.
+For the builtin `State` effect the state declaration **is** the `State<T>` cell: its declared type must structurally equal the effect's `T` after alias resolution (for refined types, predicate included), or the handle is a checker error (E336): declare `handle[State<Nat>](@Nat = ...)`, never `(@Int = ...)`. An alias that resolves to `T`, like `type Count = Nat` with `(@Count = ...)`, is fine, and scalar aliases work as the cell type: `handle[State<Count>]`. A refined cell must use a **named** refinement alias on both sides (`type Small = { @Nat | @Nat.0 < 10 }; handle[State<Small>](@Small = 0)`), never an inline refinement literal in the `State<T>` argument (not compilable) or a refinement on the declaration alone (E336: nothing would enforce it). A `State` handler always gives the first value: `handle[State<T>] { ... }` with no `(@T = ...)` is refused (`E343`).
 
 ### Qualified operation calls
 
@@ -2074,7 +2078,7 @@ Imported functions can be called by name (bare calls): `import vera.math(magnitu
 
 Imported function contracts are verified at call sites by the SMT solver. Preconditions of imported functions are checked at each call site; postconditions are assumed. This means `magnitude(x)` with `ensures(@Int.result >= 0)` lets the caller rely on the result being non-negative.
 
-Cross-module compilation uses a flattening strategy: imported function bodies are compiled into the same WASM module as the importing program. The result is a single self-contained `.wasm` binary. Imported functions are internal (not exported); only the importing program's `public` functions are WASM exports.
+Cross-module compilation uses a flattening strategy: imported function bodies are compiled into the same WASM module as the importing program. The result is a single self-contained `.wasm` binary. Imported functions are internal (not exported); only the importing program's `public` functions are WASM exports, except one whose row names `State<T>` (`E914`).
 
 If two of a namespace's imports supply the same bare name, `vera check` refuses it (E155 for a function, E156 for a data type, E157 for a constructor), reported at the second supplying import, in whichever file holds the clash. Resolve it either by narrowing one import (`import m(other_name);`) so a single supplier remains, or by declaring the name locally and reaching the imports with the module-qualified form (`m::name(...)`): the local declaration takes every bare use, and each qualified call reaches its own module. Every module declaration is compiled under its own internal name, so two modules' same-named functions, data types and constructors never collide in the compiled program. Two modules' same-named data types are two types: a value of one passed where the other is expected (`bone(aone(6))`, with `liba`'s `aone(@Int -> @Shape)` and `libb`'s `bone(@Shape -> @Int)`) is refused at check as an ordinary type mismatch (E202 for an argument, E314 for a pattern), whose message names both owners (`liba.Shape`, `libb.Shape`). Declare the type once, in one module, and import it in the other, and the value crosses.
 
@@ -2507,7 +2511,7 @@ public fn factorial(@Nat -> @Nat)
 ### Stateful effects with old/new
 
 ```vera
-public fn increment(@Unit -> @Unit)
+private fn increment(@Unit -> @Unit)
   requires(true)
   ensures(new(State<Int>) == old(State<Int>) + 1)
   effects(<State<Int>>)
@@ -2515,6 +2519,20 @@ public fn increment(@Unit -> @Unit)
   let @Int = get(());
   put(@Int.0 + 1);
   ()
+}
+
+public fn main(@Unit -> @Int)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  handle[State<Int>](@Int = 41) {
+    get(@Unit) -> { resume(@Int.0) },
+    put(@Int) -> { resume(()) }
+  } in {
+    increment(());
+    get(())
+  }
 }
 ```
 
@@ -2635,9 +2653,7 @@ These are known limitations in the reference implementation. Most are tracked as
 | A refined type whose predicate calls a function the program declares (`type Pos = { @Int \| pos(@Int.0) };`), where a parameter of that type is passed to such a function, stops `vera verify` with an internal error (`E699`) that names no line; `vera check` passes and the program runs. | Write the condition in the type in place of the call, `{ @Int \| @Int.0 > 0 }`. | [#2101](https://github.com/aallan/vera/issues/2101) |
 | `md_render` writes nothing for an `MdList` with no items, an `MdTable` with no rows, or an `MdParagraph` with no inlines.  It writes a heading at level 0 or 7 as text that reads back as a paragraph. | Test the array first and leave the block out where it is empty: `if array_length(@Array<Array<MdBlock>>.0) > 0 then { [MdList(false, @Array<Array<MdBlock>>.0)] } else { [] }`, joined to the other blocks with `array_concat`. | [#2102](https://github.com/aallan/vera/issues/2102) |
 | A document can read back from `md_parse(md_render(...))` as another one: an `MdText` that holds markup (`# a`, `1. a`, `*a*`) becomes that markup, and two lists of one kind side by side become one list. | Put text the program did not write in an `MdCode`, where it holds no line feed and is not empty, and put an `MdParagraph` between two lists of one kind. | [#2103](https://github.com/aallan/vera/issues/2103) |
-| Two calls of a pure function on one argument are not known to be equal: with `ensures(true)` on `pos`, a function with `requires(pos(@Int.0))` is refused where it calls a function with the same `requires` (`E501`) or states `ensures(pos(@Int.0))` (`E500`). | State the result in the predicate's own `ensures`, `ensures(@Bool.result == (@Int.0 > 0))`. | [#2107](https://github.com/aallan/vera/issues/2107) |
-| A public function that declares `State<T>` over a data type or an `Option`, run as the entry point with no handler, reads memory that holds no value of the type, with no diagnostic. | Run it inside a handler that gives the cell its first value, `handle[State<Box>](@Box = MkBox(7)) { ... } in { peek(()) }`. | [#2112](https://github.com/aallan/vera/issues/2112) |
-| `old(State<T>)` in an `ensures` stops `vera verify` and `vera run` with an internal error (`E699`) where it is in a branch of an `if`, in a `match`, or in a constructor's argument. | Pass it to a function and take it apart there: `ensures(was_low(old(State<Option<Int>>)))`, with the `match` in `was_low`. | [#2113](https://github.com/aallan/vera/issues/2113) |
+| Two calls of one pure built-in are not known to be equal where the verifier has no model for the built-in: `string_upper(@String.0) == string_upper(@String.0)` is left to a run-time check (`E522`), and so is a `requires` that calls one, such as `requires(string_length(@String.0) > 0)` (`E521`). | In a body, bind the result once, `let @String = string_upper(@String.0);`, and read `@String.0` each time. A `requires` has no workaround: it is checked at run time. | [#2137](https://github.com/aallan/vera/issues/2137) |
 
 When a Vera program type-checks cleanly, compiles without errors, and then produces a runtime trap you cannot explain, read its diagnostic. Each trap has a `kind` label naming its cause (`contract_violation`, `overflow`, `nat_guard`, `nat_underflow`, `assertion_failed`, `index_out_of_bounds`, `string_index_out_of_bounds`, `float_conversion`, `heap_exhausted`, `uncaught_exception` (an `Exn<T>` no `handle[Exn<T>]` caught before it left the entry point), `divide_by_zero`, `out_of_bounds`, `stack_exhausted`, `host_error`, or `unreachable` for the runtime's own internal stops (a WASI host I/O failure, a runtime tripwire), and `unknown`), a message describing the failure, which names the failing site wherever the check has one (the assertion's text, the index and its bound, the subtraction and the `requires` that discharges it), a per-kind `Fix:` paragraph naming the canonical remediation (omitted for `contract_violation` and `host_error`, whose descriptions already carry the specific instruction, and for `unknown`, where there is nothing general to suggest), and, under the default `vera run` host, a source backtrace pointing at the offending Vera function and line rather than a bare `wasm trap: <reason>` (a `--target wasi-p2` trap keeps its kind, message and `Fix:`, but its `frames` list is empty, because frames do not cross the component boundary, spec §13.6).  Tail-recursive iteration runs in constant WASM stack space for both non-allocating and allocating tail calls; for the latter, code generation restores the shadow-stack pointer before each `return_call`, so the shadow stack stays bounded across iterations.
 
@@ -3849,6 +3865,7 @@ Diagnostics carry stable codes, grouped by compiler phase; the list after the ta
 - **E188**: Missing visibility on a top-level declaration
 - **E189**: old()/new() names an effect with no state
 - **E190**: Function value whose parameter is narrower, or result wider, than its function type's
+- **E191**: old()/new() where the clause cannot read the function's cell
 - **E200**: Unresolved function
 - **E201**: Wrong argument count
 - **E202**: Argument type mismatch
@@ -3902,6 +3919,7 @@ Diagnostics carry stable codes, grouped by compiler phase; the list after the ta
 - **E340**: Code generation cannot lower this construct
 - **E341**: Exn handler clause value incompatible with the handler's
 - **E342**: Handler clause parameter type the operation's value does not fit
+- **E343**: State handler gives its cell no first value
 - **E500**: Postcondition verified false
 - **E501**: Call-site precondition violation
 - **E502**: @Nat subtraction underflow obligation not discharged
@@ -3963,6 +3981,7 @@ Diagnostics carry stable codes, grouped by compiler phase; the list after the ta
 - **E911**: Optional dependency not installed
 - **E912**: Output path cannot be written
 - **E913**: Source file cannot be read
+- **E914**: Function to run leaves a State cell unhandled
 
 
 ========================================================================

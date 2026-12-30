@@ -1,4 +1,4 @@
-"""The value of a pure built-in's call on known arguments, by running it.
+"""The value of a built-in's call on known arguments, by running it.
 
 What a built-in returns for given arguments is said in one place, its own
 compiled code.  :func:`value` compiles a one-line program around the
@@ -17,12 +17,18 @@ call alone and are counted in bytes and fuel, so whether a call has a
 value depends on the call: not on the clock, on what was asked before it,
 or on the process's environment, whose `VERA_*` flags
 are read as off (`vera.envflags.flags_off`).
+
+:func:`read` is the same for the text of a value: what a program's text
+says, for a type, is what the language's own ``parse_`` function gives for
+it (spec §9.6.15), so the command line reads an argument by running that
+function (`execute(raw_args=...)`, spec §12.6.2).
 """
 
 from __future__ import annotations
 
 import functools
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import wasmtime
@@ -131,12 +137,10 @@ def _run(name: str, arguments: tuple[Value, ...]) -> Value | None:
     known = signature(name)
     if module is None or known is None:
         return None
-    raw = [str(a).lower() if isinstance(a, bool) else str(a)
-           for a in arguments]
     try:
         with flags_off():
             result = execute(
-                module, fn_name="known", raw_args=raw,
+                module, fn_name="known", args=list(arguments),
                 limits=RunLimits(
                     fuel=MAX_FUEL, memory_bytes=MAX_MEMORY_BYTES,
                     text_bytes=MAX_RESULT_BYTES))
@@ -161,14 +165,7 @@ def _module(name: str) -> CompileResult | None:
     """The built-in *name* compiled as the body of a function `known`;
     ``None`` where that module would read a value from the host.  Kept for
     each built-in asked about, so the registry bounds how many there are."""
-    # Imported here: the solver's layer imports this module, and a run that
-    # meets no known call needs no code generation.
-    from vera.checker import typecheck_with_artifacts
-    from vera.codegen import compile as generate
     from vera.codegen.api import imported_families
-    from vera.parser import parse
-    from vera.transform import transform
-    from vera.typed import build
 
     known = signature(name)
     if known is None:
@@ -180,18 +177,97 @@ def _module(name: str) -> CompileResult | None:
         f"public fn known({', '.join('@' + p for p in parameters)} -> @{returns})\n"
         "  requires(true)\n  ensures(true)\n  effects(pure)\n"
         f"{{\n  {name}({references})\n}}\n")
+    result = _compiled(source)
+    if result is None:
+        return None
+    imports = wasmtime.Module(wasmtime.Engine(_config()), result.wasm_bytes).imports
+    families = imported_families(
+        (row.module, row.name or "") for row in imports)
+    return result if families.keys() <= _SIGNALS else None
+
+
+def _compiled(source: str) -> CompileResult | None:
+    """*source* compiled with every flag read as off, or ``None`` where the
+    compiler refuses it."""
+    # Imported here: the solver's layer imports this module, and a run that
+    # meets no known call needs no code generation.
+    from vera.checker import typecheck_with_artifacts
+    from vera.codegen import compile as generate
+    from vera.parser import parse
+    from vera.transform import transform
+    from vera.typed import build
+
     with flags_off():
         program = transform(parse(source))
         diagnostics, artifacts = typecheck_with_artifacts(program, source)
         if any(d.severity == "error" for d in diagnostics):
             return None
         result = generate(build(program, [], artifacts), source)
-    if not result.ok:
-        return None
-    imports = wasmtime.Module(wasmtime.Engine(_config()), result.wasm_bytes).imports
-    families = imported_families(
-        (row.module, row.name or "") for row in imports)
-    return result if families.keys() <= _SIGNALS else None
+    return result if result.ok else None
+
+
+# =====================================================================
+# The value a text writes
+# =====================================================================
+
+#: The built-in that reads the text of a value of each type, and the type of
+#: the value it gives.  A `Byte` has no parsing function of its own: its text
+#: is an `Int`'s, and the caller holds the value to the type's range.
+_READERS: Mapping[str, tuple[str, str]] = {
+    "Int": ("parse_int", "Int"),
+    "Nat": ("parse_nat", "Nat"),
+    "Byte": ("parse_int", "Int"),
+    "Float64": ("parse_float64", "Float64"),
+    "Bool": ("parse_bool", "Bool"),
+}
+
+#: The exit code by which a reader says that its output is the reason the
+#: built-in gave for refusing the text.
+_REFUSED = 1
+
+
+@dataclass(frozen=True)
+class Refused:
+    """Why a text writes no value: the built-in's own ``Err``."""
+
+    reason: str
+
+
+def has_text(type_name: str) -> bool:
+    """Whether :func:`read` reads the text of a value of the type."""
+    return type_name in _READERS
+
+
+def read(type_name: str, text: str) -> int | float | Refused:
+    """The value *text* writes of a type :func:`has_text` names, as the
+    host passes it (a `Bool` as 0 or 1), or why it writes none.  *text*
+    holds no lone surrogate."""
+    from vera.codegen import execute
+
+    with flags_off():
+        result = execute(_reader(*_READERS[type_name]), fn_name="read",
+                         args=[text])
+    if result.exit_code == _REFUSED:
+        return Refused(result.stdout)
+    if result.exit_code is not None:
+        raise KeyboardInterrupt  # as in `_run`: `execute` made it a result
+    assert isinstance(result.value, (int, float))  # noqa: S101
+    return result.value
+
+
+@functools.cache
+def _reader(parse: str, gives: str) -> CompileResult:
+    """The built-in *parse* compiled into a function `read` that returns the
+    value of its ``Ok``, or prints its ``Err`` and exits."""
+    result = _compiled(
+        f"public fn read(@String -> @{gives})\n"
+        "  requires(true)\n  ensures(true)\n  effects(<IO>)\n"
+        f"{{\n  match {parse}(@String.0) {{\n"
+        f"    Ok(@{gives}) -> @{gives}.0,\n"
+        "    Err(@String) -> {\n      IO.print(@String.0);\n"
+        f"      IO.exit({_REFUSED})\n    }}\n  }}\n}}\n")
+    assert result is not None, parse  # noqa: S101
+    return result
 
 
 def _config() -> wasmtime.Config:

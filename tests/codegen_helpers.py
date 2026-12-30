@@ -32,6 +32,7 @@ from vera.codegen import (
     ExecuteResult,
 )
 from vera.codegen.api import WasmTrapError
+from vera.runtime import STATE_EXPORT, runtime_export
 from vera.trap_registry import NATIVE_TRAPPING_INSTRUCTIONS
 
 
@@ -391,16 +392,46 @@ def _run_checked_trap(source: str, fn: str, args: list[int]) -> None:
 # 6d: State<T> cells
 # =====================================================================
 
+def under_handler(
+    call: str, *, cell: str = "Int", first: str = "0", params: str = "@Unit",
+    returns: str = "Unit", row: str = "pure",
+) -> str:
+    """A public `main` that evaluates *call* under a handler of
+    ``State<cell>`` whose first value is *first*: what runs a function that
+    leaves the cell unhandled, which no host can (spec §12.3.3)."""
+    return f"""
+public fn main({params} -> @{returns})
+  requires(true)
+  ensures(true)
+  effects({row})
+{{
+  handle[State<{cell}>](@{cell} = {first}) {{
+    get(@Unit) -> {{ resume(@{cell}.0) }},
+    put(@{cell}) -> {{ resume(()) }}
+  }} in {{
+    {call}
+  }}
+}}
+"""
+
+
+def state_exports(wasm: bytes) -> set[str]:
+    """The types a module's exported ``State`` cells are named for."""
+    prefix = runtime_export(STATE_EXPORT)
+    module = wasmtime.Module(exceptions_engine(), wasm)
+    return {export.name.removeprefix(prefix) for export in module.exports
+            if export.name.startswith(prefix)}
+
+
 def _run_state(
     source: str,
     fn: str | None = None,
     args: list[int | float] | None = None,
-    initial_state: dict[str, int | float] | None = None,
 ) -> ExecuteResult:
     """Compile, execute, and return the full ExecuteResult."""
     result = _compile_ok(source)
     return pipeline.run(
-        result, fn, args, initial_state=initial_state, capture_stderr=False,
+        result, fn, args, capture_stderr=False,
     ).execution
 
 

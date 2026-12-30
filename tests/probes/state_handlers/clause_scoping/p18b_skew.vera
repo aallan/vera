@@ -3,8 +3,8 @@ public fn f(@Int -> @Int)
   ensures(true)
   effects(pure)
 {
-  handle[State<Int>] {
-    get(@Unit) -> { resume(@Int.0) }
+  handle[State<Int>](@Int = 3) {
+    get(@Unit) -> { resume(@Int.1) }
   } in {
     get(())
   }

@@ -1,0 +1,37 @@
+-- Conformance: old() and new() where the clause cannot read the function's
+-- own cell are rejected (Chapter 7, Section 7.9.2).  Tests: E191 — inside a
+-- handler of the same State type, whose cell hides the function's; in the
+-- body of an anonymous function; and in a refinement type's predicate.
+type Reads = fn(Int -> Int) effects(<State<Int>>);
+
+private fn under_a_handler(@Unit -> @Unit)
+  requires(true)
+  ensures(handle[State<Int>](@Int = 77) { get(@Unit) -> { resume(@Int.0) }, put(@Int) -> { resume(()) } } in { new(State<Int>) == 77 })
+  effects(<State<Int>>)
+{
+  put(5)
+}
+
+private fn in_a_closure(@Unit -> @Unit)
+  requires(true)
+  ensures({ let @Reads = fn(@Int -> @Int) effects(<State<Int>>) { old(State<Int>) }; true })
+  effects(<State<Int>>)
+{
+  put(5)
+}
+
+private fn in_a_type(@Unit -> @Unit)
+  requires(true)
+  ensures({ let @{ @Int | @Int.0 == old(State<Int>) } = 4; true })
+  effects(<State<Int>>)
+{
+  put(5)
+}
+
+public fn main(@Unit -> @Int)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  0
+}

@@ -1732,7 +1732,7 @@ public fn add(@Int, @Int -> @Int)
         rc = cmd_run(path)
         assert rc == 1
         err = capsys.readouterr().err
-        assert "expects 2 parameters but 0 were provided" in err
+        assert "expects 2 arguments but 0 were provided" in err
         assert "No 'main' function found" in err
         assert "--fn add" in err
 
@@ -1755,7 +1755,7 @@ public fn add(@Int, @Int -> @Int)
         assert rc == 1
         data = json.loads(capsys.readouterr().out)
         assert data["ok"] is False
-        assert "expects 2 parameters" in data["diagnostics"][0]["description"]
+        assert "expects 2 arguments" in data["diagnostics"][0]["description"]
 
     def test_run_no_exports(
         self, capsys: pytest.CaptureFixture[str]
@@ -3830,23 +3830,6 @@ public fn id(@Int -> @Int)
         result = self._compile(source)
         with pytest.raises(RuntimeError, match="not valid for parameter type"):
             execute(result, fn_name="id", raw_args=["abc"])  # type: ignore[arg-type]
-
-    def test_fallback_wasm_type_direct(self) -> None:
-        """execute(raw_args=...) with an unsupported wasm_type falls back to int()."""
-        from vera.codegen import execute
-        source = """\
-public fn id(@Int -> @Int)
-  requires(true) ensures(true) effects(pure)
-{ @Int.0 }
-"""
-        result = self._compile(source)
-        # Spoof an unrecognised wasm_type tag to exercise the else-branch fallback
-        # in execute() (raw_args parsing falls back to int()).  The underlying WASM
-        # function still expects i64, and Python int maps to i64, so the call
-        # remains valid and exec_result.value reflects the actual return.
-        result.fn_param_types["id"] = ["unsupported_wasm_tag"]  # type: ignore[index]
-        exec_result = execute(result, fn_name="id", raw_args=["42"])  # type: ignore[arg-type]
-        assert exec_result.value == 42
 
 
 class TestCmdVersion:

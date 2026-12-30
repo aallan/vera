@@ -88,10 +88,13 @@ On a pull request CI sets it for the shards and the test matrix from the `plan` 
 
 ## `VERA_Z3_TIMEOUT_MS`
 
-The per-query budget Z3 is given for a single proof obligation, in
-milliseconds.  Defaults to `10000`.  `vera verify --timeout-ms N` takes
+The per-query budget Z3 is given for one question about a proof obligation,
+in milliseconds.  Defaults to `10000`.  `vera verify --timeout-ms N` takes
 precedence over it, and an explicit `timeout_ms=` argument takes precedence
-over both.
+over both.  An obligation the verifier does not prove at first may be asked
+again, with other premises or in a second pass over the program, and each
+question has the budget to itself: a `timeout` can take twice as long as the
+budget, or longer.
 
 ```bash
 VERA_Z3_TIMEOUT_MS=60000 vera verify program.vera

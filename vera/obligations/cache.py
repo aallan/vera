@@ -60,7 +60,7 @@ from __future__ import annotations
 import hashlib
 
 from dataclasses import dataclass, field, fields, is_dataclass
-from typing import TYPE_CHECKING, Any, Iterable, Iterator
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Iterator, TypeVar
 
 from vera import ast
 from vera.errors import Diagnostic
@@ -68,6 +68,8 @@ from vera.obligations.core import ProofObligation
 
 if TYPE_CHECKING:
     from vera.smt import Refutation
+
+C = TypeVar("C")
 
 
 def _sha(text: str) -> str:
@@ -81,14 +83,33 @@ def walk_nodes(node: object) -> Iterator[ast.Node]:
     chain, so new AST node classes are covered automatically (the
     walker-completeness lesson from #597 applied structurally).
     """
-    if isinstance(node, ast.Node):
-        yield node
-    if is_dataclass(node) and not isinstance(node, type):
-        for f in fields(node):
-            yield from walk_nodes(getattr(node, f.name))
-    elif isinstance(node, tuple):
-        for item in node:
-            yield from walk_nodes(item)
+    return (found for found, _ in walk_nodes_within(
+        node, None, lambda holder, field_name, context: context))
+
+
+def walk_nodes_within(
+    root: object, context: C, within: Callable[[ast.Node, str, C], C],
+) -> Iterator[tuple[ast.Node, C]]:
+    """:func:`walk_nodes`, each node with the context it is written in.
+
+    *context* is the root's, and ``within(node, field, context)`` gives the
+    one for what *field* of *node* holds, from the node's own.  A consumer
+    that asks what is around a node reads the answer here, in the one pass,
+    instead of walking the tree again for each node it asks about (#2113).
+    """
+    stack: list[tuple[object, C]] = [(root, context)]
+    while stack:
+        value, context = stack.pop()
+        if isinstance(value, tuple):
+            stack.extend((item, context) for item in reversed(value))
+        elif isinstance(value, ast.Node):
+            yield value, context
+            stack.extend(
+                (getattr(value, f.name), within(value, f.name, context))
+                for f in reversed(fields(value)))
+        elif is_dataclass(value) and not isinstance(value, type):
+            stack.extend((getattr(value, f.name), context)
+                         for f in reversed(fields(value)))
 
 
 def called_name(
@@ -317,8 +338,9 @@ def callee_component(
 ) -> str:
     """Hash the *interfaces* of everything *decl*'s verification reads.
 
-    Interface = signature + contracts + type parameters — everything
-    the caller's verification reads.  Callee bodies are excluded so a
+    Interface = signature + contracts + type parameters + effect row (which
+    decides whether two calls have one result, #2107) — everything the
+    caller's verification reads.  Callee bodies are excluded so a
     body-only edit in a callee does not invalidate its callers.
     Unresolvable names (built-ins, functions another module supplies)
     contribute nothing here; the program context hash covers module
@@ -336,6 +358,7 @@ def callee_component(
             parts.append(
                 f"{name}\x1f{callee.params!r}\x1f{callee.return_type!r}"
                 f"\x1f{callee.contracts!r}\x1f{callee.forall_vars!r}"
+                f"\x1f{callee.effect!r}"
             )
     return _sha("\x1e".join(parts))
 
