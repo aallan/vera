@@ -30,9 +30,10 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
+import wasmtime
 
 from tests import pipeline
-from tests.guard_emitter_scan import codegen_sources
+from tests.guard_emitter_scan import codegen_sources, emitter_source
 from vera.skip import CodegenInvariantError
 from vera.wasm import context, local_reuse
 from vera.wasm.local_reuse import Form, Step
@@ -450,18 +451,14 @@ def test_a_function_named_like_an_instruction_is_only_a_name(
 # The census: what the emitters' source spells
 # =====================================================================
 
-#: Every WebAssembly instruction whose name has no dot, structured forms
-#: included: the closed list a line of WAT can start with besides a dotted
-#: one (the retired `try` family too, so that one coming back is met).
-_UNDOTTED = frozenset(
-    "unreachable nop block loop if else end br br_if br_table br_on_null "
-    "br_on_non_null br_on_cast br_on_cast_fail return call call_indirect "
-    "call_ref return_call return_call_indirect return_call_ref drop select "
-    "throw throw_ref rethrow try_table delegate catch_all".split())
+#: What starts a line of WAT, or of anything else.
+_FIRST = re.compile(r"\s*([a-z][a-z0-9_.]*)(?=(\s?))(?!\S)")
+#: An instruction's dotted name wherever it stands, by its family, so that a
+#: name no instruction has is reported too.
 _DOTTED = re.compile(
     r"(?<![\w$.:/`-])((?:i32|i64|f32|f64|v128|i8x16|i16x8|i32x4|i64x2|f32x4|"
     r"f64x2|local|global|memory|table|ref|data|elem|i31|struct|array|any|"
-    r"extern)\.[a-z][a-z0-9_]*)(?![\w.(])")
+    r"extern)(?:\.[a-z][a-z0-9_]*)+)(?![\w.(])")
 _HOLE = "\x00"
 #: The namespaces an emitter may compute a name in: every instruction of each.
 _WHOLE = {"global.": ("global.get", "global.set"),
@@ -470,11 +467,39 @@ _WHOLE = {"global.": ("global.get", "global.set"),
 _TYPES = ("i32", "i64", "f64")
 
 
+def _refusal(word: str) -> str:
+    """What wasmtime's parser says of *word* as a function's whole body:
+    nothing, where it is an instruction that needs no operand."""
+    try:
+        wasmtime.wat2wasm(f"(module (func {word}))")
+    except wasmtime.WasmtimeError as refused:
+        return str(refused).split("\n")[0]
+    return ""
+
+
+def _is_instruction(word: str, operand: bool) -> bool:
+    """Whether *word*, with something after it or not, is an instruction.
+
+    WebAssembly's names are the parser's to say, the retired `try` family
+    and the proposals' included.  A word is no name where the parser says of
+    it what it says of a word that is none, or of a number (`inf`).  A name
+    that needs an operand and has none is a word and not a line."""
+    said = _refusal(word)
+    return not said or (
+        operand and said not in (_refusal("nonsense"), _refusal("0")))
+
+
 def _strings(tree: pyast.AST) -> Iterator[str]:
-    """Every string of *tree* that is no docstring, each part an f-string
-    computes shown as :data:`_HOLE`."""
+    """Every string of *tree* that is no docstring and is not compared with
+    something, each part an f-string computes shown as :data:`_HOLE`."""
     skipped = {id(n.value) for n in pyast.walk(tree)
                if isinstance(n, pyast.Expr)}
+    for node in pyast.walk(tree):
+        if isinstance(node, pyast.Compare):
+            for side in (node.left, *node.comparators):
+                skipped.add(id(side))
+                if isinstance(side, (pyast.Tuple, pyast.List, pyast.Set)):
+                    skipped.update(id(item) for item in side.elts)
     for node in pyast.walk(tree):
         if isinstance(node, pyast.JoinedStr):
             skipped.update(id(part) for part in node.values)
@@ -504,18 +529,18 @@ def spelled(source: str) -> set[str]:
                     line):
                 words.update(_WHOLE.get(start, (start + _HOLE,)))
             words.update(_DOTTED.findall(line))
-            first = line.replace(_HOLE, " ").split(None, 1)
-            if first and first[0] in _UNDOTTED:
-                words.add(first[0])
+            first = _FIRST.match(line.replace(_HOLE, " "))
+            if first and _is_instruction(first[1], bool(first[2])):
+                words.add(first[1])
     return words
 
 
-def _census() -> set[str]:
+def _census(root: Path = ROOT / "vera") -> set[str]:
+    """Every instruction the emitters of the `vera` package at *root*
+    spell."""
     words: set[str] = set()
-    for part in ("codegen", "wasm"):
-        for path in sorted((ROOT / "vera" / part).glob("*.py")):
-            if path.name != "local_reuse.py":
-                words |= spelled(path.read_text(encoding="utf-8"))
+    for path in codegen_sources(root):
+        words |= spelled(emitter_source(path, root))
     return words
 
 
@@ -538,6 +563,43 @@ def emit(ty, op):
     assert spelled(new) - set(local_reuse.INSTRUCTIONS) == {
         "ref.is_null", "f64.load16_s", "br_on_null", "i64." + _HOLE,
         "rethrow"}
+
+
+@pytest.mark.parametrize("line", [
+    "try", "try $t (result i32)", "catch $e", "  catch {tag}", "catch_all",
+    "resume $k", "atomic.fence", "cont.new $k",
+    "local.get 0 i32.atomic.rmw.add"])
+def test_the_census_knows_every_name_webassembly_has(line: str) -> None:
+    """The reader knows none of these, and a line of any is reported."""
+    new = f"def emit(tag):\n    return [f{line!r}]\n"
+    assert spelled(new) - set(local_reuse.INSTRUCTIONS) == {
+        line.replace("local.get 0", "").split()[0]}
+
+
+def test_a_name_compared_with_or_alone_without_its_operand_is_not_a_line(
+        ) -> None:
+    assert not spelled(
+        'def read(word):\n    if word == "catch_all" or word in ("try", "x"):'
+        '\n        return {"catch", "resume"}\n')
+
+
+def test_the_census_sees_a_new_instruction_in_every_module(
+        tmp_path: Path) -> None:
+    """Each module of the layer with one added to its end, the one that
+    holds the reader's tables among them."""
+    missed = []
+    for path in codegen_sources():
+        rel = path.relative_to(ROOT / "vera")
+        copy = tmp_path / rel.with_suffix("") / rel
+        copy.parent.mkdir(parents=True)
+        copy.write_text(
+            path.read_text(encoding="utf-8")
+            + '\n\ndef _planted():\n    return ["ref.is_null"]\n',
+            encoding="utf-8")
+        if "ref.is_null" not in _census(tmp_path / rel.with_suffix("")):
+            missed.append(rel.as_posix())
+    assert not missed
+    assert (tmp_path / "wasm/local_reuse/wasm/local_reuse.py").exists()
 
 
 # =====================================================================
