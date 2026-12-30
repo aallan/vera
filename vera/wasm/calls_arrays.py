@@ -682,10 +682,7 @@ class CallsArraysMixin:
         else:
             result_part = ""
         sig_key = f"{param_parts}{result_part}"
-        if sig_key not in self._closure_sigs:
-            sig_name = f"$closure_sig_{len(self._closure_sigs)}"
-            self._closure_sigs[sig_key] = sig_name
-        sig_name = self._closure_sigs[sig_key]
+        sig_name = self._closure_sigs.name_of(sig_key)
 
         # Loop.
         if b_needs_unwind:
@@ -872,10 +869,7 @@ class CallsArraysMixin:
             f"(param {wt})" for wt in ["i32"] + t_param_types
         )
         sig_key = f"{param_parts} (result i32)"
-        if sig_key not in self._closure_sigs:
-            sig_name = f"$closure_sig_{len(self._closure_sigs)}"
-            self._closure_sigs[sig_key] = sig_name
-        sig_name = self._closure_sigs[sig_key]
+        sig_name = self._closure_sigs.name_of(sig_key)
 
         # write_idx = 0; loop idx in [0, arr_len).
         instructions.append("i32.const 0")
@@ -1132,10 +1126,7 @@ class CallsArraysMixin:
         else:
             result_part = f" (result {u_wasm})"
         sig_key = f"{param_parts}{result_part}"
-        if sig_key not in self._closure_sigs:
-            sig_name = f"$closure_sig_{len(self._closure_sigs)}"
-            self._closure_sigs[sig_key] = sig_name
-        sig_name = self._closure_sigs[sig_key]
+        sig_name = self._closure_sigs.name_of(sig_key)
 
         # 5. Loop.
         if u_needs_root:
@@ -1444,10 +1435,7 @@ class CallsArraysMixin:
         else:
             result_part = ""
         sig_key = f"{param_parts}{result_part}"
-        if sig_key not in self._closure_sigs:
-            sig_name = f"$closure_sig_{len(self._closure_sigs)}"
-            self._closure_sigs[sig_key] = sig_name
-        sig_name = self._closure_sigs[sig_key]
+        sig_name = self._closure_sigs.name_of(sig_key)
 
         # Loop
         if b_needs_unwind:
@@ -1624,10 +1612,7 @@ class CallsArraysMixin:
             f"(param {wt})" for wt in ["i32"] + t_param_types
         )
         sig_key = f"{param_parts} (result i32)"
-        if sig_key not in self._closure_sigs:
-            sig_name = f"$closure_sig_{len(self._closure_sigs)}"
-            self._closure_sigs[sig_key] = sig_name
-        sig_name = self._closure_sigs[sig_key]
+        sig_name = self._closure_sigs.name_of(sig_key)
 
         ins.append("i32.const 0")
         ins.append(f"local.set {idx}")
@@ -1755,10 +1740,7 @@ class CallsArraysMixin:
             f"(param {wt})" for wt in ["i32"] + t_param_types
         )
         sig_key = f"{param_parts} (result i32)"
-        if sig_key not in self._closure_sigs:
-            sig_name = f"$closure_sig_{len(self._closure_sigs)}"
-            self._closure_sigs[sig_key] = sig_name
-        sig_name = self._closure_sigs[sig_key]
+        sig_name = self._closure_sigs.name_of(sig_key)
 
         ins.append("i32.const 0")
         ins.append(f"local.set {idx}")
@@ -2144,10 +2126,7 @@ class CallsArraysMixin:
             f"(param {wt})" for wt in ["i32"] + t_param_types + t_param_types
         )
         sig_key = f"{param_parts} (result i32)"
-        if sig_key not in self._closure_sigs:
-            sig_name = f"$closure_sig_{len(self._closure_sigs)}"
-            self._closure_sigs[sig_key] = sig_name
-        sig_name = self._closure_sigs[sig_key]
+        sig_name = self._closure_sigs.name_of(sig_key)
 
         t_load2 = self._element_load_op(t_type) if not t_is_pair else None
         t_store2 = self._element_store_op(t_type) if not t_is_pair else None
