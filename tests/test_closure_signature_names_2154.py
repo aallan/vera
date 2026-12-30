@@ -609,6 +609,30 @@ def test_repro_2154_closures_nested_three_deep_compile_and_run() -> None:
     assert pipeline.run(compiled, "f", [3]).value == 7653
 
 
+def test_repro_2154_a_closure_nothing_calls_declares_its_signature() -> None:
+    """The reported program: `f` calls neither of the outer two closures,
+    so the lift alone names the signature of the one that returns one."""
+    compiled = pipeline.compile("""\
+type A = fn(Int -> Int) effects(pure);
+
+type B = fn(Int -> A) effects(pure);
+
+public fn f(@Int -> @Int)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  let @B = fn(@Int -> @A) effects(pure) { fn(@Int -> @Int) effects(pure) { apply_fn(fn(@Int -> @Int) effects(pure) { @Int.0 }, @Int.0) } };
+  @Int.0 + 41
+}
+""")
+    assert compiled.ok, [d.format() for d in compiled.diagnostics]
+    assert set(assert_types_named_once(compiled.wat).values()) == {
+        "(func (param i32) (param i64) (result i32))",
+        "(func (param i32) (param i64) (result i64))"}
+    assert pipeline.run(compiled, "f", [1]).value == 42
+
+
 def test_repro_2154_a_postcondition_s_closure_after_a_nested_body() -> None:
     """The body's lift names signatures after the function's code named its
     own, and the postcondition then names one more."""
