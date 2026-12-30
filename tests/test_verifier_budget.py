@@ -20,10 +20,10 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
+from dataclasses import dataclass
 from itertools import accumulate
 from pathlib import Path
 from types import SimpleNamespace
-from typing import NamedTuple
 
 import pytest
 
@@ -190,7 +190,8 @@ class TestCliFlag:
         assert r.returncode == 0, r.stderr
 
 
-class Question(NamedTuple):
+@dataclass(frozen=True)
+class Question:
     """One question put to a `CallSolver`: the budget in force when it was
     asked, and the numbers its stages gave the solver, in order."""
 
@@ -333,11 +334,12 @@ class TestBudgetReachesTheSolver:
         "}\n"
     )
 
-    def _cold(self, **kwargs) -> None:
-        pipeline.verify(self.SOURCE, **kwargs)
+    def _cold(self, timeout_ms: int | None = None) -> None:
+        verified = pipeline.verify(self.SOURCE, timeout_ms=timeout_ms)
+        assert verified.ran, verified.checked.errors
 
-    def _warm(self, **kwargs) -> None:
-        VerificationSession(**kwargs).verify_source(
+    def _warm(self, timeout_ms: int | None = None) -> None:
+        VerificationSession(timeout_ms=timeout_ms).verify_source(
             self.SOURCE, file="budget_warm.vera")
 
     def test_explicit_argument_reaches_the_solver_cold(self) -> None:
@@ -400,3 +402,16 @@ class TestBudgetReachesTheSolver:
         assert max(len(q.given) for q in timeouts.questions) == len(
             STAGE_SHARES), "no question went through every stage"
         assert timeouts.seen[-1] == budget
+
+    @pytest.mark.parametrize("road", ["cold", "warm"])
+    def test_a_stage_with_no_whole_millisecond_left_is_not_asked(
+        self, road: str,
+    ) -> None:
+        """The solver takes whole milliseconds, and 0 is no limit at all.  So
+        what is left is rounded down, and a stage with less than one left has
+        no attempt: one of a millisecond would pass the budget."""
+        timeouts = Timeouts(spends=True).during(
+            lambda: getattr(self, f"_{road}")(timeout_ms=1))
+        assert timeouts.questions
+        assert all(q.given == [] for q in timeouts.questions)
+        assert set(timeouts.seen) == {1}

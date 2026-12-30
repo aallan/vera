@@ -721,10 +721,11 @@ def test_repro_2107_a_generic_calls_arguments_are_translated_once(
     def cost(depth: int) -> int:
         nonlocal read
         read = 0
-        pipeline.verify(generic(fn(
+        verified = pipeline.verify(generic(fn(
             "kept(@T, @Int -> @Int)", "  @Int.0", requires="@Int.0 > 0"))
             + fn("same(@Int -> @Int)",
                  "  " + "kept(true, " * depth + "@Int.0" + ")" * depth))
+        assert verified.ran, verified.checked.errors
         return read
 
     shallow, deep = cost(5), cost(10)
@@ -820,8 +821,9 @@ def _questions(
         return check(solver, *extra)
 
     monkeypatch.setattr(z3.Solver, "check", recorded)
-    pipeline.verify(program)
+    verified = pipeline.verify(program)
     monkeypatch.undo()
+    assert verified.ran, verified.checked.errors
     return asked
 
 
