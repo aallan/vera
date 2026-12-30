@@ -109,9 +109,6 @@ class ClosureLiftingMixin:
         # Sync forward from the ctx so the worklist sees the correct
         # current id counter; we'll restore on failure.
         self._next_closure_id = ctx._next_closure_id
-        for sig_content, sig_name in ctx._closure_sigs.items():
-            if sig_content not in self._closure_sigs:
-                self._closure_sigs[sig_content] = sig_name
 
         # Accumulate successful lifts in local buffers; commit to
         # module-level state only if the entire worklist succeeds.
@@ -128,8 +125,7 @@ class ClosureLiftingMixin:
         new_closure_fns_wat: list[str] = []
         new_closure_table: list[str] = []
         new_source_map: list[tuple[str, tuple[str, int, int]]] = []
-        new_sigs: list[tuple[str, str]] = []
-        # #1795: every lifted closure's signature, registered or not, which
+        # #1795: every lifted closure's signature, named or not, which
         # the function's record keeps so a type its closures alone use goes
         # with it.
         new_sig_contents: list[str] = []
@@ -228,7 +224,7 @@ class ClosureLiftingMixin:
                     ),
                 ))
 
-            # Register the closure signature for call_indirect
+            # The closure's signature, for call_indirect
             param_wasm: list[str] = ["i32"]  # env param
             for p in anon_fn.params:
                 pwt = self._type_expr_to_wasm_type(p)
@@ -248,18 +244,9 @@ class ClosureLiftingMixin:
                 result_part = ""  # pragma: no cover — Unit closure returns
             sig_content = f"{param_part}{result_part}"
             new_sig_contents.append(sig_content)
-            if sig_content not in self._closure_sigs:
-                # Pre-compute the index outside the f-string so the
-                # whole expression fits on one line — Python 3.11
-                # doesn't support multi-line f-string interpolations
-                # (only 3.12+ does).
-                sig_idx = len(self._closure_sigs) + len(new_sigs)
-                sig_name = f"$closure_sig_{sig_idx}"
-                new_sigs.append((sig_content, sig_name))
 
-            # Bubble up nested closures + any new sigs / IDs the
-            # inner ctx registered while translating this body, each
-            # tagged with THIS closure added to the lift chain (#1234).
+            # Bubble up nested closures, each tagged with THIS closure
+            # added to the lift chain (#1234).
             descendant_ancestry = ancestry | {id(anon_fn)}
             worklist.extend(
                 (inner_fn, inner_caps, inner_id, descendant_ancestry)
@@ -278,9 +265,8 @@ class ClosureLiftingMixin:
             self._closure_table.extend(new_closure_table)
             for fn_name, span_info in new_source_map:
                 self._fn_source_map[fn_name] = span_info
-            for sig_content, sig_name in new_sigs:
-                if sig_content not in self._closure_sigs:
-                    self._closure_sigs[sig_content] = sig_name
+            for sig_content in new_sig_contents:
+                self._closure_sigs.name_of(sig_content)
             self._closure_sigs_used.update(new_sig_contents)
             if new_closure_fns_wat:
                 self._needs_table = True
@@ -373,18 +359,15 @@ class ClosureLiftingMixin:
             adt_tp_counts=getattr(self, "_adt_tp_counts", None),
             adt_tp_param_names=getattr(self, "_adt_tp_param_names", None),
             fn_display_names=self._fn_display_names,
+            closure_sigs=self._closure_sigs,
         )
         # A lifted closure's checks are placed as its enclosing function's
         # are: in a library body, by the library function's name
         # (`OperatorsMixin._at_line`, spec 11.8.5).
         ctx.library_fn = self._library_fn_name()
-        # #514: share the module-level sig dict and closure-ID counter
-        # with the inner ctx so that any new sigs / IDs it registers
-        # get module-unique names (avoids ``$closure_sig_0`` /
+        # #514: start the inner ctx at the module's closure-ID counter, so
+        # that the closures it registers get module-unique names (avoids
         # ``$anon_0`` collisions when nested closures are lifted).
-        # Sigs are by-reference: writes inside the inner ctx land
-        # directly in the module-level dict, no merge needed.
-        ctx._closure_sigs = self._closure_sigs
         ctx._next_closure_id = self._next_closure_id
         fn_ret_types: dict[str, str | None] = {}
         for fn_name, (_, ret_wt) in self._fn_sigs.items():
@@ -1087,8 +1070,6 @@ class ClosureLiftingMixin:
         lines.append("  )")
 
         # #514: bubble inner-ctx state back to the worklist.
-        # ``_closure_sigs`` is the module-level dict (shared by reference
-        # at ctx-construction above), so new sigs are already visible.
         # ``_next_closure_id`` and any inner ``_pending_closures`` need
         # explicit propagation.
         if collect_pending is not None:
