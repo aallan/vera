@@ -18,7 +18,8 @@ that name a signature.  Its programs are generated:
   two;
 - `test_place`: where the nest stands (`PLACES`): a closure another function
   calls, two functions, a generic function with three instances, a
-  precondition and a postcondition;
+  precondition, a postcondition, after a function code generation drops, and
+  beside a closure whose body alone names a signature;
 - `test_mixed`: seeded programs that draw all of these at random.
 
 `FORMS` is held to the built-in registry, so a built-in that takes a
@@ -454,12 +455,40 @@ def _in_a_postcondition(a: Nest, b: Nest) -> tuple[str, list[int]]:
             [b.value(11)])
 
 
+#: A function whose code names a signature nothing else has, and which code
+#: generation then drops (E602), before its closure is lifted.
+_DROPPED = _fn(
+    "gone", "@Unit -> @Int",
+    "let @Int = string_length(apply_fn(fn(@Bool, @Float64 -> @String) effects(pure) "
+    '{ "a" }, true, 1.5)); let @Int = hash(None); @Int.1', vis="public")
+
+
+def _after_a_dropped_function(a: Nest, b: Nest) -> tuple[str, list[int]]:
+    """The dropped function's signature leaves the table, so every later one
+    is renamed, in the text of the functions and of the lifted closures."""
+    program, values = _escaping(a, b)
+    return _DROPPED + program, values
+
+
+def _beside_an_uncreated_closure(a: Nest, b: Nest) -> tuple[str, list[int]]:
+    """A closure's body calls its parameter, whose signature no closure of
+    the program has: the text of the lifted closure alone names it."""
+    held = ("let @TakesUncreated = fn(@Uncreated -> @Int) effects(pure) "
+            f"{{ let @Int = apply_fn(@Uncreated.0, true, 1.5); {a.text()} }}; ")
+    return ("type Uncreated = fn(Bool, Float64 -> Int) effects(pure);\n"
+            "type TakesUncreated = fn(Uncreated -> Int) effects(pure);\n\n"
+            + _fn("f", "@Int -> @Int", held + b.text()) + _main("f(11)"),
+            [b.value(11)])
+
+
 PLACES: dict[str, Callable[[Nest, Nest], tuple[str, list[int]]]] = {
     "escaping": _escaping,
     "two-functions": _in_two_functions,
     "generic": _in_a_generic,
     "precondition": _in_a_precondition,
     "postcondition": _in_a_postcondition,
+    "after-dropped": _after_a_dropped_function,
+    "uncreated": _beside_an_uncreated_closure,
 }
 
 
@@ -469,7 +498,8 @@ def _holds_its_value(program: str, values: Sequence[int]) -> None:
     source = _PREAMBLE + program
     compiled = pipeline.compile(source)
     assert compiled.ok, [d.format() for d in compiled.diagnostics] + [program]
-    assert not compiled.warnings, [d.format() for d in compiled.warnings]
+    assert [d.error_code for d in compiled.warnings] == (
+        ["E602"] if _DROPPED in program else []), [d.format() for d in compiled.warnings]
     assert assert_types_named_once(compiled.wat)
     ran = pipeline.run(compiled)
     assert ran.stdout.split() == [str(v) for v in values], program
@@ -646,16 +676,55 @@ def test_a_function_dropped_before_its_lift_leaves_no_signature() -> None:
     module's table; the module declares the survivor's alone, from 0."""
     survivor = _fn("main", "@Unit -> @Int",
                    "apply_fn(fn(@Int -> @Int) effects(pure) { @Int.0 + 1 }, 41)", vis="public")
-    dropped = _fn(
-        "gone", "@Unit -> @Int",
-        'let @Int = string_length(apply_fn(fn(@Bool, @Float64 -> @String) effects(pure) { "a" }, true, 1.5)); '
-        "let @Int = hash(None); @Int.1", vis="public")
-    compiled = pipeline.compile(dropped + survivor)
+    compiled = pipeline.compile(_DROPPED + survivor)
     assert compiled.ok, [d.format() for d in compiled.diagnostics]
     assert [d.error_code for d in compiled.warnings] == ["E602"]
     assert assert_types_named_once(compiled.wat) == {
         "$closure_sig_0": "(func (param i32) (param i64) (result i64))"}
     assert pipeline.run(compiled).value == 42
+
+
+def test_a_call_in_a_lifted_closure_follows_the_renaming() -> None:
+    """`gone` names the first signature and is dropped, so the survivors'
+    move down by one.  The call of the innermost closure is in the text of a
+    lifted closure, and names the type its signature ends at."""
+    compiled = pipeline.compile(_DROPPED + _THREE_DEEP)
+    assert compiled.ok, [d.format() for d in compiled.diagnostics]
+    declared = assert_types_named_once(compiled.wat)
+    assert set(declared) == {"$closure_sig_0", "$closure_sig_1"}
+    lifted = "".join(re.findall(r"(?ms)^  \(func \$anon_\d+ .*?^  \)$", compiled.wat))
+    [called] = _INDIRECT.findall(lifted)
+    assert declared[called] == "(func (param i32) (param i64) (result i64))"
+    assert pipeline.run(compiled, "f", [3]).value == 7653
+
+
+def test_a_signature_only_a_lifted_closure_s_text_names_is_declared() -> None:
+    """The closure's body calls its parameter, a function of a signature no
+    closure of the program has, so no lift records it."""
+    compiled = pipeline.compile(
+        "type Uncreated = fn(Bool, Float64 -> String) effects(pure);\n"
+        "type Takes = fn(Uncreated -> Int) effects(pure);\n\n"
+        + _fn("f", "@Int -> @Int",
+              "let @Takes = fn(@Uncreated -> @Int) effects(pure) "
+              "{ string_length(apply_fn(@Uncreated.0, true, 1.5)) }; @Int.0 + 41", vis="public"))
+    assert compiled.ok, [d.format() for d in compiled.diagnostics]
+    assert set(assert_types_named_once(compiled.wat).values()) == {
+        "(func (param i32) (param i32) (result i64))",
+        "(func (param i32) (param i32) (param f64) (result i32 i32))"}
+    assert pipeline.run(compiled, "f", [1]).value == 42
+
+
+def test_every_closure_nothing_calls_declares_its_signature() -> None:
+    """Each closure a function lifts, not the first alone."""
+    compiled = pipeline.compile(
+        "type A = fn(Bool -> Int) effects(pure);\ntype B = fn(Float64 -> Int) effects(pure);\n\n"
+        + _fn("f", "@Int -> @Int",
+              "let @A = fn(@Bool -> @Int) effects(pure) { 1 }; "
+              "let @B = fn(@Float64 -> @Int) effects(pure) { 2 }; @Int.0", vis="public"))
+    assert compiled.ok, [d.format() for d in compiled.diagnostics]
+    assert set(assert_types_named_once(compiled.wat).values()) == {
+        "(func (param i32) (param i32) (result i64))",
+        "(func (param i32) (param f64) (result i64))"}
 
 
 def test_two_compiles_share_no_table() -> None:
@@ -716,6 +785,7 @@ def test_two_signatures_under_one_name_are_an_internal_error(
     monkeypatch.setattr(core, "ClosureSignatures", _OneName)
     compiled = pipeline.compile(_THREE_DEEP)
     assert not compiled.ok
+    assert compiled.exports == ["f"]
     [error] = compiled.diagnostics
     assert error.error_code == "E699"
     assert "duplicate type identifier" not in error.description
