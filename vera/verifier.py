@@ -77,6 +77,7 @@ from vera.smt import (
     SmtContext,
     SmtResult,
     SortKind,
+    MODELLED_BASES,
     byte_range,
     evaluation_order,
     resolve_timeout_ms,
@@ -2928,8 +2929,10 @@ class ContractVerifier:
         #746: a refined value satisfies its predicate — for a parameter, the
         matched half of the call-site discharge (R1).  A predicate with a
         sub-expression the solver has no term for states its translatable
-        part, over any base, and the value is then one no refutation may
-        rest on (#1696): sound, never over-assumed.
+        part, and the value is then one no refutation may rest on (#1696):
+        sound, never over-assumed.  A predicate over a base the solver does
+        not model is asked of a refutation alone (#2158).  Which is which,
+        for every base, is `SmtContext._type_facts`'s to say.
 
         #1430: and the refinements written INSIDE the type — an
         `Array<PosInt>` element, an ADT payload — under the same R1 licence.
@@ -2977,11 +2980,12 @@ class ContractVerifier:
         head of :py:meth:`_type_invariant`'s walk.  A guard's facts stand
         under an implication, not as premises of their own, so they are
         built with *standing* False: the same facts, no element tagged for
-        the premise screen."""
+        the premise screen, and no predicate that only a refutation is asked
+        (`SmtContext._type_facts`), as neither proof rests on one."""
         nested, _ = self._nested_refinement_facts(smt, ty, term)
         ranges: set[int] = set()
         return ParameterPremise(
-            head=smt.head_facts(term, ty),
+            head=smt.head_facts(term, ty, standing=standing),
             nested=list(nested),
             invariant=list(self._type_invariant(
                 smt, ty, term, standing=standing, ranges=ranges)),
@@ -5603,10 +5607,10 @@ class ContractVerifier:
                     self._warning(
                         contract,
                         f"Cannot statically verify postcondition in "
-                        f"'{decl.name}'. The function body holds a "
-                        f"value the verifier cannot translate, which it "
-                        f"models as a stand-in, and the postcondition "
-                        f"depends on it. Contract will be checked at runtime.",
+                        f"'{decl.name}'. It depends on a value the verifier "
+                        f"cannot translate, which it models as a stand-in, or "
+                        f"on what a Byte's type states, which no proof is "
+                        f"told. Contract will be checked at runtime.",
                         rationale="An expression outside the decidable "
                                   "fragment (an effect operation's result, "
                                   "a closure applied, a generic call) is "
@@ -5614,8 +5618,9 @@ class ContractVerifier:
                                   "its type's facts, so a postcondition that "
                                   "depends on it can be neither proven "
                                   "nor refuted statically.  Nor can one that "
-                                  "only a Byte outside 0 to 255 breaks, since "
-                                  "no proof is told that range.",
+                                  "only a Byte outside its type breaks, since "
+                                  "no proof is told its range of 0 to 255 or "
+                                  "its refinement.",
                         spec_ref='Chapter 6, Section 6.8 "Summary of Verification Tiers"',
                         error_code="E522",
                         tier=3,
@@ -13412,8 +13417,8 @@ class ContractVerifier:
         if status == "opaque":
             return (
                 "the only countermodel ran over an opaque stand-in for a "
-                "value the verifier cannot translate, which refutes nothing "
-                "the program produces"
+                "value the verifier cannot translate, or over a Byte outside "
+                "its type, which refutes nothing the program produces"
             )
         if status == "unknown":
             return f"the solver returned no decision on {subject}"
@@ -16879,7 +16884,9 @@ class ContractVerifier:
                 d.call_node,
                 f"Cannot statically verify the precondition of "
                 f"'{d.callee_name}' at this call site in '{decl.name}'. "
-                f"The call uses constructs outside the decidable fragment. "
+                f"The call uses constructs outside the decidable fragment, "
+                f"or depends on what a Byte's type states, which no proof is "
+                f"told. "
                 f"The precondition will be checked at runtime.",
                 rationale="An argument or the callee's precondition contains "
                           "constructs that cannot be translated to SMT (e.g. "
@@ -16894,9 +16901,9 @@ class ContractVerifier:
                           "(an effect operation's result, or a let, "
                           "destructure or match binder whose value does not "
                           "translate), and the precondition holds for some "
-                          "value it could take; or only a Byte outside 0 to "
-                          "255 breaks the precondition, and no proof is told "
-                          "that range.",
+                          "value it could take; or only a Byte outside its "
+                          "type breaks the precondition, and no proof is told "
+                          "its range of 0 to 255 or its refinement.",
                 spec_ref='Chapter 6, Section 6.8 "Summary of Verification Tiers"',
                 error_code="E532",
                 tier=3,
@@ -17137,16 +17144,11 @@ class ContractVerifier:
         For ``{ @Int | @Int.0 > 0 }`` the predicate's ``SlotRef`` is
         ``("Int", 0)`` — the *base* primitive's name, not the alias.  So the
         binder is substituted by pushing the refined value under this name.
-        Returns None for a non-primitive base, OR a primitive the verifier
-        does not model here: only ``Int`` / ``Nat`` / ``Bool`` / ``Float64`` /
-        ``String`` have an SMT sort and (for ``Nat``) a base invariant.  A
-        ``Byte`` / ``Unit`` base would otherwise translate WITHOUT its base
-        semantics (``Byte``'s ``0..255`` range is never asserted), yielding a
-        wrong Tier-1 / false E505 instead of the documented Tier-3 / E506
-        fallback (CR db24433) — so those return None and fall to Tier 3.
+        Returns None for a non-primitive base, OR a primitive outside
+        `MODELLED_BASES`, whose narrowing is Tier 3 (E506; spec §2.6.4,
+        cause 2).
         """
-        if isinstance(base, PrimitiveType) and base in (
-                INT, NAT, BOOL, FLOAT64, STRING):
+        if isinstance(base, PrimitiveType) and base in MODELLED_BASES:
             return base.name
         return None
 

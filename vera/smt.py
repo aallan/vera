@@ -1448,13 +1448,13 @@ BOOL_OPS: set[ast.BinOp] = {ast.BinOp.AND, ast.BinOp.OR, ast.BinOp.IMPLIES}
 #: the condition (`SmtContext.stated`).
 _UNSTATED = "_unstated_condition_"
 
-#: The primitive bases whose refinement predicates the solver may state over
-#: a term: each has an SMT sort and the base's own semantics (`Nat`'s `>= 0`
-#: is stated beside the predicate).  A `Byte`'s arithmetic wraps at 256 and
-#: a `Unit` has one value, neither of which the `Int` sort carries, so a
-#: predicate over them stated as written would be a different fact (CR
-#: db24433); a data type or container base is modelled by its sort.
-_MODELLED_BASES: tuple[PrimitiveType, ...] = (INT, NAT, BOOL, FLOAT64, STRING)
+#: The primitive bases whose refinement predicates a proof is told, and a
+#: narrowing into which is asked of the solver (spec §2.6.4, cause 2): the one
+#: list of them, which `ContractVerifier._base_slot_name` reads too.  A data
+#: type or container base is modelled by its sort.  A predicate over another
+#: base (`Byte`, `Unit`) is asked of a refutation alone
+#: (`SmtContext._type_facts`).
+MODELLED_BASES: tuple[PrimitiveType, ...] = (INT, NAT, BOOL, FLOAT64, STRING)
 
 
 def byte_range(term: z3.ExprRef) -> list[z3.BoolRef]:
@@ -2749,7 +2749,9 @@ class SmtContext:
         or refuted alike.  A fact learned there holds only where the Boolean
         does, which outside the branch nothing says, so it proves nothing
         there.  Nor may a refutation rest on the branch's not being entered:
-        `_attempt_refutation` asks it with every one of these true."""
+        `_attempt_refutation` asks it with every one of these true.  A
+        refinement's predicate that no proof is told is held under one for
+        the same reason (`_type_facts`)."""
         if condition is not None:
             return condition
         self._fresh_counter += 1
@@ -5030,7 +5032,7 @@ class SmtContext:
         # the literal of the value its record holds, which is the one code
         # generation writes (#2158, #797).
         constant = constant_value(call.name)
-        if constant is not None and not call.args:
+        if constant is not None:
             return z3.FPVal(constant, _FLOAT64_SORT)
 
         # Built-in: float_clamp(v, lo, hi) → f64.min(f64.max(v, lo), hi) (#807).
@@ -6707,7 +6709,9 @@ class SmtContext:
                 return self._get_collection_sort(kind, tuple(element_sorts))
         return self._vera_type_to_z3_sort(ty)
 
-    def _type_facts(self, term: z3.ExprRef, ty: Type) -> list[z3.ExprRef]:
+    def _type_facts(
+        self, term: z3.ExprRef, ty: Type, *, standing: bool = True,
+    ) -> list[z3.ExprRef]:
         """What *ty* states about a value *term* of it (#1696, R2): `Nat`'s
         `>= 0`, and each predicate of a refinement chain translated over
         *term*, whatever the base.
@@ -6721,18 +6725,26 @@ class SmtContext:
         so the translatable part of the predicate is what is stated: an
         assumption, never an obligation, so a part the solver cannot read is
         a weaker fact and not a wrong one.
+
+        A predicate over a base outside `MODELLED_BASES` is stated under a
+        Boolean nothing states (`stated`), as is all that is learned in
+        translating it.  A proof is told nothing by it.  A refutation holds
+        the Boolean true, so its value of *term* is one the type holds
+        (#2158, spec §6.4.2).  Without *standing* the facts are a call's
+        guard on an argument (`ContractVerifier._parameter_premise`), which
+        asks for no such predicate, the callee's proof having used none.
         """
         facts = self._base_facts(term, ty)
         chain = naming.refined_type_chain(ty)
         if chain is None:
             return facts
         chain_base, predicates = chain
+        held: list[z3.ExprRef] = []
         if not (isinstance(chain_base, AdtType)
-                or chain_base in _MODELLED_BASES):
-            # A base the solver does not model (`Byte`, `Unit`): its
-            # predicate stated as written would be a different fact
-            # (`_MODELLED_BASES`), so the value carries its base alone.
-            return facts
+                or chain_base in MODELLED_BASES):
+            if not standing:
+                return facts
+            held = [self.stated(None)]
         for predicate in predicates:
             inner_env = SlotEnv()
             if isinstance(chain_base, PrimitiveType):
@@ -6740,9 +6752,10 @@ class SmtContext:
             binder = naming.predicate_binder_key(predicate, self._alias_env)
             if binder is not None:
                 inner_env = inner_env.push(binder, term)
-            fact = self.translate_expr(predicate, inner_env)
+            with self._supposing(held):
+                fact = self.translate_expr(predicate, inner_env)
             if fact is not None and fact.sort() == z3.BoolSort():
-                facts.append(fact)
+                facts.append(z3.Implies(held[0], fact) if held else fact)
         return facts
 
     def _base_facts(self, term: z3.ExprRef, ty: Type) -> list[z3.ExprRef]:
@@ -6752,11 +6765,14 @@ class SmtContext:
             return [term >= 0]
         return []
 
-    def head_facts(self, term: z3.ExprRef, ty: Type) -> list[z3.ExprRef]:
+    def head_facts(
+        self, term: z3.ExprRef, ty: Type, *, standing: bool = True,
+    ) -> list[z3.ExprRef]:
         """A value *term* DECLARED at *ty*: its head refinement's predicates
         over *term*, whatever the base (#1696, R2), as the verifier states
-        its base's `>= 0`.  An unrefined value carries nothing here."""
-        return (self._type_facts(term, ty)
+        its base's `>= 0`.  An unrefined value carries nothing here.
+        *standing* is `_type_facts`'s."""
+        return (self._type_facts(term, ty, standing=standing)
                 if isinstance(ty, RefinedType) else [])
 
     def declared_facts(
