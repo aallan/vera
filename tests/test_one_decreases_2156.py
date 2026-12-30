@@ -623,6 +623,9 @@ KINDS = frozenset(ast.Contract.__subclasses__())
 _DEFINITIONS = (pyast.FunctionDef, pyast.AsyncFunctionDef)
 _FOR = (pyast.For, pyast.AsyncFor)
 
+#: Python 3.11 has no `type` statement.
+_TYPE_ALIAS = getattr(pyast, "TypeAlias", pyast.Pass)
+
 #: By the text of the expression tested, the kinds a test has ruled out.
 Ruled = dict[str, frozenset[type]]
 
@@ -643,6 +646,32 @@ def _kinds_of(node: pyast.expr) -> frozenset[type] | None:
     covered = [_kinds_of(part) for part in parts]
     return (None if None in covered
             else frozenset().union(*(c for c in covered if c is not None)))
+
+
+def _tells_kinds_apart(pattern: pyast.AST) -> bool:
+    """Whether a class or a value pattern names some kinds of clause and not
+    the others.  A base of them all (`ast.Node`) tells none apart, and nor
+    does a class that is no kind of clause."""
+    named = (pattern.cls if isinstance(pattern, pyast.MatchClass)
+             else pattern.value if isinstance(pattern, pyast.MatchValue)
+             else None)
+    return named is not None and _kinds_of(named) not in (
+        None, frozenset(), KINDS)
+
+
+def _always_matches(pattern: pyast.pattern) -> bool:
+    if isinstance(pattern, pyast.MatchAs):
+        return pattern.pattern is None or _always_matches(pattern.pattern)
+    return (isinstance(pattern, pyast.MatchOr)
+            and any(map(_always_matches, pattern.patterns)))
+
+
+def _bound(pattern: pyast.pattern) -> set[str | None]:
+    """The names *pattern* gives a value."""
+    return {part.rest if isinstance(part, pyast.MatchMapping) else part.name
+            for part in pyast.walk(pattern)
+            if isinstance(part, (pyast.MatchAs, pyast.MatchStar,
+                                 pyast.MatchMapping))}
 
 
 def _either(paths: list[Ruled | None]) -> Ruled | None:
@@ -762,12 +791,16 @@ class _Eliminations:
             self._value(child, ruled)
 
     @staticmethod
-    def _without(ruled: Ruled, *targets: pyast.expr) -> Ruled:
-        """*ruled* once each of *targets* holds another value."""
-        names = {n.id for target in targets for n in pyast.walk(target)
-                 if isinstance(n, pyast.Name)}
+    def _forget(ruled: Ruled, names: set[str | None]) -> Ruled:
+        """*ruled* once each of *names* holds another value."""
         return {name: kinds for name, kinds in ruled.items()
                 if name.split(".")[0] not in names}
+
+    def _without(self, ruled: Ruled, *targets: pyast.expr) -> Ruled:
+        """*ruled* once each of *targets* holds another value."""
+        return self._forget(ruled, {
+            n.id for target in targets for n in pyast.walk(target)
+            if isinstance(n, pyast.Name)})
 
     # -- statements -----------------------------------------------------
 
@@ -795,7 +828,26 @@ class _Eliminations:
             return self._block(node.orelse, _either([ruled, after]))
         if isinstance(node, (pyast.With, pyast.AsyncWith)):
             return self._block(node.body, ruled)
-        if isinstance(node, pyast.Try):
+        if isinstance(node, pyast.Match):
+            self._value(node.subject, ruled)
+            bodies: list[Ruled | None] = []
+            for case in node.cases:
+                assert not any(
+                    map(_tells_kinds_apart, pyast.walk(case.pattern))), (
+                    "a `match` over clause kinds needs a reading: add one to "
+                    "_Eliminations._statement")
+                holds = self._forget(ruled, _bound(case.pattern))
+                fails = None
+                if case.guard is not None:
+                    holds, fails = self._test(case.guard, holds)
+                bodies.append(self._block(case.body, holds))
+                if not _always_matches(case.pattern):
+                    fails = _either([fails, ruled])
+                if fails is None:
+                    return _either(bodies)  # Python allows no case after it
+                ruled = fails
+            return _either([*bodies, ruled])
+        if isinstance(node, (pyast.Try, pyast.TryStar)):
             tried = self._block([*node.body, *node.orelse], ruled)
             ends = [tried, *(self._block(h.body, ruled)
                              for h in node.handlers)]
@@ -808,7 +860,7 @@ class _Eliminations:
         if isinstance(node, (pyast.Raise, pyast.Continue, pyast.Break)):
             return None
         if isinstance(node, (pyast.Pass, pyast.Import, pyast.ImportFrom,
-                             pyast.Global, pyast.Nonlocal)):
+                             pyast.Global, pyast.Nonlocal, _TYPE_ALIAS)):
             return ruled
         if isinstance(node, pyast.Return):
             if node.value is not None:
@@ -816,7 +868,8 @@ class _Eliminations:
             return None
         assert isinstance(node, (pyast.Expr, pyast.Assign, pyast.AnnAssign,
                                  pyast.AugAssign, pyast.Delete)), (
-            f"the scan has no reading of a {type(node).__name__} statement")
+            f"the scan has no reading of a {type(node).__name__} statement: "
+            "add one to _Eliminations._statement")
         if not (isinstance(node, pyast.Expr)
                 and isinstance(node.value, pyast.Constant)):
             self._acts(node, ruled)
@@ -894,6 +947,44 @@ _REACHES = {
         def kind(c):
             return "clause" if isinstance(c, ast.Requires) else "measure"
         """,
+    "a match in an else": """
+        def read(decl):
+            for c in decl.contracts:
+                if isinstance(c, (ast.Requires, ast.Ensures)):
+                    predicates.append(c)
+                else:
+                    match c.expr:
+                        case ast.BoolLit():
+                            measures.append(c)
+        """,
+    "a guard": """
+        def read(decl):
+            for c in decl.contracts:
+                match c.expr:
+                    case ast.BoolLit() if not isinstance(
+                            c, (ast.Requires, ast.Ensures)):
+                        measures.append(c)
+        """,
+    "the case after a guard": """
+        def read(decl):
+            for c in decl.contracts:
+                match c:
+                    case _ if isinstance(c, (ast.Requires, ast.Ensures)):
+                        predicates.append(c)
+                    case _:
+                        measures.append(c)
+        """,
+    "what a match that always leaves lets past": """
+        def read(decl):
+            for c in decl.contracts:
+                if isinstance(c, ast.Requires):
+                    match c.expr:
+                        case ast.BoolLit():
+                            continue
+                        case (None | _) as other:
+                            continue
+                record(c)
+        """,
 }
 
 #: Code beside those that is right.
@@ -966,6 +1057,93 @@ _STANDS = {
                     count()
                 walk(c)
         """,
+    "a match with nothing ruled out": """
+        def read(decl, level):
+            for c in decl.contracts:
+                match c:
+                    case ast.Contract(expr=ast.BoolLit()) | ast.Node():
+                        record(c)
+                    case str() | 1 | level.HIGH:
+                        record(c)
+                    case _:
+                        record(c)
+        """,
+    "a match that may match nothing": """
+        def read(decl):
+            for c in decl.contracts:
+                if isinstance(c, ast.Requires):
+                    match c.expr:
+                        case ast.BoolLit():
+                            continue
+                record(c)
+        """,
+    "a match that gives the name another value": """
+        def read(decl):
+            for c in decl.contracts:
+                if isinstance(c, ast.Requires):
+                    continue
+                match following(decl):
+                    case {"next": 1, **c}:
+                        record(c)
+                    case [1, *c]:
+                        record(c)
+                    case c:
+                        record(c)
+        """,
+}
+
+#: A `match` that tells the kinds of clause apart, which the scan refuses.
+_NEEDS_A_READING = {
+    "a class pattern": """
+        def read(decl):
+            for c in decl.contracts:
+                match c:
+                    case ast.Requires():
+                        predicates.append(c)
+                    case _:
+                        measures.append(c)
+        """,
+    "a value pattern": """
+        def read(decl):
+            for c in decl.contracts:
+                match type(c):
+                    case ast.Requires | ast.Ensures:
+                        predicates.append(c)
+                    case _:
+                        measures.append(c)
+        """,
+}
+
+#: One statement of each form Python has.
+_FORMS = {
+    "AnnAssign": "n: int = 1",
+    "Assert": "assert n",
+    "Assign": "n = 1",
+    "AsyncFor": "async for n in m: pass",
+    "AsyncFunctionDef": "async def f(): pass",
+    "AsyncWith": "async with m: pass",
+    "AugAssign": "n += 1",
+    "Break": "break",
+    "ClassDef": "class C: pass",
+    "Continue": "continue",
+    "Delete": "del n",
+    "Expr": "f(n)",
+    "For": "for n in m: pass",
+    "FunctionDef": "def f(): pass",
+    "Global": "global n",
+    "If": "if n: pass",
+    "Import": "import m",
+    "ImportFrom": "from m import n",
+    "Match": "match n:\n case 1: pass",
+    "Nonlocal": "nonlocal n",
+    "Pass": "pass",
+    "Raise": "raise n",
+    "Return": "return n",
+    "Try": "try: pass\nexcept E: pass",
+    "TryStar": "try: pass\nexcept* E: pass",
+    "TypeAlias": "type T = int",
+    "While": "while n: pass",
+    "With": "with m: pass",
 }
 
 
@@ -976,3 +1154,25 @@ def test_the_elimination_scan_tells_the_two_apart() -> None:
 
     assert seen(_REACHES) == dict.fromkeys(_REACHES, True)
     assert seen(_STANDS) == dict.fromkeys(_STANDS, False)
+    for name, code in _NEEDS_A_READING.items():
+        with pytest.raises(AssertionError, match=(
+                "a `match` over clause kinds needs a reading.*"
+                r"_Eliminations\._statement")):
+            seen({name: code})
+
+
+def test_the_elimination_scan_reads_every_form_of_statement() -> None:
+    """A form of statement this Python has and the scan does not read fails
+    here, and not on the first change that writes one in `vera/`."""
+    scan = _Eliminations(pyast.parse("def f(): pass").body[0])
+    unread: list[str] = []
+    for form in pyast.stmt.__subclasses__():
+        try:
+            (node,) = pyast.parse(_FORMS[form.__name__]).body
+            assert type(node) is form
+            scan._statement(node, {})
+        except (KeyError, AssertionError):
+            unread.append(form.__name__)
+    assert unread == [], (
+        "add a reading of each to _Eliminations._statement, and one of each "
+        "to _FORMS")
