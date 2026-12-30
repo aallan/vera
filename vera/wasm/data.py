@@ -9,7 +9,7 @@ from collections.abc import Callable
 from vera import ast, naming, narrowing
 from vera.obligations.table import Row
 from vera.skip import CodegenInvariantError, CodegenSkip
-from vera.types import contains_typevar, value_type_name
+from vera.types import NEVER_REPRESENTATION, contains_typevar, value_type_name
 from vera.wasm.helpers import (
     WasmSlotEnv,
     bind_slot_value_from_field,
@@ -17,6 +17,7 @@ from vera.wasm.helpers import (
     constructed_size,
     field_layout,
     gc_shadow_push,
+    holds_no_word,
 )
 
 if TYPE_CHECKING:
@@ -618,10 +619,11 @@ class DataMixin:
             # under its arguments, which its spelling has no width for.
             declared = self._type_of(te)
             wt = self._declared_width(te)
-            # Zero-size bindings (Unit, transparent Future<Unit>, …): no WASM
-            # representation — bind nothing and advance no offset, exactly like
-            # a zero-size constructor field (#1031).
-            if wt == "unit":
+            # Zero-size bindings (Unit, transparent Future<Unit>, …) and a
+            # `Never`'s: no WASM representation — bind nothing and advance no
+            # offset, exactly like a zero-size constructor field (#1031).
+            if holds_no_word(wt):
+                self._refuse_guarded_never_binder(te, wt)
                 continue
             # Pair types (String, Array<T>): two consecutive i32 locals
             if wt == "i32_pair":
@@ -1356,10 +1358,11 @@ class DataMixin:
                     )
                 declared = self._type_of(sub_pat.type_expr)
                 wt = self._declared_width(sub_pat.type_expr)
-                # Zero-size bindings (Unit, transparent Future<Unit>, …): no
-                # WASM representation — skip extraction, advance no offset
-                # (#1031).
-                if wt == "unit":
+                # Zero-size bindings (Unit, transparent Future<Unit>, …) and a
+                # `Never`'s: no WASM representation — skip extraction,
+                # advance no offset (#1031).
+                if holds_no_word(wt):
+                    self._refuse_guarded_never_binder(sub_pat, wt)
                     continue
                 # Pair types (String, Array<T>): two consecutive i32 locals
                 if wt == "i32_pair":
@@ -1528,6 +1531,20 @@ class DataMixin:
 
         return (instrs, new_env)
 
+    def _refuse_guarded_never_binder(
+        self, binder: ast.Node, wt: str | None,
+    ) -> None:
+        """Refuse a pattern's binder of a refinement of `Never` whose row the
+        obligation table holds checked at run time (#1909): there is no value
+        to check, and a module without the check would leave the claim with
+        nothing behind it (E541)."""
+        if (wt == NEVER_REPRESENTATION
+                and self._checked(self._row(binder, "refine_bind"))):
+            raise CodegenSkip(
+                binder,
+                "a refinement of Never bound by a pattern has no value to "
+                "check at run time")
+
     # -----------------------------------------------------------------
     # Nested pattern helpers
     # -----------------------------------------------------------------
@@ -1551,7 +1568,7 @@ class DataMixin:
             if isinstance(sp, ast.WildcardPattern):
                 continue
             if (isinstance(sp, ast.BindingPattern)
-                    and self._declared_width(sp.type_expr) == "unit"):
+                    and holds_no_word(self._declared_width(sp.type_expr))):
                 continue
             return True
         return False
@@ -1888,6 +1905,16 @@ class DataMixin:
                 expr,
                 "could not infer array literal element type",
             )
+        if self._is_never_argument(expr, 0):
+            # #1909: every element is an expression of type `Never`.  The
+            # first one evaluated does not complete, so no array is built.
+            elements: list[str] = []
+            for elem in expr.elements:
+                code = self.translate_expr(elem, env)
+                if code is None:
+                    return None
+                elements.extend(code)
+            return elements
         elem_size = self._element_mem_size(elem_type)
         if elem_size is None:
             raise CodegenSkip(
@@ -2014,8 +2041,9 @@ class DataMixin:
                 "§8.4.1), so a type spelled like a container here may be "
                 "that declaration",
             )
-        # The element type is the index expression's own checked type.
-        elem_type = self._type_name_of(expr)
+        # The element type is the index expression's own checked type; the
+        # collection's gives a `Never` element its slot's name (#1909).
+        elem_type = self._slot_name_of(self._type_of(expr))
         if elem_type is None:
             raise CodegenSkip(
                 expr,

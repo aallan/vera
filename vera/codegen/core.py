@@ -53,7 +53,7 @@ from vera.trap_registry import (
 )
 from vera.wasm import StringPool
 from vera.wasm.closures import CLOSURE_INDEX_RE
-from vera.types import FunctionType
+from vera.types import NEVER_REPRESENTATION, FunctionType
 from vera.wasm.helpers import StateCell
 from vera.wasm.inference import _N
 from vera.codegen.modules import CrossModuleMixin
@@ -179,10 +179,8 @@ _PRELUDE_DECL_BASE = -(1 << 20)
 # The WAT width of each `vera.types.PRIMITIVES` member — one entry per key of
 # that registry, which `tests/test_name_resolution_spine_1316.py` asserts
 # directly, since the spine answers PRIMITIVE for every one of them and this
-# table is where the width is stated.  `Never` is the one
-# primitive with no representation — no value of it exists, so a parameter or
-# return of that type has no word to occupy and the compilability check refuses
-# it, exactly as it did before the spine (#1309) routed primitives here.
+# table is where the width is stated.  `Never`'s entry is no width: it is the
+# one answer `vera.types.NEVER_REPRESENTATION` states.
 _PRIMITIVE_WASM_TYPES: dict[str, str | None] = {
     "Int": "i64",
     "Nat": "i64",
@@ -191,7 +189,7 @@ _PRIMITIVE_WASM_TYPES: dict[str, str | None] = {
     "Byte": "i32",
     "Unit": None,
     "String": "i32_pair",
-    "Never": "unsupported",
+    "Never": NEVER_REPRESENTATION,
 }
 
 
@@ -2960,7 +2958,8 @@ class CodeGenerator(
     def _type_expr_to_wasm_type(self, te: ast.TypeExpr) -> str | None:
         """Map a Vera TypeExpr to a WAT type string.
 
-        Returns None for Unit, "unsupported" for non-compilable types,
+        Returns None for Unit, `NEVER_REPRESENTATION` for Never,
+        "unsupported" for non-compilable types,
         "i32_pair" for types represented as (i32, i32) pairs (String, Array).
 
         The BRANCH ORDER is the checker's, not a convenience ordering
@@ -2995,8 +2994,7 @@ class CodeGenerator(
 
         Only the PRIMITIVES stay ahead of both shadows, because that is where
         the checker puts them: ``type Bool = Int;`` leaves ``@Bool`` a Bool on
-        both sides.  ``Never`` is the one primitive with no representation —
-        no value of it exists — so it is ``"unsupported"`` rather than a width.
+        both sides.
 
         A type expression the check typed as a function type is the closure
         pointer, i32, whatever it is written as (#1783).  A clone spells its

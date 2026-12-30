@@ -280,6 +280,11 @@ class OperatorsMixin:
         # member of its equivalence class happened to be spelled the way
         # this reference was.  Nested composite type arguments stay fully
         # qualified (#914 finding 2).
+        if self._holds_nothing(ref) == "never":
+            # #1909: a binding of type `Never` has no local and no value, so
+            # the reference is code that does not complete, which
+            # `translate_expr` ends (`WasmContext._end_never`).
+            return []
         type_name = naming.slot_ref_key(ref, self._alias_env)
         local_idx = env.resolve(type_name, ref.index)
         if local_idx is None:
@@ -1888,8 +1893,10 @@ class OperatorsMixin:
     # Result references (postconditions)
     # -----------------------------------------------------------------
 
-    def _translate_result_ref(self) -> list[str] | None:
+    def _translate_result_ref(self, ref: ast.ResultRef) -> list[str] | None:
         """Translate @T.result to local.get of the result temp."""
+        if self._holds_nothing(ref) == "never":
+            return []  # as a slot's (`_translate_slot_ref`)
         if self._result_local is not None:
             return [f"local.get {self._result_local}"]
         raise CodegenInvariantError(  # pragma: no cover

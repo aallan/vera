@@ -472,8 +472,8 @@ class TestYieldsNoValue:
 class TestWasmRepresentation:
     """What `wasm_representation` answers, the facts its docstring states
     (#1612): a primitive's width, a refinement's as its base's, a closure
-    pointer for a function type, and "unsupported" for `Byte`, `Never`,
-    every data type (`Array` included) and a type variable.  The fresh
+    pointer for a function type, `NEVER_REPRESENTATION` for `Never` (#1909),
+    and "unsupported" for `Byte`, every data type (`Array` included) and a type variable.  The fresh
     `PrimitiveType("Int")` is no singleton, and the singletons are compared
     by identity, so it reads as unsupported."""
 
@@ -482,7 +482,9 @@ class TestWasmRepresentation:
     CASES = (
         (INT, "i64"), (NAT, "i64"), (vt.FLOAT64, "f64"), (BOOL, "i32"),
         (STRING, "i32_pair"), (vt.UNIT, None), (vt.BYTE, "unsupported"),
-        (NEVER, "unsupported"), (vt.PrimitiveType("Int"), "unsupported"),
+        (NEVER, vt.NEVER_REPRESENTATION),
+        (RefinedType(NEVER, _DUMMY_PRED), vt.NEVER_REPRESENTATION),
+        (vt.PrimitiveType("Int"), "unsupported"),
         (AdtType("Array", (INT,)), "unsupported"),
         (AdtType("Option", (INT,)), "unsupported"),
         (AdtType("Future", (INT,)), "unsupported"),

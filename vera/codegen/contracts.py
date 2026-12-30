@@ -201,7 +201,8 @@ class ContractsMixin:
                 error_code="E618",
             )
             return None
-        if self._type_expr_to_wasm_type(parts.base) is None:
+        if not self._type_expr_to_wasm_type(parts.base):
+            # A base of type `Never` has no value for a predicate to judge.
             # A zero-size / erased base — `@Unit`, or a `Future`
             # transparently wrapping one (`Future<Unit>`; #841/#943):
             # there is no WASM local to load into a boundary predicate
@@ -451,7 +452,7 @@ class ContractsMixin:
                 return []
             predicate, base_name = parts
             load_wt = self._type_expr_to_wasm_type(elem_te)
-            if load_wt is None or load_wt == "i32_pair":
+            if not load_wt or load_wt == "i32_pair":
                 return []
             resolved = self._resolve_type_alias(elem_te)
             if isinstance(resolved, ast.RefinementType):
@@ -654,8 +655,9 @@ class ContractsMixin:
         offset = 4  # after the tag (i32, 4 bytes) — as construction lays it out
         for index, comp_te in enumerate(node.type_args or ()):  # non-empty
             wt = self._type_expr_to_wasm_type(comp_te)
-            if wt is None or wt == "unsupported":
+            if not wt or wt == "unsupported":
                 # @Unit component: zero-size, occupies no slot and is erased —
+                # and a `Never` one is in no tuple that exists —
                 # no value to guard and no offset advance (matching how
                 # construction / extraction skip a Unit field).
                 continue
@@ -1088,7 +1090,7 @@ class ContractsMixin:
 
         instrs: list[str] = []
 
-        if ret_wt is not None:
+        if ret_wt:
             # Function returns a value — save it to a temp local
             result_local = ctx.alloc_local(ret_wt)
             ctx.set_result_local(result_local)
@@ -1154,7 +1156,7 @@ class ContractsMixin:
             # Push result back
             instrs.append(f"local.get {result_local}")
         else:
-            # Unit return — no result to save, just check
+            # A `Unit` or `Never` return has no result to save: just check
             for ensures in ensures_clauses:
                 cond_instrs = ctx.translate_expr(ensures.expr, env)
                 if cond_instrs is None:
@@ -1625,8 +1627,8 @@ class ContractsMixin:
             wt = self._type_expr_to_wasm_type(param_te)
             if wt == "unsupported":
                 return None
-            if wt is None:
-                continue  # Unit — no operand-stack slot, no binder
+            if not wt:
+                continue  # Unit or Never — no operand-stack slot, no binder
             if wt == "i32_pair":
                 ptr_l = ctx.alloc_local("i32")
                 len_l = ctx.alloc_local("i32")

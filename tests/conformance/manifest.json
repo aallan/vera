@@ -297,6 +297,37 @@
     ]
   },
   {
+    "id": "ch02_never_declared",
+    "file": "ch02_never_declared.vera",
+    "chapter": 2,
+    "title": "A function declared to return Never",
+    "level": "run",
+    "spec_ref": "Section 2.2",
+    "expected_stdout": "7\nnot positive\nlet\nargument!\n",
+    "expected_exit": 0,
+    "features": [
+      "never",
+      "exn_handler",
+      "let"
+    ]
+  },
+  {
+    "id": "ch02_never_type_argument",
+    "file": "ch02_never_type_argument.vera",
+    "chapter": 2,
+    "title": "Never as a type argument",
+    "level": "run",
+    "spec_ref": "Section 2.2",
+    "expected_stdout": "identity\nok 12\nlength 0\n",
+    "expected_exit": 0,
+    "features": [
+      "never",
+      "generics",
+      "array_map",
+      "result"
+    ]
+  },
+  {
     "id": "ch02_generic_over_param_adt",
     "file": "ch02_generic_over_param_adt.vera",
     "chapter": 2,

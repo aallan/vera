@@ -52,6 +52,7 @@ from vera.runtime.random import register_random
 from vera.envflags import flag_enabled
 from vera.runtime.output import LiveOutput
 from vera.runtime.text import safe_utf8_decode
+from vera.types import NEVER_REPRESENTATION
 from vera.runtime.traps import (
     WasmTrapError as WasmTrapError,  # re-export: part of execute()'s contract
 )
@@ -1180,6 +1181,14 @@ def execute(
     # What the function is called with: `call_export` builds each argument
     # that lives in the module's heap, and roots it, when it makes the call.
     call_args: Sequence[HostArgument] = args or []
+
+    if NEVER_REPRESENTATION in result.fn_param_types.get(fn_name or "", []):
+        # #1909: the function's signature declares no such parameter, so a
+        # call would enter the body, which no caller can reach.
+        raise ArgumentRefusal(
+            f"Function '{fn_name}' takes a parameter of type Never, which "
+            "has no value, so nothing can call it."
+        )
 
     # Type-aware parsing of CLI raw string arguments
     if raw_args is not None:

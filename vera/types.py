@@ -741,15 +741,32 @@ def may_not_return(row: EffectRowType) -> bool:
         or any(e.name in _MAY_NOT_RETURN for e in row.effects))
 
 
+#: What code generation does with `Never` (#1909), an answer of its own beside
+#: the widths: no value of `Never` exists, so an expression of that type does
+#: not complete and the code after it is not reached, and nothing of type
+#: `Never` is ever stored, passed or returned, so no position needs a word for
+#: it.  A parameter, a result, a local, a capture or a field of the type is
+#: therefore not declared, and a reference to one is code that does not
+#: complete.
+#:
+#: It is no width; it is not ``None``, `Unit`'s answer, whose value exists and
+#: carries nothing; and it is not ``"unsupported"``, which refuses the function
+#: that holds the type.  It is the empty spelling, a representation of no
+#: words, so a signature that joins the words of its types writes none for it.
+#: The instruction that ends such an expression's code is
+#: `WasmContext._end_never`'s, in one place.
+NEVER_REPRESENTATION = ""
+
+
 def wasm_representation(t: Type) -> str | None:
     """Map a Vera Type to its WAT value type string.
 
     Returns "i64" for Int/Nat, "f64" for Float64, "i32" for Bool and for a
     function type (a closure pointer), "i32_pair" for String, None for Unit,
-    and "unsupported" for everything else: `Byte`, `Never`, every data type
-    (`Array` and `Future` among them) and a type variable.  A refinement
-    answers as its base.  A caller that needs a data type's width asks
-    :func:`value_width`, or codegen's `_type_expr_to_wasm_type`.
+    :data:`NEVER_REPRESENTATION` for Never, and "unsupported" for everything
+    else: `Byte`, every data type (`Array` and `Future` among them) and a
+    type variable.  A refinement answers as its base.  A caller that needs a
+    data type's width asks :func:`value_width`, or codegen's `_type_expr_to_wasm_type`.
 
     Code generation asks it, through `vera/wasm/helpers.py`'s `wasm_type`,
     the name its callers know.  The verifier does not: whether a `State`
@@ -768,6 +785,8 @@ def wasm_representation(t: Type) -> str | None:
             return "i32_pair"
         if bt is UNIT:
             return None
+    if yields_no_value(bt):
+        return NEVER_REPRESENTATION
     if isinstance(bt, FunctionType):
         # The UNWRAPPED base, like every branch above it: a refinement over a
         # function type is a closure pointer exactly as the bare spelling is,
@@ -785,7 +804,8 @@ def value_width(t: Type | None) -> str | None:
     an ``i32``; `String` and `Array<T>` a ``(ptr, len)`` pair, ``i32_pair``;
     every other data type, `Map` and `Set` among them, an ``i32`` pointer, and so is a function value, a closure;
     `Future<T>` is held as `T` is (#841), and a refinement as its base.
-    `Unit` and `Never` hold nothing.  A type variable has no width of its
+    `Unit` and `Never` are held in none, and what tells the two apart is
+    :data:`NEVER_REPRESENTATION`'s to say.  A type variable has no width of its
     own: only a generic's template holds one, and code generation lays a
     template out by its own rule (``InferenceMixin._width_of``).
 
@@ -870,9 +890,9 @@ def has_no_wasm_representation(ty: Type) -> bool:
     has no values and therefore no representation either, and neither has a
     `Future<Never>`, which is representation-transparent (#841).  Code
     generation answers the same way through its own walk —
-    `_type_expr_to_wasm_type` returns `"unsupported"` for both — so a
-    consumer that asks only about erasure believes a cell is lowerable that
-    registration refuses with E607 (CodeRabbit on PR #1478: a refined
+    `_type_expr_to_wasm_type` returns :data:`NEVER_REPRESENTATION` for both —
+    so a consumer that asks only about erasure believes a cell is lowerable
+    that registration refuses with E607 (CodeRabbit on PR #1478: a refined
     `State<Never>` recorded a guarded Tier-3 for a function the backend
     drops).
     """

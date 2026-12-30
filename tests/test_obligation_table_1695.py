@@ -1553,8 +1553,7 @@ _NEVER_JOINS = {
                "    if @Bool.0 then {{ {n} }} else {{ @Nat.0 }}\n  }}"),
 }
 #: The leaves the checker types `Never`: a `throw`, a call of a function
-#: declared `@Never` (which code generation refuses, E601, and its caller
-#: with it, E620, so only the table's row is asserted there), and a nested
+#: declared `@Never`, and a nested
 #: join whose every leaf is `Never`.
 _NEVER_LEAVES = {
     "throw": "throw(4)",
@@ -1617,13 +1616,6 @@ def test_repro_a_never_leaf_of_a_join_is_no_narrowing_into_nat(join: str, leaf: 
     source = _never_join_program(_NEVER_JOINS[join].format(n=_NEVER_LEAVES[leaf]),
                                  bail=leaf == "call")
     assert _let_value_rows(source, "nat_bind") == [], source
-    if leaf == "call":
-        # `bail` is refused (E601) and `f`, its caller, with it (E620): no
-        # module function to ask, so the row is the cell's evidence.
-        compiled = pipeline.compile(source, file="join.vera")
-        codes = {d.error_code for d in compiled.warnings}
-        assert {"E601", "E620"} <= codes, codes
-        return
     assert _f_checks(source, "wasm/operators.py:_emit_nat_bind_guard") == [], source
 
 

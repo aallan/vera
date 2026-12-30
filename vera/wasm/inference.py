@@ -16,15 +16,17 @@ from vera.slots import (
 )
 from vera.types import (
     NAT,
+    NEVER,
+    NEVER_REPRESENTATION,
     AdtType,
     FunctionType,
     RefinedType,
     Type,
     base_type,
     erases_to_unit,
+    has_no_wasm_representation,
     value_type_name,
     value_width,
-    yields_no_value,
 )
 from vera.types import TypeVar as TypeVariable
 from vera.wasm.helpers import _INLINE_I32_TYPES, _strip_future, state_type_arg
@@ -168,13 +170,14 @@ class InferenceMixin:
         (#1276, and #1525's line from the program generator)."""
         return self._width_of(self._type_of(expr))
 
-    def _holds_nothing(self, expr: ast.Expr) -> str | None:
+    def _holds_nothing(self, expr: ast.Node) -> str | None:
         """What an operand with no WebAssembly value is (#1870): ``"unit"``
         for a value of a type that erases (`Unit`, a `Future` of one, a
         refinement of one), which exists and has one value; ``"never"`` for
-        a `Never`, which does not exist, since the operand does not
-        complete; ``None`` for an operand that has a value, and for a node
-        the check did not type.
+        a `Never` (or a `Future` of one, which is held as its payload is),
+        which does not exist, since the operand does not complete; ``None``
+        for an operand that has a value, and for a node the check did not
+        type.
 
         A lowering over an operand reads this before it reads a width: a
         `unit` operand's instructions push nothing, so the lowering
@@ -188,20 +191,37 @@ class InferenceMixin:
             return None
         if erases_to_unit(ty):
             return "unit"
-        if yields_no_value(ty):
-            return "never"
-        return None
+        return "never" if self._is_never(ty) else None
+
+    def _is_never(self, ty: Type) -> bool:
+        """Whether *ty* is `Never` to code generation: `Never`, a refinement
+        of it, or a `Future` of one, which is held as its payload is.  Not
+        this namespace's own `data Future`, a pointer."""
+        return (self._width_of(ty) is None and not erases_to_unit(ty)
+                and has_no_wasm_representation(ty))
+
+    def _slot_name_of(self, ty: Type | None) -> str | None:
+        """The name a slot of type *ty* inside a value (an array's element, a
+        function's result) is laid out by: :func:`value_type_name`'s, and
+        `Never`'s own name for a slot of that type, which no value that
+        exists has filled (#1909).  The layout functions give it the
+        pointer's width, as they give any name that is not a scalar's; it is
+        never written and never read."""
+        if ty is not None and self._is_never(ty):
+            return NEVER.name
+        return value_type_name(ty)
 
     def _declared_width(self, node: ast.Node) -> str | None:
         """The WAT value a value declared at *node*, a type expression or a
         pattern, is held in: the width of the type the checker resolved the
         type expression to, or the type the pattern matches (#1525).
         ``"unit"`` for a type that holds nothing (`Unit`, a `Future` of
-        one), which is stored nowhere; ``None`` for a node the check did not
-        type, and for a bare type variable, which only a generic's template
-        declares a value at: nothing calls the template (every call reaches
-        an instance's clone, #1679), and a value with no width drops it, as
-        the variable's spelling did.
+        one), which is stored nowhere; ``NEVER_REPRESENTATION`` for `Never`
+        and a `Future` of one, which has no value to store; ``None`` for a
+        node the check did not type, and for a bare type variable, which only
+        a generic's template declares a value at: nothing calls the template
+        (every call reaches an instance's clone, #1679), and a value with no
+        width drops it, as the variable's spelling did.
 
         A parameterised alias is its target under its arguments (`Id<Nat>`
         is a `Nat`, `W<Int>` under `type W<T> = String` a `String`), which a
@@ -212,6 +232,8 @@ class InferenceMixin:
             return None
         if erases_to_unit(ty):
             return "unit"
+        if self._is_never(ty):
+            return NEVER_REPRESENTATION
         return self._width_of(ty)
 
     @staticmethod
@@ -233,6 +255,14 @@ class InferenceMixin:
                     and not self._declares_adt("Future", 1))):
             ty = ty.base if isinstance(ty, RefinedType) else ty.type_args[0]
         return width == "i32" and value_type_name(ty) not in _INLINE_I32_TYPES
+
+    def _is_never_argument(self, expr: ast.Expr, index: int) -> bool:
+        """Whether argument *index* of *expr*'s checked data type is `Never`
+        (:meth:`_is_never`)."""
+        ty = self._type_of(expr)
+        ty = base_type(ty) if ty is not None else None
+        return (isinstance(ty, AdtType) and len(ty.type_args) > index
+                and self._is_never(ty.type_args[index]))
 
     def _type_name_of(self, expr: ast.Expr) -> str | None:
         """The name of the type the checker gave *expr*
@@ -261,7 +291,7 @@ class InferenceMixin:
             if not (isinstance(ty, AdtType) and len(ty.type_args) > index):
                 return None
             ty = ty.type_args[index]
-        return value_type_name(ty)
+        return self._slot_name_of(ty)
 
     def _return_name_of(self, closure: ast.Expr) -> str | None:
         """The name of the return type of the function type the checker
@@ -270,7 +300,7 @@ class InferenceMixin:
         ty = self._type_of(closure)
         ty = base_type(ty) if ty is not None else None
         if isinstance(ty, FunctionType):
-            return value_type_name(ty.return_type)
+            return self._slot_name_of(ty.return_type)
         return None
 
     def _canonical_named_type(

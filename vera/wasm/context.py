@@ -36,6 +36,7 @@ from vera.skip import (
 )
 from vera.slots import bare_call_denotes_user_fn
 from vera.tail_position import self_tail_calls
+from vera.types import NEVER_REPRESENTATION
 from vera.trap_registry import (
     CHECK_MARKER_RE,
     TRAP_EMITTERS,
@@ -1122,6 +1123,7 @@ class WasmContext(
         Returns a list of WAT instruction strings, or None if the
         expression contains unsupported constructs (function skipped).
         """
+        self._refuse_widened_never_result(expr)
         instructions = self._translate_expr_unscoped(expr, env)
         if instructions is None:
             return None
@@ -1165,7 +1167,7 @@ class WasmContext(
         last = instructions[-1].split() if instructions else []
         if last and last[0] in (
                 "throw",
-                "return_call",  # pragma: no mutate — equivalent today: a `Never` expression ending in one is a self tail call of a function declared to return `Never`, which code generation drops (#1909); dropped from the set, it would gain an `unreachable` never reached
+                "return_call",
                 stop):
             return instructions
         return [*instructions, stop]
@@ -1575,6 +1577,15 @@ class WasmContext(
                     instructions.extend(self._scope_statement_roots(
                         stmt_instrs, stmt_env, current_env, save_local))
                     continue
+                if wat_t == NEVER_REPRESENTATION:
+                    # #1909: the value does not complete, so nothing is
+                    # bound and no statement after it is reached; a
+                    # reference to the binding is code that does not
+                    # complete either (`_translate_slot_ref`).
+                    stmt_instrs.extend(val_instrs)
+                    instructions.extend(self._scope_statement_roots(
+                        stmt_instrs, stmt_env, current_env, save_local))
+                    continue
                 if wat_t is None or wat_t == "unit":
                     raise CodegenSkip(
                         stmt,
@@ -1741,7 +1752,7 @@ _TRANSLATE_ARMS: Mapping[type[ast.Expr], _TranslateArm] = fold.dispatch(
         ast.StringLit: lambda ctx, e, env: ctx._translate_string_lit(e),
         ast.InterpolatedString:
             lambda ctx, e, env: ctx._translate_interpolated_string(e, env),
-        ast.ResultRef: lambda ctx, e, env: ctx._translate_result_ref(),
+        ast.ResultRef: lambda ctx, e, env: ctx._translate_result_ref(e),
         ast.ConstructorCall:
             lambda ctx, e, env: ctx._translate_constructor_call(e, env),
         ast.NullaryConstructor:
