@@ -479,14 +479,19 @@ def test_repro_2156_every_phase_reads_the_accessors_clause(
 def test_repro_2156_the_measures_operations_are_the_accessors_clauses(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The entry evaluation obligates the operations of the clause the guard
-    evaluates, and none of a surplus one's."""
+    """The verifier proves the operations of the clause the guard evaluates,
+    from the precondition, and none of a surplus one's.  The guard evaluates
+    it at entry, and a tail call at its own site too, so a call that is not a
+    tail call shows the entry's reading alone."""
     _set_the_refusal_aside(monkeypatch)
-    for clauses, places in ((("@Int.0 + 1", "@Int.0"), {4}),
-                            (("@Int.0", "@Int.0 + 1"), set())):
-        source = _down(*clauses)
-        assert {o.line for o in verify(_typed(source), source).obligations
-                if o.kind == "int_overflow" and o.line < 6} == places
+    operation = "100 / (@Int.0 + 1)"
+    for clauses, expected in (((operation, "@Int.0"), [(4, "verified")]),
+                              (("@Int.0", operation), [])):
+        for call in ("down(@Int.0 - 1)", "0 + down(@Int.0 - 1)"):
+            source = _down(*clauses).replace("down(@Int.0 - 1)", call)
+            assert [(o.line, o.status)
+                    for o in verify(_typed(source), source).obligations
+                    if o.kind == "div_zero"] == expected, call
 
 
 def test_repro_2156_a_template_reads_the_accessors_clause(
