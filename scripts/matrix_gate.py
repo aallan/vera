@@ -90,14 +90,26 @@ passed.  For the pushed commit C, a proving run is
    :func:`judge`, the function that judges the gate's own run;
 3. on a head commit H with the git tree of C;
 4. where C's first parent, the ``main`` the merge went into, is an ancestor
-   of H.
+   of H;
+5. whose pull request, and every other one GitHub lists at H, is into
+   :data:`BASE`;
+6. each of whose blocking cells finished no more than :data:`PROOF_HOURS`
+   hours before the push run's attempt started.
 
 A cell of a pull request's run checks out GitHub's merge of H into the base
 as the base stood when the run was created, and every attempt of the run
-checks out that same commit.  ``main`` only moves forward, so that base is an
+checks out that same commit.  By 5 the base is ``main``, which only moves
+forward, so that base is an
 ancestor of C's first parent, and by 4 of H, and a merge of H with its own
 ancestor has H's tree, which by 3 is C's.  The tree holds ci.yml, so the run
 used C's own, whose cells run every cell of every class-instrument matrix.
+
+The same files are not the same tests for ever: a cell installs the newest
+release of each runtime dependency, and 6 bounds what can have changed since.
+It reads the cells' own times, since a re-run attempt lists a cell that
+passed in an earlier one with the time it passed there.  5 is read from the
+pull requests at H, because GitHub empties a run's own list of them once the
+pull request is merged.
 
 For a merge commit H is C's second parent.  A squash has none, so each of the
 last :data:`PAGE` x :data:`RUN_PAGES` successful pull-request runs is a
@@ -112,6 +124,7 @@ import os
 import re
 import sys
 from collections.abc import Callable, Iterator, Sequence
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import NamedTuple
 
@@ -165,6 +178,13 @@ FULL_CELLS = 52
 #: The workflow whose runs can prove a commit, by its file and its path.
 WORKFLOW = "ci.yml"
 WORKFLOW_PATH = f".github/workflows/{WORKFLOW}"
+
+#: How old a proof may be, in hours: the cells of a pull request's run installed
+#: the dependencies' newest releases, and a release since then is untested.
+PROOF_HOURS = 24
+
+#: The branch a proving run's pull request goes into.
+BASE = "main"
 
 #: How many pages of pull-request runs are read for a commit with no second
 #: parent.
@@ -456,6 +476,24 @@ def parse_candidates(text: str) -> list[Candidate]:
     ]
 
 
+def _time(value: object, what: str) -> datetime:
+    """A time as GitHub writes it, `2026-12-29T09:09:30Z`, or ApiError."""
+    try:
+        return datetime.strptime(str(value), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
+    except ValueError:
+        raise ApiError(f"{what} {value!r} is not a time") from None
+
+
+def parse_bases(text: str) -> list[tuple[str, str]]:
+    """The head and the base branch of each pull request listed, or ApiError."""
+    data = _json(text)
+    if not isinstance(data, list) or not all(isinstance(pull, dict) for pull in data):
+        raise ApiError(f"the pull requests are not a list: {text[:200]!r}")
+    if not all(isinstance(pull.get("base"), str) for pull in data):
+        raise ApiError(f"a pull request has no base: {text[:200]!r}")
+    return [(_sha(pull.get("head"), "a pull request's head"), pull["base"]) for pull in data]
+
+
 def candidates(reads: Reads, repository: str, commit: Commit) -> Iterator[Candidate]:
     """The runs that may have tested the commit's files, by what a listing of
     runs says of each.  What the request asks GitHub to filter by is checked
@@ -482,10 +520,11 @@ def candidates(reads: Reads, repository: str, commit: Commit) -> Iterator[Candid
             return
 
 
-def prove(repository: str, sha: str, reads: Reads | None = None) -> Proof:
+def prove(repository: str, sha: str, push_run: str, attempt: str, reads: Reads | None = None) -> Proof:
     """The pull request's run that tested the files of the commit `sha` with
     every cell of the full matrix green, or no run: the module's docstring
-    says what each check is for."""
+    says what each check is for.  `push_run` and `attempt` are the push run
+    that a proof would excuse from the matrix."""
     reads = reads or Reads()
     turned_down = []
     try:
@@ -496,6 +535,11 @@ def prove(repository: str, sha: str, reads: Reads | None = None) -> Proof:
         if len(commit.parents) not in (1, 2):
             return Proof(None, f"{sha} has {len(commit.parents)} parents, so it is no merge of a pull request")
         base = commit.parents[0]
+        started = reads.read(
+            lambda text: _time(text.strip(), "the push run's start"),
+            f"repos/{repository}/actions/runs/{number(push_run, 'the push run')}"
+            f"/attempts/{number(attempt, 'its attempt')}", "--jq", ".run_started_at",
+        )
         for run in candidates(reads, repository, commit):
             head = _sha(run.head, "a run's head")
             fork_point = reads.read(
@@ -505,14 +549,33 @@ def prove(repository: str, sha: str, reads: Reads | None = None) -> Proof:
             if fork_point != base:
                 turned_down.append(f"run {run.id}'s head {head} does not hold {base}, which {sha} was merged into")
                 continue
+            pulls = reads.read(
+                parse_bases, f"repos/{repository}/commits/{head}/pulls?per_page={PAGE}",
+                "--jq", "[.[] | {head: .head.sha, base: .base.ref}]",
+            )
+            into = sorted({branch for tip, branch in pulls if tip == head})
+            if into != [BASE]:
+                turned_down.append(
+                    f"run {run.id}'s head {head} is the head of"
+                    f" {'a pull request into ' + ', '.join(into) if into else 'no pull request'}, not of one into {BASE}"
+                )
+                continue
             jobs = job_listing(reads, f"repos/{repository}/actions/runs/{run.id}/attempts/{run.attempt}")
             verdict = judge(jobs, FULL_CELLS)
-            if verdict.passed:
-                return Proof(run.id, (
-                    f"run {run.id}, attempt {run.attempt}, of the pull request at {head} tested the"
-                    f" files of {sha} (tree {commit.tree}), and {verdict.why}"
-                ))
-            turned_down.append(f"run {run.id}: {verdict.why}")
+            if not verdict.passed:
+                turned_down.append(f"run {run.id}: {verdict.why}")
+                continue
+            oldest = min(_time(job.completed, f"the end of {job.name}") for job in blocking_cells(jobs))
+            if started - oldest > timedelta(hours=PROOF_HOURS):
+                turned_down.append(
+                    f"run {run.id} has a cell that finished at {oldest:%Y-%m-%d %H:%M} UTC, more than"
+                    f" {PROOF_HOURS} hours before this run started at {started:%Y-%m-%d %H:%M} UTC"
+                )
+                continue
+            return Proof(run.id, (
+                f"run {run.id}, attempt {run.attempt}, of the pull request at {head} tested the"
+                f" files of {sha} (tree {commit.tree}), and {verdict.why}"
+            ))
     except ApiError as exc:
         return Proof(None, f"whether a run tested the files of {sha} is not known: {exc}")
     return Proof(None, "; ".join([
@@ -565,16 +628,21 @@ def gate(
     return listed._replace(watched=watched)
 
 
+def _prove_this_run() -> Proof:
+    """`prove`, of the push run this is a job of, for the plan and the gate."""
+    env = os.environ
+    return prove(*(env.get(f"GITHUB_{name}", "") for name in ("REPOSITORY", "SHA", "RUN_ID", "RUN_ATTEMPT")))
+
+
 def find_proof() -> int:
     """The plan job's question: name the run that proves the pushed commit in
     the step's `proved` output, or write nothing, and the matrix runs."""
-    env = os.environ
-    found = prove(env.get("GITHUB_REPOSITORY", ""), env.get("GITHUB_SHA", ""))
+    found = _prove_this_run()
     if found.run is None:
         say("The full test matrix runs: ", found.why)
         return 0
     say("The full test matrix does not run again: ", found.why)
-    with open(env["GITHUB_OUTPUT"], "a", encoding="utf-8") as handle:
+    with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as handle:
         handle.write(f"proved={found.run}\n")
     return 0
 
@@ -588,7 +656,7 @@ def main(list_jobs: Callable[[str, str], Sequence[Job]] | None = None) -> int:
         one_result(env.get("TEST_RESULT", "<unset>"), env.get("MACOS_RESULT", "<unset>")),
         env.get("MATRIX_CELLS", ""),
         lambda: read(env.get("GITHUB_RUN_ID", ""), env.get("GITHUB_RUN_ATTEMPT", "")),
-        (lambda: prove(env.get("GITHUB_REPOSITORY", ""), env.get("GITHUB_SHA", ""))) if env.get("PROVED") else None,
+        _prove_this_run if env.get("PROVED") else None,
     )
     # The cells that never started go on only from the attempt
     # matrix-rerun.yml leaves as it ends; an earlier one it re-runs.
