@@ -49,7 +49,7 @@ A block that is not a whole program names the template it is compiled inside
 (``vera:in``, ``scripts/doc_annotations.py``), and the result goes through the
 same stages as any block.  Its diagnostics are reported at the fence's own
 lines.  ``UNREAD_CEILING`` counts the blocks a marker still stops before they
-parse, and a count above or below it fails the gate, so it can only fall.
+parse, and a count above or below it fails the gate, so it is the count the tree has.
 
 A ``vera:diagnostic`` pair (``scripts/check_diagnostic_examples.py``) marks
 its program as the expected failure at the pair's ``stage``, with the pair's
@@ -126,6 +126,7 @@ from doc_annotations import (
     StageFailure,
     StageOutcome,
     evaluate_block,
+    refused_blocks,
     scan_diagnostic_examples,
     scan_html,
     scan_markdown,
@@ -394,7 +395,7 @@ def parse_error(content: str) -> StageFailure | None:
         return StageFailure(
             f"[{d.error_code}] {_first_line(d.description)}",
             (d.error_code or "none",),
-            d.location.line,
+            (d.location.line,),
         )
     except Exception as exc:  # noqa: BLE001 — any parser crash is this block's parse failure, reported
         return StageFailure(f"{type(exc).__name__}: {_first_line(str(exc))}")
@@ -424,9 +425,14 @@ def _diagnostic_text(diagnostic: dict[str, Any]) -> str:
     )
 
 
-def _diagnostic_line(diagnostic: dict[str, Any]) -> int | None:
-    line = (diagnostic.get("location") or {}).get("line")
-    return line if isinstance(line, int) else None
+def _diagnostic_line(diagnostic: dict[str, Any], path: Path) -> int | None:
+    """The line of the program at *path* a diagnostic is on, or None for one
+    on no line of it, such as one in an imported module."""
+    location = diagnostic.get("location") or {}
+    line = location.get("line")
+    if location.get("file") != str(path) or not isinstance(line, int) or line < 1:
+        return None
+    return line
 
 
 def cli_stage_error(
@@ -466,16 +472,15 @@ def cli_stage_error(
     if code != 0 and not errors:
         return StageFailure(f"exited {code} with no diagnostic")
     codes = tuple(sorted(_code(d) for d in [*errors, *failing]))
+    lines = tuple(_diagnostic_line(d, path) for d in [*errors, *failing])
     if errors:
-        return StageFailure(
-            _diagnostic_text(errors[0]), codes, _diagnostic_line(errors[0])
-        )
+        return StageFailure(_diagnostic_text(errors[0]), codes, lines)
     return StageFailure(
         f"{_diagnostic_text(failing[0])} — the command only warns, but "
         f"{_code(failing[0])} is not a warning the gate lets a block through "
         f"with (BENIGN_CHECK_WARNINGS)",
         codes,
-        _diagnostic_line(failing[0]),
+        lines,
     )
 
 
@@ -1167,6 +1172,7 @@ def check_coverage(
             f"cannot go unread"
             for line in untagged_blocks(root / doc)
         ]
+        errors += [f"{doc} {refused}" for refused in refused_blocks(root / doc)]
     for doc in sorted(set(gated) & set(not_gated)):
         errors.append(
             f"{doc} is in both DOC_GATES and NOT_GATED — a document is "

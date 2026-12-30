@@ -53,11 +53,25 @@ Rules:
 
 A function's effect declaration specifies an **effect row**: the sequence of effects it is written with. Row *containment* compares rows by set equality (§7.3.2), so two rows listing the same effects in different orders permit exactly the same callees; the written order is nonetheless meaningful, and resolves which effect a bare operation name belongs to (§7.4, §7.3.3).
 
+<!-- vera:template name="effect-rows"
+private fn example(@Tuple<
+Unit
+, fn(Int -> Int) $line
+> -> @Unit)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  ()
+}
+-->
+
+<!-- vera:in template="effect-rows" -->
 ```vera
-type Pure = fn(Int -> Int) effects(pure);                    -- no effects (empty row)
-type Printing = fn(Int -> Int) effects(<IO>);                -- may perform IO
-type Counting = fn(Int -> Int) effects(<IO, State<Int>>);    -- may perform IO and use Int state
-type Failing = fn(Int -> Int) effects(<Exn<String>, IO>);    -- may throw String errors and perform IO
+effects(pure)                        -- no effects (empty row)
+effects(<IO>)                        -- may perform IO
+effects(<IO, State<Int>>)            -- may perform IO and use Int state
+effects(<Exn<String>, IO>)           -- may throw String errors and perform IO
 ```
 
 Each entry of a row is a built-in effect (Section 7.7) or, in a function type's row, an effect row variable (Section 7.6.1), and `State` and `Exn` carry their one type argument, which types the cell and the payload. A row naming a user-declared effect (Section 7.2, rule 6), `State` or `Exn` without a type argument, or, in a function's own row, a row variable, is a checker error (`E340`), reported at the entry.

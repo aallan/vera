@@ -237,7 +237,9 @@ The `main` branch is protected: every change needs a PR with passing CI. Never c
 
 When creating commits, use this co-author trailer:
 
-    Co-Authored-By: Claude <noreply@anthropic.invalid>
+```text
+Co-Authored-By: Claude <noreply@anthropic.invalid>
+```
 
 Do NOT use `noreply@anthropic.com`; that address resolves to an unrelated GitHub account. The `.invalid` TLD (RFC 2606) is reserved and will never resolve to a real address.
 

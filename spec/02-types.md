@@ -242,10 +242,18 @@ This denotes the type of integers greater than zero. The `@Int.0` in the predica
 
 More examples:
 
+<!-- vera:template name="listed-types"
+type Example = Tuple<
+Unit
+, $line
+>;
+-->
+
+<!-- vera:in template="listed-types" -->
 ```vera
-type Percent = { @Int | @Int.0 >= 0 && @Int.0 < 100 };                  -- integers in [0, 100)
-type NonEmpty = { @Array<Int> | array_length(@Array<Int>.0) > 0 };      -- non-empty integer arrays
-type ShortString = { @String | string_length(@String.0) <= 255 };       -- strings of at most 255 bytes
+{ @Int | @Int.0 >= 0 && @Int.0 < 100 }       -- integers in [0, 100)
+{ @Array<Int> | array_length(@Array<Int>.0) > 0 }   -- non-empty integer arrays
+{ @String | string_length(@String.0) <= 255 }  -- strings of at most 255 bytes
 ```
 
 **Predicate well-formedness.** The predicate `P` is type-checked exactly like a contract predicate (Chapter 6): it MUST evaluate to `Bool`, and its operands are typed by the ordinary expression rules of Chapter 4. A predicate that is not `Bool`, such as the bare value `{ @Int | @Int.0 }`, is rejected with error `E126` (the refinement counterpart of `E123` for a non-`Bool` `requires()` and `E124` for a non-`Bool` `ensures()`), and an ill-typed predicate such as `{ @String | @String.0 < 3 }` is rejected by the offending operator's own rule (here `E142`, comparing a `String` with an `Int`). The predicate binder `@T.0` is the sole slot in scope, bound to the base type `T`. The predicate is checked in an isolated scope, so it cannot reference bindings from a surrounding function body or handler clause (any other slot reference is `E130`), regardless of where the refinement is written.

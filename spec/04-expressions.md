@@ -52,7 +52,8 @@ private fn example(@Option<String>, @Array<Int>, @String, @Int -> @Unit)
   effects(pure)
 {
 Tuple(
-$fence
+()
+, $line
 );
   ()
 }
@@ -60,9 +61,9 @@ $fence
 
 <!-- vera:in template="listed-values" -->
 ```vera
-@Int.0,         -- type Int
-@String.0,      -- type String
-@Array<Int>.0,  -- type Array<Int>
+@Int.0          -- type Int
+@String.0       -- type String
+@Array<Int>.0   -- type Array<Int>
 @Option<String>.0  -- type Option<String>
 ```
 
@@ -79,7 +80,8 @@ private fn example(@Bool, @Bool, @Int, @Int -> @Unit)
   effects(pure)
 {
 Tuple(
-$fence
+()
+, $line
 );
   ()
 }
@@ -87,10 +89,10 @@ $fence
 
 <!-- vera:in template="listed-operations" -->
 ```vera
-@Int.0 + @Int.1,       -- addition
-@Int.0 - @Int.1,       -- subtraction
-@Int.0 * @Int.1,       -- multiplication
-@Int.0 / @Int.1,       -- integer division (Euclidean)
+@Int.0 + @Int.1        -- addition
+@Int.0 - @Int.1        -- subtraction
+@Int.0 * @Int.1        -- multiplication
+@Int.0 / @Int.1        -- integer division (Euclidean)
 @Int.0 % @Int.1        -- modulo (Euclidean: never negative, a Nat)
 ```
 
@@ -149,11 +151,11 @@ Comparison operators produce `Bool`:
 
 <!-- vera:in template="listed-operations" -->
 ```vera
-@Int.0 == @Int.1,      -- equality
-@Int.0 != @Int.1,      -- inequality
-@Int.0 < @Int.1,       -- less than
-@Int.0 > @Int.1,       -- greater than
-@Int.0 <= @Int.1,      -- less or equal
+@Int.0 == @Int.1       -- equality
+@Int.0 != @Int.1       -- inequality
+@Int.0 < @Int.1        -- less than
+@Int.0 > @Int.1        -- greater than
+@Int.0 <= @Int.1       -- less or equal
 @Int.0 >= @Int.1       -- greater or equal
 ```
 
@@ -174,9 +176,9 @@ Logical operators work on `Bool`:
 
 <!-- vera:in template="listed-operations" -->
 ```vera
-!@Bool.0,              -- NOT
-@Bool.0 && @Bool.1,    -- AND (short-circuiting)
-@Bool.0 || @Bool.1,    -- OR (short-circuiting)
+!@Bool.0               -- NOT
+@Bool.0 && @Bool.1     -- AND (short-circuiting)
+@Bool.0 || @Bool.1     -- OR (short-circuiting)
 @Bool.0 ==> @Bool.1    -- IMPLIES (short-circuiting)
 ```
 
@@ -451,7 +453,8 @@ private fn example(@Nat, @String, @Int, @Int -> @Unit)
   effects(pure)
 {
 Tuple(
-$fence
+()
+, $line
 );
   ()
 }
@@ -459,8 +462,8 @@ $fence
 
 <!-- vera:in template="calls" -->
 ```vera
-add(@Int.0, @Int.1),
-string_length(@String.0),
+add(@Int.0, @Int.1)
+string_length(@String.0)
 factorial(@Nat.0)
 ```
 
@@ -482,7 +485,8 @@ private fn example(@Unit -> @Unit)
   effects(pure)
 {
 Tuple(
-$fence
+()
+, $line
 );
   ()
 }
@@ -490,8 +494,8 @@ $fence
 
 <!-- vera:in template="constructions" -->
 ```vera
-Some(42),
-Cons(1, Nil),
+Some(42)
+Cons(1, Nil)
 Tuple(1, "hello", true)
 ```
 
@@ -541,8 +545,8 @@ A right operand that is not a call (a literal, a slot reference, an operator exp
 
 <!-- vera:in template="listed-values" -->
 ```vera
-[1, 2, 3, 4, 5],
-["hello", "world"],
+[1, 2, 3, 4, 5]
+["hello", "world"]
 []
 ```
 
@@ -582,7 +586,8 @@ private fn example(@Array<Int>, @Array<Int>, @Int, @Int -> @Unit)
   effects(pure)
 {
 Tuple(
-$fence
+()
+, $line
 );
   ()
 }
@@ -629,7 +634,8 @@ private fn example(@Array<Byte>, @UrlParts, @Future<T>, @T, @Byte, @Float64, @Bo
   effects(<Async>)
 {
 Tuple(
-$fence
+()
+, $line
 );
   ()
 }
@@ -637,32 +643,32 @@ $fence
 
 <!-- vera:in template="string-operations" -->
 ```vera
-string_length(@String.0),               -- returns Nat
-string_concat(@String.0, @String.1),    -- returns String
-string_slice(@String.0, @Nat.0, @Nat.1), -- returns String (positions on character boundaries, §9.6.13)
-string_char_code(@String.0, @Int.0),    -- returns Nat (ASCII code at index)
-parse_nat(@String.0),                   -- returns Result<Nat, String>
-parse_int(@String.0),                   -- returns Result<Int, String>
-parse_float64(@String.0),               -- returns Result<Float64, String>
-parse_bool(@String.0),                  -- returns Result<Bool, String>
+string_length(@String.0)                -- returns Nat
+string_concat(@String.0, @String.1)     -- returns String
+string_slice(@String.0, @Nat.0, @Nat.1) -- returns String (positions on character boundaries, §9.6.13)
+string_char_code(@String.0, @Int.0)     -- returns Nat (ASCII code at index)
+parse_nat(@String.0)                    -- returns Result<Nat, String>
+parse_int(@String.0)                    -- returns Result<Int, String>
+parse_float64(@String.0)                -- returns Result<Float64, String>
+parse_bool(@String.0)                   -- returns Result<Bool, String>
                                         -- strict: only "true" and "false" are valid
-base64_encode(@String.0),               -- returns String (RFC 4648)
-base64_decode(@String.0),               -- returns Result<String, String> (Err unless the bytes are UTF-8)
-base64_encode_bytes(@Array<Byte>.0),    -- returns String (RFC 4648, over bytes)
-base64_decode_bytes(@String.0),         -- returns Result<Array<Byte>, String>
-string_to_bytes(@String.0),             -- returns Array<Byte> (the string's UTF-8 bytes)
-bytes_to_string(@Array<Byte>.0),        -- returns Result<String, String> (UTF-8 decode)
-url_encode(@String.0),                  -- returns String (RFC 3986 percent-encoding)
-url_decode(@String.0),                  -- returns Result<String, String> (Err unless the bytes are UTF-8)
-url_parse(@String.0),                   -- returns Result<UrlParts, String>
-url_join(@UrlParts.0),                  -- returns String
-async(@T.0),                           -- returns Future<T> (effects(<Async>))
-await(@Future<T>.0),                   -- returns T (effects(<Async>))
-int_to_string(@Int.0),                  -- returns String
-bool_to_string(@Bool.0),                -- returns String ("true" or "false")
-nat_to_string(@Nat.0),                  -- returns String
-byte_to_string(@Byte.0),                -- returns String (the value in decimal, "0" to "255")
-float_to_string(@Float64.0),            -- returns String
+base64_encode(@String.0)                -- returns String (RFC 4648)
+base64_decode(@String.0)                -- returns Result<String, String> (Err unless the bytes are UTF-8)
+base64_encode_bytes(@Array<Byte>.0)     -- returns String (RFC 4648, over bytes)
+base64_decode_bytes(@String.0)          -- returns Result<Array<Byte>, String>
+string_to_bytes(@String.0)              -- returns Array<Byte> (the string's UTF-8 bytes)
+bytes_to_string(@Array<Byte>.0)         -- returns Result<String, String> (UTF-8 decode)
+url_encode(@String.0)                   -- returns String (RFC 3986 percent-encoding)
+url_decode(@String.0)                   -- returns Result<String, String> (Err unless the bytes are UTF-8)
+url_parse(@String.0)                    -- returns Result<UrlParts, String>
+url_join(@UrlParts.0)                   -- returns String
+async(@T.0)                            -- returns Future<T> (effects(<Async>))
+await(@Future<T>.0)                    -- returns T (effects(<Async>))
+int_to_string(@Int.0)                   -- returns String
+bool_to_string(@Bool.0)                 -- returns String ("true" or "false")
+nat_to_string(@Nat.0)                   -- returns String
+byte_to_string(@Byte.0)                 -- returns String (the value in decimal, "0" to "255")
+float_to_string(@Float64.0)             -- returns String
 string_strip(@String.0)                 -- returns String (trim whitespace)
 ```
 
@@ -681,7 +687,8 @@ private fn example(@String, @Int, @Int -> @Unit)
   effects(pure)
 {
 Tuple(
-$fence
+()
+, $line
 );
   ()
 }
@@ -689,10 +696,10 @@ $fence
 
 <!-- vera:in template="interpolations" -->
 ```vera
-"hello \(@String.0)",              -- embeds a String value
-"x = \(@Int.0)",                   -- auto-converts Int to String
-"a=\(@Int.1), b=\(@Int.0)",       -- multiple interpolations
-"\(@String.0)",                    -- interpolation-only (no literal text)
+"hello \(@String.0)"               -- embeds a String value
+"x = \(@Int.0)"                    -- auto-converts Int to String
+"a=\(@Int.1), b=\(@Int.0)"        -- multiple interpolations
+"\(@String.0)"                     -- interpolation-only (no literal text)
 "len=\(string_length(@String.0))"  -- function call inside interpolation
 ```
 

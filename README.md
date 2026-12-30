@@ -197,7 +197,7 @@ The macOS 15+ baseline follows [TelemetryDeck's macOS version distribution data]
 
 ![The workflow: an LLM agent writes Vera with mandatory contracts; vera check and vera verify check every type and prove each contract with Z3, check it at run time or diagnose it, feeding every diagnostic (description, rationale, fix, spec_ref) straight back to the agent; when the proofs hold, the WebAssembly runs on the command line, in the browser, as a WASI 0.2 component or behind HTTP.](assets/diagrams/workflow.svg)
 
-```text
+```bash
 $ vera check examples/absolute_value.vera
 OK: examples/absolute_value.vera
 

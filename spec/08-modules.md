@@ -830,7 +830,7 @@ private fn helper(@Int -> @Int)
 
 Running this program:
 
-```text
+```bash
 $ vera check examples/modules.vera
 OK: examples/modules.vera
 

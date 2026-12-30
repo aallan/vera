@@ -138,12 +138,26 @@ Contract syntax and semantics are detailed in Chapter 6.
 
 Every function MUST declare its effects:
 
+<!-- vera:template name="effect-rows"
+private forall<E> fn example(@Tuple<
+Unit
+, fn(Int -> Int) $line
+> -> @Unit)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  ()
+}
+-->
+
+<!-- vera:in template="effect-rows" -->
 ```vera
-type Pure = fn(Int -> Int) effects(pure);                   -- no effects
-type Printing = fn(Int -> Int) effects(<IO>);               -- performs IO
-type Counting = fn(Int -> Int) effects(<IO, State<Int>>);   -- performs IO and uses Int state
-type Any<E> = fn(Int -> Int) effects(<E>);                  -- polymorphic over effect E (function types only)
-type PrintingAny<E> = fn(Int -> Int) effects(<IO, E>);      -- IO plus additional effects E (function types only)
+effects(pure)                           -- no effects
+effects(<IO>)                           -- performs IO
+effects(<IO, State<Int>>)               -- performs IO and uses Int state
+effects(<E>)                            -- polymorphic over effect E (function types only)
+effects(<IO, E>)                        -- IO plus additional effects E (function types only)
 ```
 
 A function that declares `effects(pure)` MUST NOT perform any effects in its body. A function that declares `effects(<IO>)` may perform IO operations but no other effects. An effect variable such as `E` is bound by the function's `forall` and stands in a function type's row, such as a parameter's; a function's own row that names one is refused (Section 5.9.1).

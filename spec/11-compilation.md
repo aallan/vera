@@ -438,7 +438,7 @@ An instruction that traps by itself names its cause through what the engine says
 
 ### 11.9.1 `vera compile`
 
-```text
+```bash
 vera compile <file.vera>
 ```
 
@@ -453,7 +453,7 @@ Flags:
 
 ### 11.9.2 `vera run`
 
-```text
+```bash
 vera run <file.vera>
 ```
 

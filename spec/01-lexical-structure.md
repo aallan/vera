@@ -178,7 +178,8 @@ private fn example(@String, @Int, @Int -> @Unit)
   effects(pure)
 {
 Tuple(
-$fence
+()
+, $line
 );
   ()
 }
@@ -186,8 +187,8 @@ $fence
 
 <!-- vera:in template="listed" -->
 ```vera
-0,
-42,
+0
+42
 1000000
 ```
 
@@ -199,8 +200,8 @@ Float literals contain a decimal point with digits on both sides:
 
 <!-- vera:in template="listed" -->
 ```vera
-3.14,
-0.5,
+3.14
+0.5
 100.0
 ```
 
@@ -218,8 +219,8 @@ String literals are enclosed in double quotes:
 
 <!-- vera:in template="listed" -->
 ```vera
-"hello world",
-"line one\nline two",
+"hello world"
+"line one\nline two"
 ""
 ```
 
@@ -246,8 +247,8 @@ String interpolation embeds expressions inside string literals using `\(expr)` s
 
 <!-- vera:in template="listed" -->
 ```vera
-"hello \(@String.0)",
-"x = \(@Int.0)",
+"hello \(@String.0)"
+"x = \(@Int.0)"
 "a=\(@Int.1), b=\(@Int.0)"
 ```
 
@@ -263,7 +264,7 @@ An `InterpolatedString` is a first-class expression that returns String. It is t
 
 <!-- vera:in template="listed" -->
 ```vera
-true,
+true
 false
 ```
 

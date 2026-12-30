@@ -15,8 +15,11 @@ specification was never parsed.  The rules these tests hold:
 
 from __future__ import annotations
 
+import ast
 import importlib.util
+import json
 import re
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -267,17 +270,61 @@ def test_the_hole_is_no_vera_token() -> None:
 # ---------------------------------------------------------------------------
 
 
-# A script that decides for itself where a fence starts or ends compares a
-# line with the fence characters, or has a pattern of them.
-_OWN_READER = re.compile(r"""startswith\(\s*[rf]*['"](?:```|~~~)|[`~]\{3,|\((?:```|~~~)\|""")
+# What a hand-written reader of fences does with the fence characters: compares
+# a line with them, or searches for them.  An assertion that compares a result
+# with them reads nothing.
+_FENCE_TEXT = re.compile(r"```|~~~|[`~]\{3|<pre\b", re.IGNORECASE)
+_SEARCHES = frozenset({
+    "startswith", "endswith", "find", "index", "split", "rsplit", "partition",
+    "rpartition", "compile", "match", "search", "fullmatch", "findall",
+    "finditer", "removeprefix", "removesuffix",
+})
+
+
+def _reads_fences(source: str) -> list[int]:
+    """The lines of *source* where code looks for fence characters."""
+    found: list[int] = []
+
+    def strings(node: ast.AST) -> bool:
+        return any(isinstance(n, ast.Constant) and isinstance(n.value, str)
+                   and _FENCE_TEXT.search(n.value) for n in ast.walk(node))
+
+    def visit(node: ast.AST) -> None:
+        if isinstance(node, ast.Assert):
+            return
+        if (
+            isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+            and node.func.attr in _SEARCHES and any(map(strings, node.args))
+        ) or (isinstance(node, ast.Compare) and strings(node)):
+            found.append(node.lineno)
+        for child in ast.iter_child_nodes(node):
+            visit(child)
+
+    visit(ast.parse(source))
+    return found
 
 
 def test_one_module_reads_fences() -> None:
+    """In scripts/ and in tests/: a second reader would decide for itself
+    which fence is Vera, and the two could disagree."""
     readers = {
-        path.name for path in (ROOT / "scripts").glob("*.py")
-        if _OWN_READER.search(path.read_text(encoding="utf-8"))
+        path.relative_to(ROOT).as_posix()
+        for top in ("scripts", "tests") for path in (ROOT / top).rglob("*.py")
+        if _reads_fences(path.read_text(encoding="utf-8"))
     }
-    assert readers == {"doc_annotations.py"}
+    # This file holds the pattern the search above uses.
+    assert readers == {"scripts/doc_annotations.py", "tests/test_doc_fences_2135.py"}
+
+
+@pytest.mark.parametrize("line", [
+    'inside = line.lstrip().startswith("```")',
+    'if line.strip() == "```text": pass',
+    'blocks = re.findall(r"```json(.*?)```", text)',
+    'FENCE = re.compile(r"^(`{3,}|~{3,})")',
+    'match = re.search(r"<pre[^>]*>(.*?)</pre>", text)',
+])
+def test_a_reader_of_its_own_is_seen(line: str) -> None:
+    assert _reads_fences(line) == [1]
 
 
 # A four-backtick fence that quotes a three-backtick one: a reader that
@@ -313,18 +360,19 @@ def test_the_site_carries_no_template_and_leaves_a_fence_alone() -> None:
 # ---------------------------------------------------------------------------
 
 
-# The count when #2135's first pull request merged.  Lower UNREAD_CEILING as
-# fragments gain templates; these numbers stay, and it may never pass them.
+# The count when #2135's first pull request merged.  UNREAD_CEILING is lowered
+# as fragments gain templates; these numbers stay.  Raising it again, up to
+# one of them, is a line of the diff that a reviewer sees and no test refuses.
 _FIRST_CEILING = {"FRAGMENT": 218, "FUTURE": 1, "ILLUSTRATIVE": 5}
 
 
-def test_the_unread_ceiling_only_falls() -> None:
+def test_the_unread_ceiling_never_exceeds_its_first_value() -> None:
     assert set(GATE.UNREAD_CEILING) <= set(_FIRST_CEILING)
     for category, held in GATE.UNREAD_CEILING.items():
         assert held <= _FIRST_CEILING[category], category
 
 
-def test_the_documents_are_at_the_unread_ceiling() -> None:
+def test_the_unread_ceiling_is_the_count_the_gate_measures() -> None:
     blocks = [
         block for doc in GATE.expand_gates(ROOT)[0]
         for block in GATE.scan_document(ROOT / doc)[0]
@@ -333,8 +381,6 @@ def test_the_documents_are_at_the_unread_ceiling() -> None:
 
 
 def test_a_count_off_the_ceiling_fails_either_way() -> None:
-    from collections import Counter
-
     held = {"FRAGMENT": 2}
     assert GATE.ceiling_errors(Counter({"FRAGMENT": 2}), held) == []
     (over,) = GATE.ceiling_errors(Counter({"FRAGMENT": 3}), held)
@@ -345,17 +391,240 @@ def test_a_count_off_the_ceiling_fails_either_way() -> None:
     assert "ILLUSTRATIVE" in new
 
 
-def test_the_whole_run_holds_the_ceiling(monkeypatch: pytest.MonkeyPatch) -> None:
-    from collections import Counter
-
-    seen: list[str] = []
+@pytest.mark.parametrize("counts, said", [
+    ((2, 1), None),
+    ((3, 1), "4 blocks marked vera:skip-parse FRAGMENT"),
+    ((1, 1), "lower it to 2"),
+    ((3, 0), None),
+], ids=["at", "above", "below", "in-one-document"])
+def test_the_whole_run_holds_the_ceiling(
+    counts: tuple[int, int], said: str | None, monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The gate itself, over every document's count together: a count above
+    the ceiling fails it, and so does a ceiling left above the count.  The
+    count it prints is the total."""
+    monkeypatch.setattr(GATE, "UNREAD_CEILING", {"FRAGMENT": 3})
+    monkeypatch.setattr(GATE, "check_coverage", lambda *a: [])
     monkeypatch.setattr(GATE, "run_gate", lambda root, docs: [
-        GATE.DocReport("a.md", 0, (), (), 0, Counter({"FRAGMENT": 10_000}))])
-    monkeypatch.setattr(
-        GATE, "report",
-        lambda reports, found, coverage, **kw: seen.extend(coverage) or 1)
-    assert GATE.main([]) == 1
-    assert any("10000 blocks marked vera:skip-parse FRAGMENT" in e for e in seen)
+        GATE.DocReport(f"{n}.md", 0, (), (), 0, Counter({"FRAGMENT": count}))
+        for n, count in enumerate(counts)])
+    assert GATE.main([]) == (0 if said is None else 1)
+    out, err = capsys.readouterr()
+    assert f"still unread: {sum(counts)} (FRAGMENT {sum(counts)})" in out
+    assert said is None or said in out + err
+
+
+# ---------------------------------------------------------------------------
+# A block is read, or its document is refused
+# ---------------------------------------------------------------------------
+
+_BAD = "let @Int = ;"
+
+
+def _pre(opening: str) -> str:
+    return f"{opening}{_BAD}</pre>"
+
+
+# Each form a code block takes, and what the gate does with it in Markdown
+# and in HTML: reads it, refuses the document, or (None) the form is no code
+# block there.
+_READ, _REFUSED = "[E005]", "a form the gate does not read"
+FORMS: dict[str, tuple[str, str | None, str | None]] = {
+    "fence": (f"```vera\n{_BAD}\n```", _READ, _REFUSED),
+    "tilde-fence": (f"~~~vera\n{_BAD}\n~~~", _READ, _REFUSED),
+    "long-fence": (f"`````vera\n{_BAD}\n`````", _READ, _REFUSED),
+    "indented-fence": (f"  ```vera\n  {_BAD}\n  ```", _READ, _REFUSED),
+    "fence-in-an-item": (f"- item\n\n  ```vera\n  {_BAD}\n  ```", _READ, _REFUSED),
+    "fence-on-an-item-line": (f"- ```vera\n  {_BAD}\n  ```", _REFUSED, _REFUSED),
+    "fence-on-a-number-line": (f"1. ```vera\n   {_BAD}\n   ```", _REFUSED, _REFUSED),
+    "fence-in-a-quote": (f"> ```vera\n> {_BAD}\n> ```", _REFUSED, _REFUSED),
+    "fence-in-a-quoted-item": (f"> - ```vera\n>   {_BAD}\n>   ```", _REFUSED, _REFUSED),
+    "fence-an-item-ends": (
+        f"- item\n\n  ```text\n  x\n\nout\n\n```vera\n{_BAD}\n```",
+        "which ends it", _REFUSED),
+    "indented": (f"text\n\n    {_BAD}\n", _REFUSED, None),
+    "indented-by-a-tab": (f"text\n\n\t{_BAD}\n", _REFUSED, None),
+    "indented-under-a-heading": (f"# A\n    {_BAD}\n", _REFUSED, None),
+    "indented-in-an-item": (f"- item\n\n      {_BAD}\n", _REFUSED, None),
+    "indented-in-a-quote": (f">     {_BAD}\n", _REFUSED, None),
+    "pre": (_pre('<pre class="language-vera">'), _REFUSED, _READ),
+    "pre-second-on-a-line": (
+        '<pre class="language-text">x</pre>' + _pre('<pre class="language-vera">'),
+        _REFUSED, _READ),
+    "pre-newline": (_pre('<pre\n class="language-vera">'), _REFUSED, _READ),
+    "pre-tab": (_pre('<pre\tclass="language-vera">'), _REFUSED, _READ),
+    "pre-upper-case": (
+        _pre('<PRE CLASS="language-vera">').replace("</pre>", "</PRE>"), _REFUSED, _READ),
+    "pre-single-quotes": (_pre("<pre class='language-vera'>"), _REFUSED, _READ),
+    "pre-no-quotes": (_pre("<pre class=language-vera>"), _REFUSED, _READ),
+    "pre-no-class": (_pre("<pre>"), _REFUSED, "no language tag"),
+    "code-class": (f'<code class="language-vera">{_BAD}</code>', _REFUSED,
+                   "on an element other than <pre>"),
+}
+
+
+@pytest.mark.parametrize("form, name", [
+    (form, name) for form, (_text, md, page) in FORMS.items()
+    for name, does in (("doc.md", md), ("page.html", page)) if does is not None
+])
+def test_a_block_is_read_or_its_document_is_refused(
+    form: str, name: str, tmp_path: Path,
+) -> None:
+    """A block that does not parse, planted in each form, fails the gate."""
+    text, md, page = FORMS[form]
+    found = _findings(tmp_path, f"before\n\n{text}\n\nafter\n", name)
+    said = [*found.problems, *found.failures]
+    expected = md if name.endswith(".md") else page
+    assert expected is not None
+    assert any(expected in line for line in said), said
+
+
+@pytest.mark.parametrize("text", [
+    "- item\n\n  more of the item\n\n    - nested\n\n      its text\n",
+    "a paragraph\n    goes on\n",
+    "1. item\n   goes on\n\n   more\n",
+    "<!--\n\n    a comment\n\n-->\n",
+    "a `<pre>` in prose, and `` `<pre class=\"language-vera\">` ``\n",
+    "> quoted\n> text\n",
+    "* * *\n\n**bold** text\n",
+], ids=["items", "lazy", "numbered", "comment", "code-span", "quote", "break"])
+def test_prose_is_not_refused(text: str, tmp_path: Path) -> None:
+    assert _findings(tmp_path, text) == GATE.Findings([], [], [])
+
+
+def test_no_tracked_document_holds_a_block_the_gate_would_pass_over() -> None:
+    """Every document outside NOT_GATED, whether the gate reads it or not."""
+    reader = _load("doc_annotations")
+    tracked = set(GATE.tracked_documents(ROOT)) - set(GATE.NOT_GATED)
+    assert {doc: refused for doc in tracked
+            if (refused := reader.refused_blocks(ROOT / doc))} == {}
+
+
+def test_a_refused_form_in_an_ungated_document_is_an_error(tmp_path: Path) -> None:
+    (tmp_path / "gated.md").write_text("```vera\nx\n```\n", encoding="utf-8")
+    (tmp_path / "guide.md").write_text("> ```vera\n> x\n> ```\n", encoding="utf-8")
+    errors = GATE.check_coverage(tmp_path, ["gated.md"], {}, ["gated.md", "guide.md"])
+    assert errors and all(e.startswith("guide.md line") for e in errors)
+
+
+# ---------------------------------------------------------------------------
+# A marker excuses the fragment, never its template
+# ---------------------------------------------------------------------------
+
+
+def _skip_check(code: str) -> str:
+    return f'<!-- vera:skip-check category="WRONG" code="{code}" reason="r" -->\n'
+
+
+def test_repro_a_templates_own_fault_satisfies_no_marker(tmp_path: Path) -> None:
+    """`let @Bool = 1;` is the template's; the fragment `1` is right."""
+    text = (INT_TEMPLATE.replace("$fence", "let @Bool = 1;\n$fence")
+            + _IN_INT + _skip_check("E170") + "```vera\n1\n```\n")
+    (failure,) = _findings(tmp_path, text).failures
+    assert "[E170]" in failure and "not on the fence's own lines" in failure
+
+
+def test_the_fragments_own_fault_satisfies_its_marker(tmp_path: Path) -> None:
+    text = (INT_TEMPLATE + _IN_INT + _skip_check("E170")
+            + "```vera\nlet @Bool = 1;\n1\n```\n")
+    assert _findings(tmp_path, text) == GATE.Findings([], [], [])
+
+
+def test_a_fault_of_each_satisfies_no_marker(tmp_path: Path) -> None:
+    text = (INT_TEMPLATE.replace("$fence", "$fence\nlet @Bool = 1;\n1")
+            + _IN_INT + _skip_check("E170 E170")
+            + "```vera\nlet @Bool = 1;\n```\n")
+    (failure,) = _findings(tmp_path, text).failures
+    assert "not on the fence's own lines" in failure
+
+
+# ---------------------------------------------------------------------------
+# A fence that lists entries
+# ---------------------------------------------------------------------------
+
+
+_LISTED = INT_TEMPLATE.replace("$fence", "Tuple(\n()\n, $line\n);\n2")
+
+
+def test_a_line_hole_takes_each_line_of_code(tmp_path: Path) -> None:
+    """The author writes the separator in the template, and the fence shows
+    none: a comment and a blank line take nothing."""
+    text = _LISTED + _IN_INT + _RUN_TWO + "```vera\n1 -- one\n-- a, note\n\ntrue\n```\n"
+    assert _findings(tmp_path, text) == GATE.Findings([], [], [])
+
+
+def test_a_line_hole_keeps_the_fences_lines(tmp_path: Path) -> None:
+    text = _LISTED + _IN_INT + _RUN_TWO + "```vera\n1\n-- note\n@Bool.0\n```\n"
+    (failure,) = _findings(tmp_path, text).failures
+    line = text.split("\n").index("@Bool.0") + 1
+    assert f"line {line}: [E130]" in failure
+
+
+# ---------------------------------------------------------------------------
+# What a failure says
+# ---------------------------------------------------------------------------
+
+
+def _envelope(
+    path: Path, code: int, diagnostics: list[tuple[str, int]],
+    warnings: list[tuple[str, int]],
+) -> Any:
+    def told(found: list[tuple[str, int]]) -> list[dict[str, Any]]:
+        return [{"error_code": c, "description": f"about {c}",
+                 "location": {"file": str(path), "line": n, "column": 1}}
+                for c, n in found]
+
+    def command(*args: Any, **kwargs: Any) -> int:
+        print(json.dumps({"ok": code == 0, "diagnostics": told(diagnostics),
+                          "warnings": told(warnings)}))
+        return code
+
+    return command
+
+
+def test_the_first_error_is_shown_at_its_own_line(tmp_path: Path) -> None:
+    path = tmp_path / "p.vera"
+    failure = GATE.cli_stage_error(
+        _envelope(path, 1, [("E130", 3), ("E170", 7)], [("W999", 9)]), path, ())
+    assert failure.message == "[E130] about E130"
+    assert (failure.codes, failure.lines) == (("E130", "E170", "W999"), (3, 7, 9))
+
+
+def test_a_failing_warning_keeps_its_line(tmp_path: Path) -> None:
+    path = tmp_path / "p.vera"
+    failure = GATE.cli_stage_error(_envelope(path, 0, [], [("W999", 5)]), path, ())
+    assert "[W999] about W999" in failure.message
+    assert failure.lines == (5,)
+
+
+def test_a_diagnostic_in_another_file_is_on_no_line(tmp_path: Path) -> None:
+    path = tmp_path / "p.vera"
+    failure = GATE.cli_stage_error(
+        _envelope(tmp_path / "imported.vera", 1, [("E130", 3)], []), path)
+    assert failure.lines == (None,)
+
+
+def test_every_untagged_block_of_an_ungated_document_is_an_error(tmp_path: Path) -> None:
+    (tmp_path / "gated.md").write_text("```vera\nx\n```\n", encoding="utf-8")
+    (tmp_path / "guide.md").write_text("```\na\n```\n\n```\nb\n```\n", encoding="utf-8")
+    errors = GATE.check_coverage(tmp_path, ["gated.md"], {}, ["gated.md", "guide.md"])
+    assert [e.split(":")[0] for e in errors] == ["guide.md line 1", "guide.md line 5"]
+
+
+def test_a_tag_is_read_in_any_case_by_every_reader() -> None:
+    assert _load("doc_annotations").fenced_lines("```Vera\nx\n```\n", "vera") == [(2, "x")]
+
+
+@pytest.mark.parametrize("opened", [
+    '<!-- vera:template name="t" -->\n',
+    '<!-- vera:template name="t"\nprogram\n',
+], ids=["closed-on-its-line", "never-closed"])
+def test_a_template_written_wrong_takes_no_text_after_it(opened: str) -> None:
+    """The gate refuses either comment; the site's text is whole all the same."""
+    text = f"before\n{opened}```vera\nx\n```\nafter\n"
+    assert _load("doc_annotations").strip_annotations(text) == (
+        "before\n```vera\nx\n```\nafter\n")
 
 
 # ---------------------------------------------------------------------------
@@ -418,6 +687,11 @@ MARKERS = {
     "two-holes": Marker(_template("$fence\n$fence") + _IN, broken=True),
     "no-hole": Marker(_template("nothing") + _IN, broken=True),
     "hole-beside-code": Marker(_template("a $fence") + _IN, broken=True),
+    "line-hole": Marker(_template(", $line") + _IN, wraps=True),
+    "line-hole-alone": Marker(_template("$line") + _IN, broken=True),
+    "line-hole-not-last": Marker(_template(", $line x") + _IN, broken=True),
+    "line-hole-in-comment": Marker(_template("-- $line") + _IN, broken=True),
+    "both-holes": Marker(_template("$fence\n, $line") + _IN, broken=True),
     "hole-in-comment": Marker(_template("{-\n$fence\n-}") + _IN, broken=True),
     "hole-in-string": Marker(_template('"\n$fence\n"') + _IN, broken=True),
 }
@@ -479,7 +753,7 @@ def test_every_fence_ends_in_one_place(
 
     def stage(name: str, text: str) -> Any:
         read.append((name, text.rstrip("\n")))
-        return GATE.StageFailure("refused", ("E999",), 1) if name == outcome else None
+        return GATE.StageFailure("refused", ("E999",), (2,)) if name == outcome else None
 
     monkeypatch.setattr(GATE, "parse_error", lambda text: stage("parse", text))
     for name in ("check", "verify"):
@@ -502,5 +776,6 @@ def test_every_fence_ends_in_one_place(
     places = dict(zip(("compiled", "stopped", "other", "reported"),
                       GATE.tally([report]), strict=True))
     assert places == {p: int(p == place) for p in places}, found
-    text = f"above\n{content}\nbelow" if case.wraps else content
+    each = ", " if marker == "line-hole" else ""
+    text = f"above\n{each}{content}\nbelow" if case.wraps else content
     assert read == [(name, text) for name in stages]

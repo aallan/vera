@@ -2082,7 +2082,8 @@ private fn example(@Unit -> @Unit)
   effects(pure)
 {
 Tuple(
-$fence
+()
+, $line
 );
   ()
 }
@@ -2090,11 +2091,11 @@ $fence
 
 <!-- vera:in template="listed" -->
 ```vera
-url_parse("https://example.com/path?q=1#frag"),
+url_parse("https://example.com/path?q=1#frag")
   -- Ok(UrlParts("https", "example.com", "/path", "q=1", "frag"))
-url_parse("http:"),
+url_parse("http:")
   -- Ok(UrlParts("http", "", "", "", ""))
-url_parse("file:///path"),
+url_parse("file:///path")
   -- Ok(UrlParts("file", "", "/path", "", ""))
 url_parse("no-scheme")
   -- Err("missing scheme")
@@ -2112,7 +2113,7 @@ Reassembles a `UrlParts` value into a URL string. If the scheme is non-empty, th
 
 <!-- vera:in template="listed" -->
 ```vera
-url_join(UrlParts("https", "example.com", "/path", "q=1", "frag")),
+url_join(UrlParts("https", "example.com", "/path", "q=1", "frag"))
   -- "https://example.com/path?q=1#frag"
 url_join(UrlParts("", "", "", "", ""))
   -- ""
