@@ -449,3 +449,19 @@ def test_repro_2148_a_listing_that_hides_a_failed_job_is_read_again(
     monkeypatch.setattr(subprocess, "run", github)
     assert _main(tmp_path, monkeypatch, mr.gh, FIXTURES[BASE]["run"]) == 0
     assert github.posts == 0, capsys.readouterr().out
+
+
+@pytest.mark.parametrize("times", [1, 99])
+def test_a_listing_with_a_total_and_no_jobs_is_not_a_run_without_dropped_jobs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], times: int,
+) -> None:
+    """Every page is empty beside a total of all the jobs, once or every
+    time: read again, or an error, and never "Left alone"."""
+    jobs = FIXTURES[BASE]["jobs"]
+    github = SlowGitHub(jobs, tamper=lambda rows, _page, time: [] if time <= times else rows)
+    monkeypatch.setattr("time.sleep", lambda _seconds: None)
+    monkeypatch.setattr(subprocess, "run", github)
+    assert _main(tmp_path, monkeypatch, mr.gh, FIXTURES[BASE]["run"]) == (0 if times == 1 else 1)
+    out = capsys.readouterr().out
+    assert f"holds 0 jobs, and says it has {len(jobs)}" in out and "Left alone" not in out
+    assert github.posts == (1 if times == 1 else 0)

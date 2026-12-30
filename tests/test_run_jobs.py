@@ -367,20 +367,44 @@ def test_a_listing_is_asked_for_in_as_many_pages_as_it_has(jobs: int) -> None:
     ]
 
 
-def test_a_listing_whose_total_changes_between_pages_is_read_again() -> None:
-    """A page that says 22 beside one that says 21, the jobs held being 21."""
+@pytest.mark.parametrize("moved", [1, 2])
+def test_a_listing_whose_total_changes_between_pages_is_read_again(moved: int) -> None:
+    """One page says 22 beside one that says 21, the jobs held being 21: the
+    listing moved while it was read, and neither figure is trusted, though
+    one of them is the number of jobs held."""
     rows = [{"id": n + 1, "name": str(n), "status": "completed"} for n in range(21)]
     times = {1: 0, 2: 0}
 
     def api(path: str, *_filter: str) -> str:
         page = int(path.rpartition("=")[2])
         times[page] += 1
-        total = 22 if page == 2 and times[page] == 1 else 21
+        total = 22 if page == moved and times[page] == 1 else 21
         return json.dumps({"total_count": total, "jobs": rows[(page - 1) * rj.PAGE:page * rj.PAGE]})
 
     clock = _Clock()
     assert len(rj.job_listing(rj.Reads(api, clock.sleep, clock), "repos/o/r/actions/runs/1")) == 21
     assert times == {1: 2, 2: 2} and clock.waits == [rj.WAIT]
+
+
+@pytest.mark.parametrize("answer", ["HTTP 502", "not whole"])
+@pytest.mark.parametrize("left", [0, 1, rj.WAIT - 1, rj.WAIT, rj.WAIT + 1])
+def test_a_wait_that_ends_past_the_budget_is_not_begun(left: int, answer: str) -> None:
+    """A read that fails with *left* seconds of the budget to go is made
+    again only where the wait before it ends inside the budget."""
+    clock, starts = _Clock(), []
+
+    def api(*_args: str) -> str:
+        starts.append(clock.now)
+        if answer == "HTTP 502":
+            raise rj.ApiError(answer, 502)
+        return json.dumps({"total_count": 1, "jobs": []})
+
+    reads = rj.Reads(api, clock.sleep, clock)
+    clock.now = first = rj.BUDGET - left
+    with pytest.raises(rj.ApiError):
+        rj.job_listing(reads, "repos/o/r/actions/runs/1")
+    assert starts == ([first, first + rj.WAIT] if left >= rj.WAIT else [first])
+    assert clock.now == starts[-1] <= rj.BUDGET
 
 
 def test_a_page_that_never_answers_is_not_read_for_every_try_of_the_listing() -> None:
@@ -402,47 +426,116 @@ def test_a_page_that_never_answers_is_not_read_for_every_try_of_the_listing() ->
 # ---------------------------------------------------------------------------
 
 
-def _strings(tree: ast.AST) -> list[str]:
-    """The strings code uses: every one but the docstrings."""
+#: The endpoint, or Octokit's names for it, wherever a text holds one.  A
+#: path with a job's id after ``/jobs`` is one job's, not a listing.
+_ENDPOINT = re.compile(r"/jobs(?![\w/-])|listJobsForWorkflowRun")
+
+#: The endpoint as a list of the path's parts, which `_said` puts apart.
+_ID = r"(?:\$\S*(?:\s+\$)*|[0-9]+)"
+_PARTS = re.compile(rf"\bruns[\s/]+{_ID}(?:[\s/]+attempts[\s/]+{_ID})?[\s/]+jobs\b")
+
+#: `gh run view` to the end of its command, whatever options sit before
+#: ``run`` or between it and ``view``.
+_VIEW = re.compile(r"\brun(?:\s+-\S+(?:\s+[^\s-]\S*)?)*\s+view\b((?:\\\n|[^\n|;&])*)")
+
+#: The fields a command's ``--json`` names, where it writes them out.
+_FIELDS = re.compile(r"--json[=\s]+[\"']?([\w,]+)(?![\w,$])")
+
+
+def _lists_jobs(text: str) -> bool:
+    """Whether shell, JavaScript or a string asks GitHub for a run's jobs.
+    `gh run view` does unless its ``--json`` names other fields only: with
+    no ``--json`` it prints the jobs, and with a variable it may."""
+    if _ENDPOINT.search(text) or _PARTS.search(text):
+        return True
+    fields = [_FIELDS.search(rest) for rest in _VIEW.findall(text)]
+    return any(named is None or "jobs" in named[1].split(",") for named in fields)
+
+
+def _said(node: ast.AST) -> str:
+    """An expression's strings as one text, with ``$`` for what it computes:
+    the parts of a string joined, the items of a command apart."""
+    if isinstance(node, ast.Constant):
+        return node.value if isinstance(node.value, str) else "$"
+    if isinstance(node, ast.JoinedStr):
+        return "".join(_said(part) if isinstance(part, ast.Constant) else "$" for part in node.values)
+    if isinstance(node, ast.BinOp):
+        listed = isinstance(node.left, (ast.List, ast.Tuple)) or isinstance(node.right, (ast.List, ast.Tuple))
+        return (" " if listed else "").join((_said(node.left), _said(node.right)))
+    return " ".join(_said(part) for part in ast.iter_child_nodes(node) if isinstance(part, ast.expr)) or "$"
+
+
+def _code_lists_jobs(code: str) -> bool:
+    """Whether an expression of this Python does, its docstrings apart."""
+    tree = ast.parse(code)
     prose = {
         id(node.value) for node in ast.walk(tree)
         if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant)
     }
-    return [
-        node.value for node in ast.walk(tree)
-        if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in prose
-    ]
-
-
-def _lists_jobs(strings: list[str]) -> bool:
-    """Whether strings ask GitHub for a run's jobs: the REST path, or `gh run
-    view` with its `jobs` field."""
-    return any(re.search(r"/jobs(\?|$)", text) for text in strings) or (
-        "view" in strings and any(re.fullmatch(r"(\w+,)*jobs(,\w+)*", text) for text in strings)
+    return any(
+        _lists_jobs(_said(node)) for node in ast.walk(tree) if isinstance(node, ast.expr) and id(node) not in prose
     )
 
 
-def test_the_census_sees_each_way_a_script_listed_a_run_s_jobs() -> None:
-    """The three ways the scripts had before there was one reader."""
-    for code in (
-        'command = ["gh", "run", "view", run_id, "--attempt", attempt, "--json", "jobs"]',
-        'api("--paginate", f"{base}/attempts/{attempt}/jobs?per_page=100", "--jq", ".jobs[]")',
-        'get(_github(f"actions/runs/{run_id}/jobs", ("per_page", 100), ("page", page)))',
-    ):
-        assert _lists_jobs(_strings(ast.parse(code))), code
+@pytest.mark.parametrize("text", [
+    "gh api repos/$R/actions/runs/$ID/jobs --paginate",
+    "gh -R o/r run view 1 --json jobs",
+    "gh run view $ID --json jobs",
+    'gh api "repos/o/r/actions/runs/1/jobs?per_page=100"',
+    "gh api repos/o/r/actions/runs/${{ github.run_id }}/attempts/2/jobs",
+    "gh api 'repos/{owner}/{repo}/actions/runs/1/jobs' --jq .total_count",
+    'curl -s "$GITHUB_API_URL/repos/$R/actions/runs/$ID/jobs" | jq .',
+    "gh run --repo o/r view 1 --json jobs",
+    "gh run view 1 \\\n  --attempt 2 \\\n  --json status,jobs,url",
+    "gh run view 1 --json='jobs'",
+    'gh run view 1 --json "$FIELDS"',
+    "gh run view 1 --verbose",
+    "await github.paginate(github.rest.actions.listJobsForWorkflowRunAttempt, {})",
+    "await github.request('GET /repos/{owner}/{repo}/actions/runs/{run_id}/jobs', {})",
+])
+def test_the_census_sees_a_job_listing_in_a_workflow(text: str) -> None:
+    assert _lists_jobs(f"          set -e\n          {text}\n          echo done\n")
+
+
+@pytest.mark.parametrize("code", [
+    # The three ways the scripts had before there was one reader.
+    'command = ["gh", "run", "view", run_id, "--attempt", attempt, "--json", "jobs"]',
+    'api("--paginate", f"{base}/attempts/{attempt}/jobs?per_page=100", "--jq", ".jobs[]")',
+    'get(_github(f"actions/runs/{run_id}/jobs", ("per_page", 100), ("page", page)))',
+    # And others.
+    'run(["gh", "-R", repo, "run", "view", run_id, "--json", "status,jobs"])',
+    'run(["gh", "run", "view", run_id] + ["--json", FIELDS])',
+    'run(f"gh run view {run_id} --json jobs", shell=True)',
+    'get(base + "/jobs" + query)',
+    'get("{}/runs/{}/jobs".format(base, run_id))',
+    'get("/".join([base, "runs", str(run_id), "jobs"]))',
+    'get("/".join([base, "runs", run_id, "attempts", attempt, "jobs"]))',
+])
+def test_the_census_sees_a_job_listing_in_a_script(code: str) -> None:
+    assert _code_lists_jobs(code)
+
+
+@pytest.mark.parametrize("text", [
+    "gh run view 1 --json status,conclusion",
+    "gh run list --json databaseId,status",
+    "gh api repos/o/r/actions/jobs/1/logs",
+    "gh api repos/o/r/actions/runs/1/artifacts",
+    "gh api --method POST repos/o/r/actions/runs/1/rerun-failed-jobs",
+])
+def test_the_census_leaves_other_reads_alone(text: str) -> None:
+    assert not _lists_jobs(text) and not _code_lists_jobs(repr(text)) and not _code_lists_jobs(repr(text.split()))
 
 
 def test_one_script_lists_a_run_s_jobs() -> None:
     """Every script and workflow in the tree: a listing read beside the
     reader has none of its page size, its count or its tries."""
-    readers = [
-        path.name for path in sorted(SCRIPTS.rglob("*.py"))
-        if _lists_jobs(_strings(ast.parse(path.read_text(encoding="utf-8"))))
-    ]
-    assert readers == ["run_jobs.py"]
-    for path in sorted(WORKFLOWS.glob("*.yml")):
-        text = path.read_text(encoding="utf-8")
-        assert not re.search(r"listJobsForWorkflowRun|/jobs\?|gh run view", text), path.name
+    scripts = sorted(SCRIPTS.rglob("*.py"))
+    # A script in another language needs a census of its own.
+    assert [path.name for path in SCRIPTS.rglob("*") if path.suffix in (".sh", ".js", ".mjs", ".ts")] == []
+    assert [path.name for path in scripts if _code_lists_jobs(path.read_text(encoding="utf-8"))] == ["run_jobs.py"]
+    workflows = [path for path in sorted((ROOT / ".github").rglob("*")) if path.suffix in (".yml", ".yaml")]
+    assert WORKFLOWS / "ci.yml" in workflows
+    assert [path.name for path in workflows if _lists_jobs(path.read_text(encoding="utf-8"))] == []
 
 
 def test_a_call_goes_to_the_api_in_two_places() -> None:

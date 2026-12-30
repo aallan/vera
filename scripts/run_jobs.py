@@ -43,17 +43,20 @@ from collections.abc import Callable
 from typing import Any, NamedTuple, TypeVar
 
 #: How many jobs one page of a listing asks for.  Reads of run 52488201741's
-#: listing on 30 December 2026, in seconds, two or three of each:
+#: listing on 30 December 2026, in seconds:
 #:
 #:     attempt   10 a page   20 a page    30 a page    40 a page
-#:           7   2.0-2.1     3.3-3.7      4.8-5.3      6.3-6.9
-#:           5               2.9-3.0      4.3
+#:           7   2.0-2.1     3.3-3.9      4.8-5.3      6.3-6.9
+#:           5               2.9-4.6      4.3
 #:           3               2.4-3.1      4.4
 #:           1               1.5-1.6      2.5-2.6
 #:
 #: At attempt 7, 50 took 9 seconds, 60 took 10, and 80 and 100 answered 502
-#: after 10 on every read.  20 leaves more than six of the ten seconds and
-#: costs four requests for the 71 jobs, where 100 cost one.
+#: after 10 on every read.  The slowest page of 20 took 4.6 seconds, which
+#: leaves about five of the ten.  A page's time grows with its jobs, so the
+#: same slow answer would take about 7 seconds at 30 a page and 9 at 40.  10 a
+#: page would leave more, for eight requests where 20 makes four for the 71
+#: jobs and 100 made one; a page that does run out of time is read again.
 PAGE = 20
 
 #: How long one `gh` call has to answer, in seconds.

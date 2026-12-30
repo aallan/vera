@@ -856,25 +856,30 @@ class TestASlowListing:
         assert out[-1].startswith("::error::the run's job listing cannot be read"), out
         assert len(github.asked) == run_jobs.TRIES
 
-    @pytest.mark.parametrize("fault", ["short", "twice"])
+    @pytest.mark.parametrize("fault", ["short", "twice", "empty"])
     @pytest.mark.parametrize("times", [1, 99])
     def test_repro_2148_a_listing_that_is_not_whole_is_not_taken(
         self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path,
         fault: str, times: int,
     ) -> None:
-        """The second page is short of a job, or holds the first page's last
-        job again in the place of its own first, once or every time."""
+        """The second page is short of a job, or holds the run's first job
+        again in the place of its own first, or every page is empty beside
+        the total of 71, once or every time."""
         jobs = _seventy_one()
 
         def tamper(rows: list[dict[str, Any]], page: int, time: int) -> list[dict[str, Any]]:
-            if page != 2 or time > times:
+            if time > times or (page != 2 and fault != "empty"):
                 return rows
+            if fault == "empty":
+                return []
             return rows[1:] if fault == "short" else [jobs[0], *rows[1:]]
 
         github = SlowGitHub(jobs, tamper=tamper)
         assert self._gate(monkeypatch, tmp_path, github) == (0 if times == 1 else 1)
         out = capsys.readouterr().out
-        assert ("holds 70 jobs, and says it has 71" if fault == "short" else "holds a job twice") in out
+        said = {"short": "holds 70 jobs, and says it has 71", "twice": "holds a job twice",
+                "empty": "holds 0 jobs, and says it has 71"}
+        assert said[fault] in out
         if times == 99:
             assert out.splitlines()[-1].endswith(f"(read {run_jobs.TRIES} times)"), out
 
