@@ -823,23 +823,28 @@ def test_a_literal_satisfies_a_type_only_by_every_fact_it_states() -> None:
 def test_a_literal_probe_runs_under_the_per_query_budget(
         monkeypatch: pytest.MonkeyPatch) -> None:
     """The probe's own solver takes the context's `--timeout-ms` budget, as
-    every query of the context's solver does: a spy on the solvers the probe
-    builds records the timeout each is given."""
+    every query of the context's solver does: the budget each solver holds
+    when the probe asks it, whatever class it is made from."""
     import z3
 
     from vera import ast
     from vera import smt as smt_mod
 
-    budgets: list[object] = []
-    real = z3.Solver
+    held: dict[z3.Solver, object] = {}
+    asked_under: list[object] = []
+    configure, check = z3.Solver.set, z3.Solver.check
 
-    class Spy(real):  # type: ignore[misc, valid-type]
-        def set(self, *args: object, **kwargs: object) -> None:
-            if args and args[0] == "timeout":
-                budgets.append(args[1])
-            super().set(*args, **kwargs)
+    def given(solver: z3.Solver, *args: object, **kwargs: object) -> None:
+        if args and args[0] == "timeout":
+            held[solver] = args[1]
+        configure(solver, *args, **kwargs)
+
+    def asked(solver: z3.Solver, *extra: z3.ExprRef) -> z3.CheckSatResult:
+        asked_under.append(held.get(solver))
+        return check(solver, *extra)
 
     ctx = smt_mod.SmtContext(timeout_ms=1234)
-    monkeypatch.setattr(smt_mod.z3, "Solver", Spy)
+    monkeypatch.setattr(z3.Solver, "set", given)
+    monkeypatch.setattr(z3.Solver, "check", asked)
     assert ctx._literal_satisfies(ast.IntLit(value=3), _types()["pos"])
-    assert budgets == [1234]
+    assert asked_under == [1234]

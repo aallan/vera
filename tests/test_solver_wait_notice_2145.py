@@ -94,10 +94,12 @@ class ScriptedTime:
     """The clock `vera.waiting` reads, moved by the stub solver alone."""
 
     script: Script
+    #: The line separator of the run's streams (`pipeline.cli`).
+    newline: str | None = None
     t: float = 100.0
     #: Each (function, kind) and how many questions were asked of it.
     asked: dict[tuple[str, str], int] = field(default_factory=dict)
-    #: What stderr held each time a scripted question was about to end.
+    #: The text stderr held each time a scripted question was about to end.
     during: list[str] = field(default_factory=list)
     _deadline: float | None = None
     _arrived: threading.Event = field(default_factory=threading.Event)
@@ -144,8 +146,8 @@ class ScriptedTime:
                 self._arrived.clear()
                 return real(solver, *assumptions)
             sys.stderr.flush()
-            self.during.append(
-                sys.stderr.buffer.getvalue().decode("utf-8"))  # type: ignore[attr-defined]
+            self.during.append(pipeline.written_text(
+                sys.stderr.buffer.getvalue(), self.newline))  # type: ignore[attr-defined]
             if key in self.script.undecided:
                 return z3.unknown
             return real(solver, *assumptions)
@@ -154,19 +156,22 @@ class ScriptedTime:
 
 def _scripted(
     monkeypatch: pytest.MonkeyPatch, script: Script, *argv: str,
-    listening: bool = True,
+    listening: bool = True, newline: str | None = None,
 ) -> tuple[pipeline.CliResult, ScriptedTime]:
     """``vera <argv>`` with the solver *script* describes, and, unless
-    *listening*, with the command line's listener left out."""
-    clock = ScriptedTime(script)
+    *listening*, with the command line's listener left out.  *newline* is the
+    platform's line separator, and its streams'; None for this platform's."""
+    clock = ScriptedTime(script, newline)
     with monkeypatch.context() as m:
+        if newline is not None:
+            m.setattr(os, "linesep", newline)
         m.setattr(waiting, "_now", clock.now)
         m.setattr(waiting, "_ended_within", clock.ended_within)
         m.setattr(z3.Solver, "check", clock.check(z3.Solver.check))
         if not listening:
             m.setattr(cli, "_say_still_working",
                       lambda *a, **k: contextlib.nullcontext())
-        return pipeline.cli(*argv), clock
+        return pipeline.cli(*argv, newline=newline), clock
 
 
 # =====================================================================
@@ -246,17 +251,27 @@ def _line(command: str, path: str, fn: str, line: int, seconds: str) -> str:
         f"limit.\n")
 
 
+#: The line separator a process writes, by platform: `pipeline.cli` runs a
+#: command on either's streams, on any platform.
+NEWLINES = {"posix": "\n", "windows": "\r\n"}
+
+
+@pytest.mark.parametrize("platform", NEWLINES)
 @pytest.mark.parametrize("mode", MODES)
 @pytest.mark.parametrize("shape", SHAPES)
 def test_each_command_says_what_the_solver_is_still_working_on(
-    shape: str, mode: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    shape: str, mode: str, platform: str, tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    newline = NEWLINES[platform]
     given, argv = SHAPES[shape], MODES[mode]
     path = (tmp_path / "main.vera")
     path.write_text(given.source, encoding="utf-8")
-    run, clock = _scripted(monkeypatch, given.script, *argv, str(path))
+    run, clock = _scripted(
+        monkeypatch, given.script, *argv, str(path), newline=newline)
     silent, _ = _scripted(
-        monkeypatch, given.script, *argv, str(path), listening=False)
+        monkeypatch, given.script, *argv, str(path), listening=False,
+        newline=newline)
 
     # The script ran: each scripted question was asked.
     for key, costs in given.script.costs.items():
@@ -272,6 +287,9 @@ def test_each_command_says_what_the_solver_is_still_working_on(
         first = next(i for i, held in enumerate(clock.during) if text in held)
         assert first < len(clock.during)
         assert clock.during[first].endswith(text)
+    # Its line ends as every other line on stderr does.
+    assert run.stderr_bytes.count(b"\n") == run.stderr_bytes.count(
+        newline.encode())
     # Nothing else moved.
     assert "still working" not in silent.stderr
     assert "".join(
@@ -322,18 +340,21 @@ def test_repro_2145_an_obligation_is_named_while_the_solver_has_it(
     path = tmp_path / "cubes.vera"
     path.write_text(_CUBES, encoding="utf-8")
     key = ("cubes", "ensures")
-    run, clock = _scripted(
-        monkeypatch, Script({key: [4.0]}, frozenset({key})),
-        "verify", "--timeout-ms", "4000", str(path))
-    assert run.returncode == 0
     line = (
         "still working: the solver has spent 2.0 s on the postcondition of "
         f"'cubes' ({path}, line 3). No action is needed. It can take several "
         "questions of up to 4 s each; `--timeout-ms` sets that limit.\n")
-    assert clock.asked[key] >= 2, "the second pass asks again"
-    assert clock.during[0] == line
-    assert run.stderr.count("still working") == 1
-    assert run.stderr.startswith(line)
+    for newline in NEWLINES.values():
+        run, clock = _scripted(
+            monkeypatch, Script({key: [4.0]}, frozenset({key})),
+            "verify", "--timeout-ms", "4000", str(path), newline=newline)
+        assert run.returncode == 0
+        assert clock.asked[key] >= 2, "the second pass asks again"
+        assert clock.during[0] == line
+        assert run.stderr.count("still working") == 1
+        assert run.stderr.startswith(line)
+        assert run.stderr_bytes.startswith(
+            line.replace("\n", newline).encode())
 
 
 def test_repro_the_search_for_test_inputs_is_named(
