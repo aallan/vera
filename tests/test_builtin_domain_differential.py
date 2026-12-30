@@ -720,6 +720,27 @@ def test_a_parameter_cell(name: str, index: int, runtime: str,
 # The repros, unparametrised
 # ---------------------------------------------------------------------------
 
+
+def test_repro_2107_a_float_clamp_of_three_quotients() -> None:
+    """The cells that ran out of time: `float_clamp` of three calls of one
+    pure function, each on a quotient of two parameters.  The clause is
+    refuted from the results alone, with the input it is refuted at shown;
+    the values were withheld where the solver spent its budget on whether
+    the quotients are equal."""
+    statuses, compiled = _param_route("float_clamp")
+    assert statuses == ["violated/E501"]
+    for a in ((-1.0, -1.0, 1.0), (-1.0, math.inf, math.inf)):
+        got = _native(compiled, "p", _param_args("float_clamp", a))
+        _agrees("float_clamp", oracle("float_clamp", a), got)
+    fn_types, args = _param_signature("float_clamp")
+    verified = pipeline.verify(
+        _pick_fn() + "\n"
+        f"public fn p({', '.join('@' + t for t in fn_types)} -> @Float64)\n"
+        "  requires(true)\n  ensures(true)\n  effects(pure)\n"
+        f"{{\n  float_clamp({', '.join(args)})\n}}\n")
+    [row] = [o for o in verified.obligations if o.kind == "call_pre"]
+    assert row.counterexample
+
 #: The comparisons WAT writes, by instruction name.
 _COMPARE = re.compile(r"^i(?:32|64)\.(?:eq|ne|lt_[su]|gt_[su]|le_[su]|ge_[su])$")
 _CONST = re.compile(r"^i(?:32|64)\.const\s+(-?(?:0x[0-9a-fA-F]+|\d+))$")
