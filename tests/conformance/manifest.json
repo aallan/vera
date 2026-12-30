@@ -312,6 +312,20 @@
     ]
   },
   {
+    "id": "ch02_data_type_field_variance_rejected",
+    "file": "ch02_data_type_field_variance_rejected.vera",
+    "chapter": 2,
+    "title": "A data type whose field takes its parameter does not fit at a wider argument",
+    "level": "check",
+    "spec_ref": "Section 2.8",
+    "expected_error": "E190",
+    "features": [
+      "generics",
+      "function_types",
+      "subtyping"
+    ]
+  },
+  {
     "id": "ch02_never_result_refused",
     "file": "ch02_never_result_refused.vera",
     "chapter": 2,
