@@ -34,7 +34,7 @@ The stage's last release:
 
 | Release | What |
 |---|---|
-| [v0.2.13](https://github.com/aallan/vera/milestone/15) | The bugs outside a mechanism cluster: what the verifier knows at a check, how the checker joins types, what code generation lowers, the Markdown functions, the browser runtime and `vera run --fn`; and diagnostics whose `Fix` clears them.  The milestone is the list of issues.  Stage 29 follows at v0.3.0. |
+| [v0.2.13](https://github.com/aallan/vera/milestone/15) | The bugs outside a mechanism cluster: what the verifier knows at a check, how the checker joins types, what code generation lowers, the Markdown functions, and the browser runtime; and diagnostics whose `Fix` clears them.  The milestone is the list of issues.  Stage 29 follows at v0.3.0. |
 
 | Change | What |
 |---|---|
