@@ -72,6 +72,8 @@ from vera.types import (
     holds_function,
     is_formal_subtype,
     is_subtype,
+    never_result,
+    never_results_aside,
     unfit_function_value,
     pretty_type,
     pretty_inferred_type,
@@ -974,7 +976,9 @@ class TypeChecker(
         value_node: bool = True,
         own_error: bool = True,
     ) -> bool:
-        """E190 at *node*, a function value of type *value_ty* that fits
+        """E193 at *node*, a function value of type *value_ty* whose result
+        is `Never` where *position_ty*'s has a value
+        (`_refuse_never_result`); or E190, one that fits
         *position_ty* only by a narrowing (`unfit_function_value`): a
         parameter narrower than the position's (#1885) or a result wider
         (#1819).  Reported in place of the flow's own mismatch; True where
@@ -998,6 +1002,10 @@ class TypeChecker(
         header rewritten around a closure's kept body renumbers the body's
         slot references, and a wrapper applying a container would not
         check pasted."""
+        if self._refuse_never_result(node, value_ty, position_ty, gave,
+                                     declare, value_node=value_node,
+                                     own_error=own_error):
+            return True
         found = unfit_function_value(value_ty, position_ty)
         if found is None:
             return False
@@ -1143,6 +1151,96 @@ class TypeChecker(
             error_code="E190",
         )
         return True
+
+    def _refuse_never_result(
+        self, node: ast.Expr | ast.Pattern | ast.TypeExpr, value_ty: Type,
+        position_ty: Type, gave: str, declare: str, *, value_node: bool,
+        own_error: bool,
+    ) -> bool:
+        """E193 at *node*, where a function value whose result is `Never`
+        meets a function type whose result has a value (`never_result`,
+        #1909); True where it reported.  The arguments are
+        `_refuse_unfit_function_value`'s, and so is the condition: where
+        the rest of the pair does not fit either, the flow's own mismatch
+        is reported instead."""
+        found = never_result(value_ty, position_ty)
+        if found is None:
+            return False
+        rest = never_results_aside(value_ty, position_ty)
+        if (own_error and not contains_typevar(value_ty)
+                and not contains_typevar(position_ty)
+                and not fits_narrowing_aside(*rest)):
+            return False
+        never = self._shown(found.never.return_type)
+        wanted = self._shown(found.valued.return_type)
+        nested = base_type(value_ty) is not found.never
+        if isinstance(node, ast.TypeExpr):
+            fix = (f"{declare[:1].upper()}{declare[1:]}, "
+                   f"`{self._shown(value_ty)}`, named by a type alias where "
+                   f"it holds a function type.")
+        elif found.handed:
+            fix = (f"Declare the closure's parameter at the function type "
+                   f"the position hands it, whose result is `{never}`: a "
+                   f"call of it fits any type.")
+        else:
+            wrapper = (self._eta_wrapper(node, found.valued)
+                       if value_node and not nested else None)
+            wrap = (f"  Or wrap the value in a closure of the position's "
+                    f"type: `{wrapper}`." if wrapper is not None else "")
+            states = (f"the type the position states, `{wanted}` with the "
+                      f"variable the call leaves open given a type"
+                      if self._leaves_open(found.valued.return_type)
+                      else f"`@{wanted}`, the type the position states")
+            fix = (f"Declare the closure's result as {states}: a body that "
+                   f"never returns fits any result.{wrap}")
+        shown = (f"A function value of type {self._shown(found.never)}"
+                 if not nested else
+                 f"A value of type {self._shown(value_ty)}")
+        meets = ("" if not nested else
+                 f"  At a parameter it is handed a function of type "
+                 f"{self._shown(found.never)} where it takes one of type "
+                 f"{self._shown(found.valued)}." if found.handed else
+                 f"  Inside it, a function of type "
+                 f"{self._shown(found.never)} stands where one of type "
+                 f"{self._shown(found.valued)} is expected.")
+        self._error(
+            node,
+            (f"{shown} is used where {gave} gives it the type "
+             f"{self._shown(position_ty)}.{meets}  A function whose result "
+             f"is `{never}` never returns, and cannot stand where one that "
+             f"returns a value is called."),
+            rationale=(
+                "`Never` fits every type as the type of an expression, since "
+                "the code around it is not reached.  A function type's "
+                "result is part of how a function value is called, so a "
+                "function type whose result is `Never` is no subtype of one "
+                "whose result has a value (spec §2.8 rule 5).  A function "
+                "that never returns has one form there: its result declared "
+                "as the type the position states."),
+            fix=fix,
+            spec_ref='Chapter 2, Section 2.8 "Subtyping Rules"',
+            error_code="E193",
+        )
+        return True
+
+    def _refuse_never_beside(
+        self, node: ast.Expr, ty: Type,
+        others: Sequence[tuple[ast.Expr, Type]], sibling: str,
+    ) -> bool:
+        """E193 for a join that holds no one type for *node*, of type *ty*,
+        and one of *others*, where a function value whose result is `Never`
+        meets one whose result has a value (#1909): at whichever of the two
+        never returns.  *sibling* names the other; True where it
+        reported."""
+        def written(e: ast.Expr) -> ast.Expr:
+            return e.expr if isinstance(e, ast.Block) else e
+
+        return any(
+            self._refuse_never_result(written(at), own, beside, sibling, "",
+                                      value_node=False, own_error=True)
+            for other, other_ty in others
+            for at, own, beside in ((node, ty, other_ty),
+                                    (other, other_ty, ty)))
 
     def _eta_wrapper(self, node: ast.Expr | ast.Pattern,
                      fn: FunctionType) -> str | None:

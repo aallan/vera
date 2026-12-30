@@ -943,7 +943,8 @@ def is_subtype(sub: Type, sup: Type) -> bool:
     8. UnknownType is compatible with everything (error recovery), and so
        is the placeholder of a name nothing declares (UnresolvedAdtType)
     9. FunctionType: params contravariant, return covariant, effects covariant,
-       all under the formal relation (`is_formal_subtype`: never 3b or 7)
+       all under the formal relation (`is_formal_subtype`: never 3b or 7),
+       and never a result with no value at one that has (E193)
 
     TypeVar is NOT compatible with concrete types.  TypeVar equality is
     handled by reflexivity (rule 1).  At call sites, type inference
@@ -1074,9 +1075,96 @@ def is_formal_subtype(sub: Type, sup: Type) -> bool:
         return (len(sub.params) == len(sup.params)
                 and all(is_formal_subtype(sp, sbp)
                         for sp, sbp in zip(sup.params, sub.params))
+                and not returns_nothing_for_a_value(sub, sup)
                 and is_formal_subtype(sub.return_type, sup.return_type)
                 and is_effect_subtype(sub.effect, sup.effect))
     return types_equal(sub, sup)
+
+
+def returns_nothing_for_a_value(sub: FunctionType, sup: FunctionType) -> bool:
+    """Whether *sub*'s result is `Never` and fits *sup*'s, which has a
+    value: the one exception to a function type's covariance in its result
+    (spec §2.8 rule 5, #1909), stated here alone.
+
+    An expression of type `Never` fits every type, since what is around it
+    is not reached.  A function value is called, and its type's result is
+    part of how: a function whose result is `Never` declares none, so a call
+    that takes a value from it is another call.  `Future<Never>` is held as
+    its payload is and declares none either.  A type variable is a result
+    with a value, which some instance of it has."""
+    def nothing(ty: Type) -> bool:
+        return has_no_wasm_representation(ty) and not erases_to_unit(ty)
+
+    return (nothing(sub.return_type) and not nothing(sup.return_type)
+            and not isinstance(base_type(sup.return_type),
+                               (UnknownType, UnresolvedAdtType))
+            and is_formal_subtype(sub.return_type, sup.return_type))
+
+
+@dataclass(frozen=True)
+class NeverResult:
+    """A function type whose result is `Never` meeting, inside a pair of
+    types, one whose result has a value (#1909): the pair as they meet.
+    *handed* where they meet at a function's parameter, so that *never* is
+    the type of a value the position hands the function value."""
+
+    never: FunctionType
+    valued: FunctionType
+    handed: bool
+
+
+def never_result(sub: Type, sup: Type) -> NeverResult | None:
+    """Where in the pair *sub* at *sup* a function type whose result is
+    `Never` meets one whose result has a value, outermost first; ``None``
+    where it does nowhere.  What E193 names; the rule is
+    `returns_nothing_for_a_value`'s."""
+    sub, sup = base_type(sub), base_type(sup)
+    if isinstance(sub, FunctionType) and isinstance(sup, FunctionType):
+        if len(sub.params) != len(sup.params):
+            return None
+        if returns_nothing_for_a_value(sub, sup):
+            return NeverResult(sub, sup, handed=False)
+        for position, own in zip(sup.params, sub.params):
+            found = never_result(position, own)
+            if found is not None:
+                return NeverResult(found.never, found.valued,
+                                   not found.handed)
+        return never_result(sub.return_type, sup.return_type)
+    if (isinstance(sub, AdtType) and isinstance(sup, AdtType)
+            and sub.name == sup.name
+            and len(sub.type_args) == len(sup.type_args)):
+        for a, b in zip(sub.type_args, sup.type_args):
+            found = never_result(a, b)
+            if found is not None:
+                return found
+    return None
+
+
+def never_results_aside(sub: Type, sup: Type) -> tuple[Type, Type]:
+    """The pair with each such result (:func:`never_result`) given the
+    other's: what is left of a misfit once E193's are set aside."""
+    if isinstance(sub, RefinedType) or isinstance(sup, RefinedType):
+        if never_result(sub, sup) is None:
+            return sub, sup
+        return never_results_aside(base_type(sub), base_type(sup))
+    if (isinstance(sub, FunctionType) and isinstance(sup, FunctionType)
+            and len(sub.params) == len(sup.params)):
+        params = [never_results_aside(position, own)
+                  for position, own in zip(sup.params, sub.params)]
+        ret, wanted = (
+            (sup.return_type, sup.return_type)
+            if returns_nothing_for_a_value(sub, sup)
+            else never_results_aside(sub.return_type, sup.return_type))
+        return (FunctionType(tuple(own for _, own in params), ret, sub.effect),
+                FunctionType(tuple(p for p, _ in params), wanted, sup.effect))
+    if (isinstance(sub, AdtType) and isinstance(sup, AdtType)
+            and sub.name == sup.name
+            and len(sub.type_args) == len(sup.type_args)):
+        args = [never_results_aside(a, b)
+                for a, b in zip(sub.type_args, sup.type_args)]
+        return (sub.with_args(tuple(a for a, _ in args)),
+                sup.with_args(tuple(b for _, b in args)))
+    return sub, sup
 
 
 @dataclass(frozen=True)

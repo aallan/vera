@@ -66,6 +66,8 @@ from vera.types import (
     substitute,
     substitute_effect,
     types_equal,
+    never_result,
+    returns_nothing_for_a_value,
     unfit_function_value,
     written_effect,
     written_effect_instance,
@@ -561,6 +563,11 @@ class _Join:
                              (*path, ("result",)))
             if ret is None:
                 return None
+            if (returns_nothing_for_a_value(a_base, b_base)
+                    or returns_nothing_for_a_value(b_base, a_base)):
+                # Neither side fits the other's type (#1909): one type for
+                # the two would call one of them as the other.
+                return None
             if (ret is b_base.return_type
                     and all(p is y for p, y in zip(params, b_base.params))):
                 return b
@@ -698,7 +705,13 @@ class CallsMixin:
         symmetric question, of two values side by side, not of a value
         flowing to a type, so it keeps the reading it had, each variable a
         wildcard one position at a time (`_compatible_modulo_typevars`),
-        with no function value fitting only by a narrowing (#1885)."""
+        with no function value fitting only by a narrowing (#1885).  The arm
+        whose type is not taken is held to the one that is (`_value_join`),
+        which refuses it where its own result is `Never`; here the type
+        taken, *other*, is refused where its result is the `Never` and the
+        other arm's has a value (#1909)."""
+        if never_result(other, ty) is not None:
+            return False
         if is_subtype(ty, other):  # pragma: no mutate — unreached as taken: both callers ask where the join failed at a lost variable, which no subtype holds (0 of 28 calls)
             return True  # pragma: no mutate — unreached, as above
         if not (contains_typevar(ty) or contains_typevar(other)):  # pragma: no mutate — unreached as taken: a lost variable is a type variable (0 of 28 calls without one)

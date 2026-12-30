@@ -738,6 +738,10 @@ class ControlFlowMixin:
             return self._value_join(joined, [(expr.then_branch, then_ty),
                                              (expr.else_branch, else_ty)])
 
+        if self._refuse_never_beside(expr.then_branch, then_ty,
+                                     [(expr.else_branch, else_ty)],
+                                     "the `if`'s other branch"):
+            return UnknownType()
         self._error(
             expr,
             f"If branches have incompatible types: then-branch is "
@@ -818,6 +822,10 @@ class ControlFlowMixin:
                     # as `?` (`pretty_inferred_type`): an arm synthesized
                     # again, as a call argument is, then reports once.
                     refused = True
+                    if self._refuse_never_beside(
+                            arm.body, arm_ty, arm_types[:-1],
+                            "the `match`'s other arm"):
+                        continue
                     self._error(
                         arm.body if hasattr(arm, 'body') else expr,
                         f"Match arm type {pretty_inferred_type(arm_ty)} is "

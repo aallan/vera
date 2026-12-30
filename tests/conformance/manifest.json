@@ -312,6 +312,20 @@
     ]
   },
   {
+    "id": "ch02_never_result_refused",
+    "file": "ch02_never_result_refused.vera",
+    "chapter": 2,
+    "title": "A function value whose result is Never fits no function type whose result has a value",
+    "level": "check",
+    "spec_ref": "Section 2.8",
+    "expected_error": "E193",
+    "features": [
+      "never",
+      "function_types",
+      "subtyping"
+    ]
+  },
+  {
     "id": "ch02_never_type_argument",
     "file": "ch02_never_type_argument.vera",
     "chapter": 2,

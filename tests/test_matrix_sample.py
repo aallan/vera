@@ -768,6 +768,7 @@ MARKED_FILES = (
     "test_nested_pattern_tag_1984.py",
     "test_nested_patterns_1697.py",
     "test_never_lowering_1909.py",
+    "test_never_result_fit_1909.py",
     "test_obligation_table_1695.py",
     "test_one_classifier_1503.py",
     "test_one_error_per_refusal_1563.py",

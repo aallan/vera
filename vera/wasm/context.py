@@ -1123,7 +1123,6 @@ class WasmContext(
         Returns a list of WAT instruction strings, or None if the
         expression contains unsupported constructs (function skipped).
         """
-        self._refuse_widened_never_result(expr)
         instructions = self._translate_expr_unscoped(expr, env)
         if instructions is None:
             return None

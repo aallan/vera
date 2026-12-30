@@ -5,15 +5,8 @@ from __future__ import annotations
 import re
 
 from vera import ast, fold, naming, narrowing
-from vera.skip import CodegenInvariantError, CodegenSkip
-from vera.types import (
-    AdtType,
-    FunctionType,
-    RefinedType,
-    Type,
-    base_type,
-    contains_typevar,
-)
+from vera.skip import CodegenInvariantError
+from vera.types import AdtType, FunctionType, RefinedType, base_type
 from vera.wasm.helpers import (
     SlotValueBinding,
     WasmSlotEnv,
@@ -139,59 +132,6 @@ class ClosuresMixin:
         instructions.append(f"local.get {tmp}")
         self._lifted_closure_ids[key] = closure_id
         return instructions
-
-    def _refuse_widened_never_result(self, expr: ast.Expr) -> None:
-        """Refuse *expr* where it gives a function whose result is `Never` to
-        a position that expects one with a value (#1909).
-
-        `fn(Int -> Never)` is a subtype of `fn(Int -> Int)` (spec §2.8), and
-        its closure declares no result (`NEVER_REPRESENTATION`), while a call
-        through the wider type names one.  An indirect call whose type is not
-        the callee's traps, so the function that holds the position is
-        refused by name instead of compiled to a module that traps.  Read of
-        the position's target type, and of each arm against its join's."""
-        own = self._type_of(expr)
-        if not isinstance(
-                base_type(own) if own is not None else None,
-                (AdtType, FunctionType)):
-            return
-        wanted = [self._target_codegen_type_refined(expr)]
-        sources = [expr]
-        arms = narrowing.value_leaves(expr)
-        if arms != (expr,):
-            wanted.append(own)
-            sources.extend(arms)
-        for source in sources:
-            ty = self._type_of(source)
-            if any(self._widens_never_result(ty, w) for w in wanted):
-                raise CodegenSkip(
-                    source,
-                    "a function whose result is Never, where a function "
-                    "whose result has a value is expected")
-
-    def _widens_never_result(
-        self, given: object | None, wanted: object | None,
-    ) -> bool:
-        """Whether a value of type *given* read as a *wanted* holds, at a
-        position the two share, a function whose result is `Never` that the
-        reader calls for a value.  A parameter's two types change sides."""
-        given = base_type(given) if isinstance(given, Type) else given
-        wanted = base_type(wanted) if isinstance(wanted, Type) else wanted
-        if isinstance(given, AdtType) and isinstance(wanted, AdtType):
-            return any(
-                self._widens_never_result(g, w)
-                for g, w in zip(given.type_args, wanted.type_args))
-        if not (isinstance(given, FunctionType)
-                and isinstance(wanted, FunctionType)):
-            return False
-        if (self._is_never(given.return_type)
-                and not contains_typevar(wanted.return_type)
-                and self._width_of(wanted.return_type) is not None):
-            return True
-        return (self._widens_never_result(
-                    given.return_type, wanted.return_type)
-                or any(self._widens_never_result(w, g)
-                       for g, w in zip(given.params, wanted.params)))
 
     def _translate_apply_fn(
         self, call: ast.FnCall, env: WasmSlotEnv,

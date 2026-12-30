@@ -379,7 +379,7 @@ The subtyping rules (`is_subtype()` in `types.py`) are:
 - `{ T | P } <: U` when `T <: U`: a refinement subtypes its base
 - `T <: { U | P }` when `T <: U`: the predicate is the verifier's obligation, not the checker's
 - `AdtType`: the same name, with covariant subtyping on the type arguments
-- `FunctionType`: parameters contravariant, return and effect row covariant
+- `FunctionType`: parameters contravariant, return and effect row covariant, except that a `Never` return fits no return that has a value (`E193`)
 - `UnknownType`, and the placeholder for a name nothing declares, are compatible with everything (error recovery)
 
 ### Error accumulation

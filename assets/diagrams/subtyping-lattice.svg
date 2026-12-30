@@ -76,8 +76,8 @@
     <text class="f t" x="438" y="208">A compound type follows its parts</text>
     <text class="f d" x="438" y="228">A data type is covariant in its arguments: <tspan class="m" font-size="10px">Array&lt;PosInt&gt; &lt;: Array&lt;Int&gt;</tspan></text>
     <text class="f d" x="438" y="242">A function type is contravariant in its parameters, and covariant in</text>
-    <text class="f d" x="438" y="256">its result and effect row (§7.8). No structural subtyping, and no</text>
-    <text class="f d" x="438" y="270">implicit numeric conversion.</text>
+    <text class="f d" x="438" y="256">its result and effect row (§7.8), except a Never result, which fits</text>
+    <text class="f d" x="438" y="270">only Never. No structural subtyping, no implicit numeric conversion.</text>
   </g>
 
   <!-- checker/verifier split -->

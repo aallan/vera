@@ -610,16 +610,11 @@ def test_a_never_result_is_refused_where_a_value_is_called_for(
 ) -> None:
     """The closure declares no result and the wider call names one, so the
     module would trap at the call (`indirect call type mismatch`): the
-    function that holds the flow is refused by name, never compiled."""
+    checker refuses the flow (spec §2.8 rule 5; every flow and result is
+    tests/test_never_result_fit_1909.py's)."""
     text = widened_program(flow, result)
-    checked = pipeline.check(text)
-    assert checked.ok, ([(d.error_code, d.description)
-                         for d in checked.errors], text)
-    made = pipeline.compile(text)
-    said = [d.description for d in made.diagnostics if d.error_code == "E602"]
-    assert any(
-        "a function whose result is Never, where a function whose result "
-        "has a value is expected" in d for d in said), (said, text)
+    codes = {d.error_code for d in pipeline.check(text).errors}
+    assert codes == {"E193"}, (codes, text)
 
 
 def test_a_function_that_takes_an_int_stands_where_never_is_taken() -> None:
