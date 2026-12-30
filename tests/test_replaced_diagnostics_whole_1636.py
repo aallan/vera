@@ -4378,10 +4378,11 @@ def test_e522_a_generic_helper_family(tmp_path: Path) -> None:
           'source_line': '    ensures(@Int.result == 42007)',
           'rationale': 'An expression outside the decidable fragment (an '
                        "effect operation's result, a closure applied, a "
-                       'generic call), or a Byte, whose range the verifier '
-                       'does not state, is modelled as a stand-in that carries '
+                       'generic call) is modelled as a stand-in that carries '
                        "only its type's facts, so a postcondition that depends "
-                       'on it can be neither proven nor refuted statically.',
+                       'on it can be neither proven nor refuted statically.  '
+                       'Nor can one that only a Byte outside 0 to 255 breaks, '
+                       'since no proof is told that range.',
           'spec_ref': 'Chapter 6, Section 6.8 "Summary of Verification Tiers"',
           'error_code': 'E522',
           'tier': 3},
@@ -4398,10 +4399,11 @@ def test_e522_a_generic_helper_family(tmp_path: Path) -> None:
           'source_line': '  ensures(@Int.result == 42007)',
           'rationale': 'An expression outside the decidable fragment (an '
                        "effect operation's result, a closure applied, a "
-                       'generic call), or a Byte, whose range the verifier '
-                       'does not state, is modelled as a stand-in that carries '
+                       'generic call) is modelled as a stand-in that carries '
                        "only its type's facts, so a postcondition that depends "
-                       'on it can be neither proven nor refuted statically.',
+                       'on it can be neither proven nor refuted statically.  '
+                       'Nor can one that only a Byte outside 0 to 255 breaks, '
+                       'since no proof is told that range.',
           'spec_ref': 'Chapter 6, Section 6.8 "Summary of Verification Tiers"',
           'error_code': 'E522',
           'tier': 3}])

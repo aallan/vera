@@ -3,9 +3,9 @@ states nothing about.
 
 A refutation names a value, so the value has to be one a run can produce.  A
 constant the verifier states nothing of can take any value in a model, and two
-kinds of it were not registered as a stand-in (spec §6.4.2): the result of a
-built-in that takes no argument, which was given a term by the path for a
-call of a user's function, and a `Byte`, whose range is not stated.
+kinds of it were let stand in a refutation: the result of a built-in that takes
+no argument, which was given a term by the path for a call of a user's
+function, and a `Byte`, whose range no proof is told (spec §6.4.2).
 
 The first half is the rule: over every registered built-in, a call of it is
 never given a term by that path, and a built-in that is a constant is the same
@@ -16,6 +16,9 @@ and each primitive type, with one claim about it that holds on every run and
 one that fails, and `POSITIONS` is where the claim is made.  The claim that
 holds is never refuted, and its program runs.  The claim that fails is never
 proved, and its program traps.
+
+A `Byte` has a third part, `BYTES` by `BYTE_CLAIMS`: a refutation stands
+exactly where a number in 0 .. 255 makes the claim fail, and names one.
 """
 from __future__ import annotations
 
@@ -181,7 +184,6 @@ def test_repro_2158_a_known_byte_is_not_unknown() -> None:
 
 
 def test_repro_2158_what_a_byte_is_compared_with_still_proves() -> None:
-    """A stand-in is a value no refutation rests on.  A proof may read it."""
     program = fn("f(@Byte -> @Int)",
                  "if byte_to_int(@Byte.0) > 9 then { byte_to_int(@Byte.0) } "
                  "else { 10 }", ensures="@Int.result > 9")
@@ -189,8 +191,8 @@ def test_repro_2158_what_a_byte_is_compared_with_still_proves() -> None:
 
 
 def test_repro_2158_a_clause_over_a_byte_is_read_whole() -> None:
-    """No refutation rests on a `Byte`, and nothing else is withheld over
-    one: a `requires` over it is a fact, not a clause left to the run."""
+    """A `requires` over a `Byte` is a fact, not a clause left to the run,
+    and the division under it is proved."""
     program = fn("f(@Byte -> @Int)", "100 / byte_to_int(@Byte.0)",
                  requires="byte_to_int(@Byte.0) != 0")
     assert rows(program, "requires") == PROVED
@@ -212,12 +214,163 @@ def test_repro_2158_a_predicates_own_binder_has_its_range() -> None:
     declared = "type Part = {{ @Byte | {} > 0 }};\n\n"
     use = fn("f(@Int -> @Int)", "@Int.0")
     for divisor, statuses in (("byte_to_int(@Byte.0)", {"violated"}),
+                              ("(255 - byte_to_int(@Byte.0))", {"violated"}),
+                              ("(byte_to_int(@Byte.0) + 1)", {"verified"}),
                               ("(256 - byte_to_int(@Byte.0))", {"verified"})):
         verified = pipeline.verify(
             declared.format(f"1000 / {divisor}") + use)
         assert verified.ran, verified.checked.errors
         assert {o.status for o in verified.obligations
                 if o.kind == "div_zero"} == statuses, divisor
+
+
+# =====================================================================
+# Which refutation over a `Byte` stands
+# =====================================================================
+
+
+def refutations(program: str, kind: str) -> list[dict[str, str]]:
+    """The counterexample of each refuted row of *kind* in `f`."""
+    verified = pipeline.verify(program)
+    assert verified.ran, verified.checked.errors
+    return [o.counterexample or {} for o in verified.obligations
+            if (o.kind, o.fn_name, o.status) == (kind, "f", "violated")]
+
+
+def test_repro_2158_a_false_claim_about_a_byte_is_refuted() -> None:
+    program = fn("f(@Byte -> @Int)", "byte_to_int(@Byte.0)",
+                 ensures="@Int.result <= 100")
+    (at,) = refutations(program, "ensures")
+    assert 100 < int(at["@Byte.0"]) <= 255
+
+
+def test_repro_2158_a_division_by_a_byte_is_refuted_at_zero() -> None:
+    program = fn("f(@Byte -> @Int)", "100 / byte_to_int(@Byte.0)")
+    (at,) = refutations(program, "div_zero")
+    assert at["@Byte.0"] == "0"
+
+
+def test_repro_2158_a_fault_under_a_branch_on_a_byte_is_refuted() -> None:
+    """The branch is one a `Byte` enters.  The second is one none does, so
+    the same fault under it is no error."""
+    for bound, entered in (("5", True), ("254", True), ("255", False)):
+        program = fn("f(@Byte, @Int -> @Int)",
+                     f"if byte_to_int(@Byte.0) > {bound} then "
+                     "{ 1 / @Int.0 } else { 0 }")
+        found = refutations(program, "div_zero")
+        if not entered:
+            assert not found
+            assert [s for s, _ in rows(program, "div_zero")] == ["tier3"]
+            continue
+        (at,) = found
+        assert int(bound) < int(at["@Byte.0"]) <= 255
+        assert at["@Int.0"] == "0"
+
+
+def test_repro_2158_two_bytes_are_not_one() -> None:
+    program = fn("f(@Byte, @Byte -> @Bool)", "@Byte.0 == @Byte.1",
+                 ensures="@Bool.result")
+    (at,) = refutations(program, "ensures")
+    first, second = int(at["@Byte.0"]), int(at["@Byte.1"])
+    assert first != second
+    assert {first, second} <= set(range(256))
+
+
+def test_repro_2158_every_byte_of_a_claim_is_held_to_its_range() -> None:
+    """Two at the top of the range reach 510, and nothing reaches 511."""
+    total = "byte_to_int(@Byte.0) + byte_to_int(@Byte.1)"
+    for most, refuted_at in (("509", ["510"]), ("510", [])):
+        program = fn("f(@Byte, @Byte -> @Int)", total,
+                     ensures=f"@Int.result <= {most}")
+        assert [at["@result"] for at in refutations(program, "ensures")
+                ] == refuted_at
+        assert "verified" not in {s for s, _ in rows(program, "ensures")}
+
+
+def test_repro_2158_a_fact_that_carries_a_bytes_range_to_another_value(
+) -> None:
+    """The claim names no `Byte`.  A fact holds an `Int` to one, so 255 is
+    the most the `Int` can be wherever the claim is reached.  In the second
+    and the third the verifier has no term for the `Byte` itself, only for
+    the number `byte_to_int` gives.  That number is a stand-in, and a
+    refutation may need it in a range but not at one value (spec §6.4.2), so
+    those two are refuted at 100 and not asked at 254."""
+    linked = "assert(byte_to_int({}) >= @Int.0); @Int.0"
+    generic = ("private forall<T> fn pick(@T -> @T)\n  requires(true)\n"
+               "  ensures(true)\n  effects(pure)\n{\n  @T.0\n}\n\n")
+    parameter = fn("f(@Byte, @Int -> @Int)", linked.format("@Byte.0"),
+                   ensures="@Int.result <= 255")
+    instance = generic + fn("f(@Byte, @Int -> @Int)",
+                            linked.format("pick(@Byte.0)"),
+                            ensures="@Int.result <= 255")
+    element = fn("f(@Array<Byte>, @Int -> @Int)",
+                 linked.format("@Array<Byte>.0[0]"),
+                 requires="array_length(@Array<Byte>.0) > 0",
+                 ensures="@Int.result <= 255")
+    for program, most in ((parameter, 254), (instance, 100), (element, 100)):
+        assert rows(program, "ensures") == AT_RUN_TIME, program
+        (at,) = refutations(
+            program.replace("<= 255", f"<= {most}"), "ensures")
+        assert most < int(at["@Int.0"]) <= 255
+
+
+#: Where a `Byte` comes from: what precedes `f`, what `f` takes, and an
+#: expression of the `Byte`.
+BYTES: dict[str, tuple[str, str, str]] = {
+    "parameter": ("", "@Byte", "@Byte.0"),
+    "alias": ("type Octet = Byte;\n\n", "@Octet", "@Octet.0"),
+    "field": ("private data Box { Box(Byte) }\n\n", "@Box",
+              "match @Box.0 { Box(@Byte) -> @Byte.0 }"),
+    "component": ("", "@Tuple<Byte, Int>",
+                  "match @Tuple<Byte, Int>.0 { "
+                  "Tuple(@Byte, @Int) -> @Byte.0 }"),
+    "payload": ("", "@Option<Byte>",
+                "match @Option<Byte>.0 { Some(@Byte) -> @Byte.0, "
+                "None -> 7 }"),
+    "branch": ("", "@Byte, @Bool",
+               "if @Bool.0 then { @Byte.0 } else { 7 }"),
+    "element": ("", "@Array<Byte>",
+                "if array_length(@Array<Byte>.0) > 0 "
+                "then { @Array<Byte>.0[0] } else { 7 }"),
+    "result": (fn("g(@Int -> @Byte)", "7"), "@Int", "g(@Int.0)"),
+}
+
+#: The sources whose `Byte` the verifier has no term for: it reads no `Byte`
+#: out of a data value or an array.  Its stand-in is refuted over nothing.
+UNREAD = {"field", "component", "payload", "element"}
+
+#: A claim about the number, and the numbers of 0 .. 255 at which it fails.
+#: No number a `Byte` holds makes the undecided ones fail, and only the
+#: range says so, which no proof is told.
+BYTE_CLAIMS: dict[str, range] = {
+    "{} <= 100": range(101, 256),
+    "{} <= 254": range(255, 256),
+    "{} >= 1": range(0, 1),
+    "{} != 255": range(255, 256),
+    "{} < 0": range(0, 256),
+    "{} <= 255": range(0),
+    "{} >= 0": range(0),
+    "{} != 256": range(0),
+    "{} != 0 - 1": range(0),
+    "{} <= 300": range(0),
+}
+
+
+@pytest.mark.parametrize("claim", BYTE_CLAIMS)
+@pytest.mark.parametrize("source", BYTES)
+def test_a_refutation_over_a_byte_names_a_byte(
+    source: str, claim: str,
+) -> None:
+    declares, takes, byte = BYTES[source]
+    program = declares + fn(
+        f"f({takes} -> @Int)", f"let @Byte = {byte}; byte_to_int(@Byte.0)",
+        ensures=claim.replace("{}", "@Int.result"))
+    fails_at = BYTE_CLAIMS[claim]
+    if not fails_at or source in UNREAD:
+        assert rows(program, "ensures") == AT_RUN_TIME
+        return
+    (at,) = refutations(program, "ensures")
+    assert int(at["@result"]) in fails_at
 
 
 # =====================================================================

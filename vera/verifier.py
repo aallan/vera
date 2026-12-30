@@ -77,6 +77,7 @@ from vera.smt import (
     SmtContext,
     SmtResult,
     SortKind,
+    byte_range,
     evaluation_order,
     resolve_timeout_ms,
     strip_refinements,
@@ -3819,7 +3820,7 @@ class ContractVerifier:
         if base_ty == BYTE:
             # A `@Byte` is modelled as an unbounded integer; its range is a
             # fact about every value of the base type.
-            facts.extend(smt.byte_range(cast("z3.ExprRef", binder)))
+            facts.extend(byte_range(cast("z3.ExprRef", binder)))
         # In the solver, not only in the walks' assumption list: a call in
         # the predicate has its precondition checked as the SMT layer
         # translates it, against what the solver holds.
@@ -5323,7 +5324,7 @@ class ContractVerifier:
                     # before the body runs.
                     assumptions.append(z3_pre)
                     smt.note_required(z3_pre)
-                if z3_pre is None or smt.reads_untranslated(z3_pre):
+                if z3_pre is None or smt._mentions_stand_in(z3_pre):
                     # No term, or a term holding a stand-in for a construct
                     # outside the fragment (#1696): the clause is one the
                     # solver cannot read whole, checked at run time.
@@ -5608,13 +5609,13 @@ class ContractVerifier:
                         f"depends on it. Contract will be checked at runtime.",
                         rationale="An expression outside the decidable "
                                   "fragment (an effect operation's result, "
-                                  "a closure applied, a generic call), or a "
-                                  "Byte, whose range the verifier does not "
-                                  "state, is "
+                                  "a closure applied, a generic call) is "
                                   "modelled as a stand-in that carries only "
                                   "its type's facts, so a postcondition that "
                                   "depends on it can be neither proven "
-                                  "nor refuted statically.",
+                                  "nor refuted statically.  Nor can one that "
+                                  "only a Byte outside 0 to 255 breaks, since "
+                                  "no proof is told that range.",
                         spec_ref='Chapter 6, Section 6.8 "Summary of Verification Tiers"',
                         error_code="E522",
                         tier=3,
@@ -16890,10 +16891,12 @@ class ContractVerifier:
                           "function in the module that declared it, which is "
                           "every name outside that module's own imports; or "
                           "an argument is a value the verifier cannot state "
-                          "(an effect operation's result, a Byte, or a let, "
+                          "(an effect operation's result, or a let, "
                           "destructure or match binder whose value does not "
                           "translate), and the precondition holds for some "
-                          "value it could take.",
+                          "value it could take; or only a Byte outside 0 to "
+                          "255 breaks the precondition, and no proof is told "
+                          "that range.",
                 spec_ref='Chapter 6, Section 6.8 "Summary of Verification Tiers"',
                 error_code="E532",
                 tier=3,

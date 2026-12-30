@@ -1457,18 +1457,16 @@ _UNSTATED = "_unstated_condition_"
 _MODELLED_BASES: tuple[PrimitiveType, ...] = (INT, NAT, BOOL, FLOAT64, STRING)
 
 
-class Untold(enum.IntEnum):
-    """Why no refutation may rest on a term (`SmtContext._taint`), least
-    first: how much of its value the verifier does not state."""
+def byte_range(term: z3.ExprRef) -> list[z3.BoolRef]:
+    """The range of a `Byte`, stated of *term*: the one place the solver's
+    side writes it.
 
-    #: A `Byte`, or a value built on one: every fact the program states of it
-    #: is read whole, and its range alone is not stated (#2158).
-    RANGE = 1
-    #: A call's result whose callee's `ensures` holds a stand-in, or a value
-    #: built on such results (#2097).
-    PROMISE = 2
-    #: A stand-in, or a value built on one (#1696).
-    VALUE = 3
+    It is a premise of a refutation, which has to name a `Byte`
+    (`SmtContext._note_byte`), and a fact of a refinement predicate's binder,
+    which is any value of the base type (spec §2.6).  It is a fact of no
+    other value: a host can call an exported function with a number no
+    `Byte` holds (#2136)."""
+    return [term >= 0, term <= 255]
 
 
 #: The word a stand-in's name carries for the kind of node it stands for
@@ -1954,13 +1952,13 @@ class SmtContext:
         #: collected term's id to a later one, which would then answer to
         #: the first one's key (:meth:`_key_id`, #2097).
         self._key_terms: dict[int, z3.ExprRef] = {}
-        #: The ast ids of the terms a refutation may not rest on (#1696, R4),
-        #: with the reason: every stand-in, a call result or literal built
-        #: on one, a declared value whose refinement holds one
-        #: (`declared_facts`), and a `Byte` (`_note_byte`).
-        self._tainted_ids: dict[int, Untold] = {}
-        #: The `Byte` terms whose range the context holds (`byte_range`).
-        self._ranged_bytes: set[int] = set()
+        #: The ast ids of the terms a refutation may not rest on (#1696, R4):
+        #: every stand-in, a call result or literal built on one, and a
+        #: declared value whose refinement holds one (`declared_facts`).
+        self._tainted_ids: set[int] = set()
+        #: Those of them a stand-in reaches only through the `ensures` of a
+        #: call's callee (`_taint`, #2097).
+        self._by_ensures_ids: set[int] = set()
         #: The text of each string term whose value is known, by the term's
         #: id (`_key_id` holds the term): a literal's, and a known call's.
         #: Read here, not back out of the solver, which spells a string one
@@ -2016,9 +2014,13 @@ class SmtContext:
         #: Whether a query is made at the exit of the node under translation,
         #: with the facts held there (`_leaves_no_run`).
         self._at_exit = False
-        #: Every branch condition nothing states (`stated`), each true where
-        #: the run enters its branch; `_attempt_refutation` reads them.
+        #: What is true of the run a refutation names and is told to no
+        #: proof: every branch condition nothing states (`stated`), each true
+        #: where the run enters its branch, and the range of every `Byte`
+        #: (`_note_byte`).  `_attempt_refutation` reads them.
         self._unstated: list[z3.BoolRef] = []
+        #: The ids of the terms whose range is among them.
+        self._byte_ids: set[int] = set()
         #: The terms behind both id sets, held so that Z3 cannot collect
         #: one and give its id to a later term (CodeRabbit, PR #1833).
         self._id_holders: list[z3.ExprRef] = []
@@ -4164,8 +4166,7 @@ class SmtContext:
         `_known_verdict`'s to say, so no fact learned here rests on one.
 
         False too where the fact cannot be held: the join has no point in
-        the body (a contract's), or a condition reads a stand-in, bar a
-        `Byte`, whose condition is read whole.  A
+        the body (a contract's), or a condition reads a stand-in.  A
         refutation past such a join would rest on the stand-in letting the
         run through, and its value is not the solver's to choose (#1696,
         R4), so the join stays a stand-in of its type."""
@@ -4174,8 +4175,7 @@ class SmtContext:
         if not returning:
             self._no_run_past.add(id(expr))
             return False
-        if any(self._reads_a_stand_in(taken, Untold.PROMISE)
-               for taken in thrown):
+        if any(self._reads_a_stand_in(taken) for taken in thrown):
             return False
         if self._no_run_takes_another_arm(thrown):
             self._no_run_past.add(id(expr))
@@ -6128,7 +6128,7 @@ class SmtContext:
         is stripped in its consequent.
 
         A value that a stand-in reaches only through a callee's `ensures`
-        (`_taint`), or that is a `Byte`'s, keeps its conjuncts.  The facts about it can prove what it
+        (`_taint`) keeps its conjuncts.  The facts about it can prove what it
         owes, and without the conjunct the callee's facts would be stated
         under less than they were proved from (#2097).
 
@@ -6138,7 +6138,7 @@ class SmtContext:
         """
         if z3.is_and(fact):
             kept = [c for c in fact.children()
-                    if not self._mentions_stand_in(c, Untold.VALUE)]
+                    if not self._mentions_stand_in(c, by_ensures=False)]
             if not kept:
                 return None
             return kept[0] if len(kept) == 1 else z3.And(*kept)
@@ -6146,7 +6146,7 @@ class SmtContext:
             antecedent, consequent = fact.children()
             body = self._statable_part(consequent)
             return None if body is None else z3.Implies(antecedent, body)
-        return (None if self._mentions_stand_in(fact, Untold.VALUE)
+        return (None if self._mentions_stand_in(fact, by_ensures=False)
                 else fact)
 
     def _assume_callee_facts(
@@ -6191,9 +6191,8 @@ class SmtContext:
             # What the callee promises of the result is not stated whole
             # where a part of it is a stand-in, so no refutation rests on
             # the result (R4, #2097).
-            untold = self._untold(fact)
-            if untold is not None:
-                self._taint(ret_var, why=min(untold, Untold.PROMISE))
+            if self._mentions_stand_in(fact):
+                self._taint(ret_var, by_ensures=True)
             if held is not None:
                 self.withhold_narrowed([self._guard_fact(fact)], held)
                 if self._narrowed_withheld_hook is not None:
@@ -6782,65 +6781,51 @@ class SmtContext:
 
     def _taint(
         self, term: z3.ExprRef, by: Iterable[z3.ExprRef] | None = None,
-        *, why: Untold = Untold.VALUE,
+        *, by_ensures: bool = False,
     ) -> None:
-        """Register *term* as one no refutation may rest on (#1696, R4),
-        and *why*.
+        """Register *term* as one no refutation may rest on (#1696, R4).
 
-        *by* is what it was built on, where that is what taints it, and the
-        reason is then the strongest there.  A call's result whose callee's
-        `ensures` holds a stand-in is recorded so: no refutation rests on it
-        either, and :meth:`_statable_part` keeps what it owes (#2097).  A
-        stand-in that decides the value outweighs that, and a term met twice
-        keeps the stronger reason."""
+        *by* is what it was built on, where that is what taints it.  A call's
+        result whose callee's `ensures` holds a stand-in (*by_ensures*), and
+        a value built on nothing but such results, is recorded so as well:
+        no refutation rests on it either, and :meth:`_statable_part` keeps
+        what it owes (#2097).  A stand-in that decides the value outweighs
+        that."""
         ident = term.get_id()
         if by is not None:
-            why = max((found for t in by
-                       if (found := self._untold(t)) is not None),
-                      default=Untold.PROMISE)
-        self._tainted_ids[ident] = max(
-            why, self._tainted_ids.get(ident, why))
+            by_ensures = not any(
+                self._mentions_stand_in(t, by_ensures=False) for t in by)
+        if not by_ensures:
+            self._by_ensures_ids.discard(ident)
+        elif ident not in self._tainted_ids:
+            self._by_ensures_ids.add(ident)
+        self._tainted_ids.add(ident)
         self._id_holders.append(term)
         self._opaque_tainted = True
 
     def _note_byte(self, node: ast.Expr, term: z3.ExprRef) -> None:
-        """Register the value *term* of *node* as one no refutation may rest
-        on where the node is a `Byte` (#2158).
+        """Hold every refutation to a `Byte`'s range where *node*, whose
+        value is *term*, is a `Byte` or the number of one (#2158).
 
-        A `Byte` is a term of the integer sort, and its range is stated
-        nowhere: a host can call an exported function with a number no
-        `Byte` holds (#2136), so `0 .. 255` is not a fact of every run.  The
-        solver may then choose 256, and a refutation over that names a value
-        no `Byte` has.  Every expression of the type is translated here,
-        wherever its value comes from, so this is the one place.
-
-        A value the program fixes is itself: a literal is not registered,
-        and of a join each arm's value is, not the join.  Nor is one whose
-        range the context holds (`byte_range`)."""
-        if term.sort() != z3.IntSort() or z3.is_int_value(term):
+        A `Byte` is a term of the integer sort, and no proof is told its
+        range (`byte_range`), so a model may give it 256, and a refutation
+        over that names a value no `Byte` has.  The range goes with the
+        premises of a refutation instead (`_unstated`).  Every expression of
+        the type is translated by `translate_expr`, wherever its value comes
+        from, so this is the one place.  A `Byte` with no term (an array's
+        element, a generic's result) is read through `byte_to_int` alone,
+        whose call is then the stand-in, so that call is held too."""
+        if (term.sort() != z3.IntSort() or z3.is_int_value(term)
+                or term.get_id() in self._byte_ids):
             return
-        hook = self._recorded_type_hook
-        ty = hook(node) if hook is not None else None
-        if ty is None or strip_refinements(ty) != BYTE:
-            return
-        arms = [term]
-        while arms:
-            value = arms.pop()
-            if z3.is_app_of(value, z3.Z3_OP_ITE):
-                arms.extend(value.children()[1:])
-            elif not (z3.is_int_value(value)
-                      or value.get_id() in self._tainted_ids
-                      or value.get_id() in self._ranged_bytes):
-                self._taint(value, why=Untold.RANGE)
-
-    def byte_range(self, term: z3.ExprRef) -> list[z3.ExprRef]:
-        """The range of the `Byte` *term*, for a caller that states it: of a
-        refinement predicate's binder, which is any value of the base type
-        (spec §2.6).  A refutation over it names a `Byte`, so the term is
-        no stand-in (`_note_byte`)."""
-        self._ranged_bytes.add(term.get_id())
+        if not (isinstance(node, ast.FnCall) and node.name == "byte_to_int"):
+            hook = self._recorded_type_hook
+            ty = hook(node) if hook is not None else None
+            if ty is None or strip_refinements(ty) != BYTE:
+                return
+        self._byte_ids.add(term.get_id())
         self._id_holders.append(term)
-        return [term >= 0, term <= 255]
+        self._unstated.extend(byte_range(term))
 
     def _inherit_disclosure(self, node: object, stand_in: z3.ExprRef) -> bool:
         """A stand-in term inherits the disclosure of the value it replaces.
@@ -6934,27 +6919,13 @@ class SmtContext:
         return False
 
     def _mentions_stand_in(
-        self, term: z3.ExprRef, least: Untold = Untold.RANGE,
+        self, term: z3.ExprRef, *, by_ensures: bool = True,
     ) -> bool:
         """Whether *term* holds a term no refutation may rest on (#1696,
-        R4), for a reason as strong as *least*."""
-        found = self._untold(term, enough=least)
-        return found is not None and found >= least
-
-    def reads_untranslated(self, term: z3.ExprRef) -> bool:
-        """Whether *term* holds a stand-in for a part of the program that
-        was not read, which a `Byte` is not."""
-        return self._mentions_stand_in(term, Untold.PROMISE)
-
-    def _untold(
-        self, term: z3.ExprRef, *, enough: Untold = Untold.VALUE,
-    ) -> Untold | None:
-        """The strongest reason no refutation may rest on *term*, or None
-        where one may: a stand-in or a value built on one, by `_taint`'s
-        ids, or any ``_opaque_``-named constant.  The search ends at a
-        reason as strong as *enough*.  Iterative with an id-keyed seen-set
+        R4): a stand-in or a value built on one, by `_taint`'s ids, or any
+        ``_opaque_``-named constant.  Without *by_ensures*, a value tainted
+        only through a callee's `ensures` is not one.  Iterative with an id-keyed seen-set
         (shared subterms are common in translated goals)."""
-        found: Untold | None = None
         seen: set[int] = set()
         stack: list[z3.ExprRef] = [term]
         while stack:
@@ -6963,16 +6934,14 @@ class SmtContext:
             if tid in seen:
                 continue
             seen.add(tid)
-            why = self._tainted_ids.get(tid)
+            if tid in self._tainted_ids and (
+                    by_ensures or tid not in self._by_ensures_ids):
+                return True
             if (z3.is_app(t) and t.num_args() == 0
                     and t.decl().name().startswith("_opaque_")):
-                why = Untold.VALUE
-            if why is not None and (found is None or why > found):
-                found = why
-                if found >= enough:
-                    return found
+                return True
             stack.extend(t.children())
-        return found
+        return False
 
     def _translate_block(
         self, block: ast.Block, env: SlotEnv
@@ -8097,7 +8066,8 @@ class SmtContext:
             premises = self.solver.assertions() if keep_premises else None
             self.solver.add(z3.Not(goal))
             result = self.solver.check()
-            # Whether the query below holds every unstated branch entered.
+            # Whether the query below holds what no proof is told: every
+            # unstated branch entered, and every `Byte` in its range.
             entered = result == z3.sat and bool(self._unstated)
             if entered:
                 # #2072: the model may say that a branch whose condition
@@ -8106,7 +8076,9 @@ class SmtContext:
                 # `match` runs, and which one is what nothing says.  So the
                 # refutation is asked again with every such branch entered,
                 # as one question: held one at a time, a second branch left
-                # out stands for the first.  What does not survive is
+                # out stands for the first.  #2158: likewise the model may
+                # give a `Byte` a number no `Byte` holds, so it is asked with
+                # every one in its range.  What does not survive is
                 # undecided, and the model read below is the one that did.
                 # These are premises of no proof, here or where the
                 # remainder search below leaves no model.
@@ -8140,7 +8112,8 @@ class SmtContext:
         if result == z3.unsat:
             if entered:
                 # The remainder search left no model with every unstated
-                # branch entered, so the goal is proved only if it leaves
+                # branch entered and every `Byte` in its range, so the goal
+                # is proved only if it leaves
                 # none without that either.
                 with self._premises(
                         goal, assumptions, offered, in_range=in_range):
@@ -8388,13 +8361,11 @@ class SmtContext:
             and any(self._mentions_stand_in(pc) for pc in self._path_conditions
                     if pc.get_id() in self._branch_premise_ids))
 
-    def _reads_a_stand_in(
-        self, term: z3.ExprRef, least: Untold = Untold.RANGE,
-    ) -> bool:
+    def _reads_a_stand_in(self, term: z3.ExprRef) -> bool:
         """Whether *term* itself reads a term no refutation may rest on
         (`_mentions_stand_in`), or a placeholder a walk bound
         (`_placeholder_hook`)."""
-        if self._opaque_tainted and self._mentions_stand_in(term, least):
+        if self._opaque_tainted and self._mentions_stand_in(term):
             return True
         hook = self._placeholder_hook
         return hook is not None and bool(hook(term))
@@ -8685,11 +8656,12 @@ class SmtContext:
         self._holds_an_assume = False
         self._key_terms.clear()  # with the terms their keys name
         self._tainted_ids.clear()
-        self._ranged_bytes.clear()
+        self._by_ensures_ids.clear()
         self._branch_premise_ids.clear()
         self._no_run_past.clear()
         self._not_stated.clear()
         self._unstated.clear()
+        self._byte_ids.clear()
         self._id_holders.clear()
         self._path_conditions.clear()
         self._call_bindings.clear()  # #1706: empty between calls already
