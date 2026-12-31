@@ -126,7 +126,7 @@ def test_the_nightly_runs_on_its_schedule_and_on_demand() -> None:
     assert nightly["name"] == "Nightly matrix"
     on = _triggers(nightly)
     assert set(on) == {"schedule", "workflow_dispatch"}, on
-    assert on["schedule"] == [{"cron": "0 3 * * *"}]
+    assert on["schedule"] == [{"cron": "0 19 * * *"}]
     assert on["workflow_dispatch"] is None
 
 
