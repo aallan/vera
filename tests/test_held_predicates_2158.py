@@ -615,3 +615,70 @@ def test_repro_2158_a_context_that_cannot_ask_holds_nothing(
 
     monkeypatch.setattr(ContractVerifier, "_fresh_smt", untold)
     assert _claim(program) == "violated"
+
+
+# =====================================================================
+# A generic function no call instantiates
+# =====================================================================
+
+LOW = "type Low = { @Int | @Int.0 < 10 };\n\n"
+
+
+def _return(program: str) -> tuple[set[str], str, str]:
+    """The predicates held while `f` is verified, with the status and the
+    code of its refined return's row."""
+    with held_predicates() as held:
+        verified = pipeline.verify(program)
+    assert verified.ran, verified.checked.errors
+    # The parameter's own row comes before it.
+    row = [o for o in verified.obligations
+           if o.kind == "refine_bind" and o.fn_name == "f"][-1]
+    return set(held), row.status, row.error_code
+
+
+def test_repro_2158_a_parameter_of_a_generic_no_call_instantiates() -> None:
+    """A generic function with no instance has its refined return decided by
+    a path of its own (`_check_generic_refined_return`), over parameters
+    declared as every other function's are.  It refuted this return at
+    `@D.0 = 10`, which the type refuses."""
+    body = "byte_to_int(@D.0)"
+    of = ("type D = { @Byte | byte_to_int(@Byte.0) < 10 };\n\n"
+          "type Low = { @Int | @Int.0 < LIMIT };\n\n")
+    for limit, outcome in (("10", ("tier3", "E506")),
+                           ("9", ("violated", "E505"))):
+        for forall, takes in (("", "@Bool"), ("forall<T> ", "@T")):
+            program = of.replace("LIMIT", limit) + fn(
+                f"{forall}fn f({takes}, @D -> @Low)", body)
+            assert _return(program)[1:] == outcome, (forall, limit)
+
+
+@pytest.mark.parametrize("predicate", PREDICATES)
+@pytest.mark.parametrize("form", FORMS)
+@pytest.mark.parametrize("base", BASES)
+def test_a_generic_holds_of_a_parameter_what_any_function_holds(
+    base: str, form: str, predicate: str,
+) -> None:
+    """One parameter of a refined type, in a function and in a generic that
+    no call instantiates: the same predicates held, and the same refutations.
+    Whether premises that contradict each other prove a claim is not asked
+    here."""
+    of = BASES[base]
+    declares = of.declares + _types(base, form, predicate) + LOW
+    (held, status, _), (generic_held, generic_status, _) = (
+        _return(declares + fn(f"{forall}fn f({takes}, @D -> @Low)", "11"))
+        for forall, takes in (("", "@Bool"), ("forall<T> ", "@T")))
+    assert generic_held == held
+    assert (generic_status == "violated") == (status == "violated")
+
+
+def test_repro_2158_a_predicates_binder_is_held_to_no_check() -> None:
+    """The binder of a predicate over a refined `Byte` is a value of the
+    base that nothing has checked: the table lists no check of a refinement
+    over a refinement.  So the division is refuted at 10, which `D` refuses."""
+    verified = pipeline.verify(
+        "type D = { @Byte | byte_to_int(@Byte.0) < 10 };\n\n"
+        "type E = { @D | 100 / (10 - byte_to_int(@D.0)) > 0 };\n\n"
+        + fn("fn f(@Int -> @Int)", "@Int.0"))
+    assert verified.ran, verified.checked.errors
+    assert [(o.status, o.counterexample) for o in verified.obligations
+            if o.kind == "div_zero"] == [("violated", {"@D.0": "10"})]

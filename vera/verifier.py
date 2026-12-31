@@ -2892,7 +2892,7 @@ class ContractVerifier:
         """A Z3 constant for a value of type *ty*, of the sort *ty* carries.
 
         The one dispatch from a Vera type to its declaration — a parameter's
-        (`_verify_fn` step 1) and a refinement predicate's binder (#1480) —
+        (:py:meth:`_declare_parameters`) and a refinement predicate's binder (#1480) —
         so the two cannot come to model one type two ways.  The `_is_*_type`
         helpers see through a refinement to its base, so a refined value is
         declared at its base's sort; its predicate is a separate fact
@@ -2929,6 +2929,38 @@ class ContractVerifier:
             adt_var = smt.declare_adt(z3_name, ty)
             return adt_var if adt_var is not None else smt.declare_int(z3_name)
         return smt.declare_int(z3_name)
+
+    def _declare_parameters(
+        self, smt: SmtContext, decl: ast.FnDecl, types: list[Type],
+        env: AliasEnv,
+    ) -> tuple[SlotEnv, list[tuple[str, object]], list[object]]:
+        """*decl*'s parameters, of the written *types*, declared in *smt*:
+        the scope that binds them, each one's name and constant, and what
+        their types state.
+
+        The one place a function's parameters are declared, for the main path
+        (`_verify_fn` step 1) and for a generic's refined return
+        (:py:meth:`_check_generic_refined_return`), so the two hold the same
+        premises.  Each constant is named by the slot reference the source
+        binds the parameter to, which a counterexample shows (#1767).  Its
+        predicate is assumed as the matched half of the call-site discharge
+        (#746, R1).  A parameter of a type variable is an `Int` stand-in, of
+        which a proof is told nothing.
+        """
+        slot_env = SlotEnv()
+        declared: list[tuple[str, object]] = []
+        facts: list[object] = []
+        for param_te, ty, name in zip(
+                decl.params, types, self._parameter_slots(decl, env),
+                strict=True):
+            var = self._declare_value(smt, name, ty)
+            smt.declare_input(name, var, ty)
+            slot_env = slot_env.push(
+                self._type_expr_to_slot_name(param_te, env), var)
+            facts.extend(self._declared_type_facts(
+                smt, ty, var, checked=self._table_guards_refinement(ty)))
+            declared.append((name, var))
+        return slot_env, declared, facts
 
     def _declared_type_facts(
         self, smt: SmtContext, ty: Type, var: z3.ExprRef, *,
@@ -3841,6 +3873,9 @@ class ContractVerifier:
         binder_name = f"@{base_key or binder_key or 'binder'}.0"  # pragma: no mutate — the fallbacks are unreached: every base a refinement is written over has a slot name; the name is pinned by test_repro_a_predicate_binds_its_binder_under_its_own_key
         binder = self._declare_value(smt, binder_name, base_ty)  # pragma: no mutate — equivalent as None: the constant is reached through slot_env and listed under binder_name by declare_input; nothing reads its solver name in this fresh context
         smt.declare_input(binder_name, binder, base_ty)
+        # Not *checked* (#2158): no check holds the binder to its base type.
+        # A guard evaluates the predicate on any value of the base, and a
+        # refinement over a refinement has none (`refinement_guard`).
         facts = self._declared_type_facts(smt, base_ty, binder)
         if base_ty == BYTE:
             # A `@Byte` is modelled as an unbounded integer; its range is a
@@ -5216,30 +5251,12 @@ class ContractVerifier:
         fn_env = self._fn_naming_scope(self._current_alias_env, decl, enclosing)
         smt = self._fresh_smt(CalleeScope(fn_env, fn_lookup))
         smt.open_entry()
-        slot_env = SlotEnv()
 
-        # 1. Declare Z3 constants for parameters
-        # #746: a refined param is a value the caller proved satisfies the
-        # refinement (the matched half of the call-site discharge, R1), so its
-        # predicate is assumed into the body — parallel to declare_nat's
-        # implicit `>= 0`.  Collected here (where each param's Z3 var is in
-        # hand) and folded into `assumptions` below.
-        refined_param_assumptions: list[object] = []
+        # 1. Declare Z3 constants for parameters; what their types state is
+        # folded into `assumptions` below.
         param_types = [self._written_type(p) for p in decl.params]
-        # #1767: each constant is named by the slot reference the source
-        # binds the parameter to, which a counterexample shows.
-        slot_refs = self._parameter_slots(decl, fn_env)
-        entry_params: list[tuple[str, object]] = []
-        for param_te, param_ty, z3_name in zip(
-                decl.params, param_types, slot_refs, strict=True):
-            type_name = self._type_expr_to_slot_name(param_te, fn_env)
-            var = self._declare_value(smt, z3_name, param_ty)
-            smt.declare_input(z3_name, var, param_ty)
-            slot_env = slot_env.push(type_name, var)
-            refined_param_assumptions.extend(self._declared_type_facts(
-                smt, param_ty, var,
-                checked=self._table_guards_refinement(param_ty)))
-            entry_params.append((z3_name, var))
+        slot_env, entry_params, refined_param_assumptions = (
+            self._declare_parameters(smt, decl, param_types, fn_env))
         # #1928: what a call's guard may omit, being held already: these
         # premises are asserted into the base context below (step 4), and
         # every proof this function makes rests on them.
@@ -5248,7 +5265,7 @@ class ContractVerifier:
         smt.standing_parameters = tuple(
             (var, ty) for (_n, var), ty in zip(
                 entry_params, param_types,
-                strict=True,  # pragma: no mutate — equivalent: entry_params gets one entry per param_types element (the loop above zips them strictly), so strictness changes nothing; measured (full digest SAME)
+                strict=True,  # pragma: no mutate — equivalent: entry_params gets one entry per param_types element (`_declare_parameters` zips them strictly), so strictness changes nothing; measured (full digest SAME)
             )
             if z3.is_expr(var)
             and  # pragma: no mutate — equivalent: every entry var is a declared z3 constant (`_declare_value`) and no written type is None (`_written_type` raises), so both operands are always true; measured (full digest SAME)
@@ -13675,20 +13692,8 @@ class ContractVerifier:
         smt = self._fresh_smt(
             CalleeScope(fn_env, self._scoped_fn_lookup(decl, enclosing)))
         smt.open_entry()
-        slot_env = SlotEnv()
-        assumptions: list[object] = []
-        slot_refs = self._parameter_slots(decl, fn_env)
-        for param_te, z3_name in zip(decl.params, slot_refs, strict=True):
-            param_ty = self._written_type(param_te)
-            type_name = self._type_expr_to_slot_name(param_te, fn_env)
-            # The main path's declaration and premise (`_verify_fn` step 1):
-            # a concrete parameter's range, `Nat` components and refinements
-            # (#746, #1430, #1814); a parameter of a type variable is an
-            # `Int` stand-in of which nothing is stated.
-            var = self._declare_value(smt, z3_name, param_ty)
-            smt.declare_input(z3_name, var, param_ty)
-            slot_env = slot_env.push(type_name, var)
-            assumptions.extend(self._declared_type_facts(smt, param_ty, var))
+        slot_env, _, assumptions = self._declare_parameters(
+            smt, decl, [self._written_type(p) for p in decl.params], fn_env)
         # Assume translatable preconditions too — a `requires(...)` may imply
         # the return predicate.
         for contract in decl.contracts:
