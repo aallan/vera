@@ -24,9 +24,13 @@ name: Nightly matrix
 # GitHub dropped cells unrun is re-run by matrix-rerun.yml, at most twice
 # (scripts/matrix_rerun.py).
 
+# The cron is 19:00 UTC so that the run starts in the small hours.  GitHub
+# starts a scheduled run of this workflow hours after its cron: six to eight
+# hours on each day from 2026-12-20 to 2026-12-31, when a cron of 03:00
+# started the run between 08:54 and 10:41.
 on:
   schedule:
-    - cron: "0 3 * * *"
+    - cron: "0 19 * * *"
   workflow_dispatch:
 
 permissions: {}
