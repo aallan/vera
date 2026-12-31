@@ -58,6 +58,10 @@ the extra installed, `vera lsp` prints a message naming the missing
 package and the install command, and exits; every other `vera` command
 works without it.
 
+`vera verify` and `vera test` write a line to stderr when the solver has
+worked on one obligation for more than two seconds. The server drives the
+same solver and writes no such line, on stdout or stderr.
+
 ### Wiring up an editor
 
 - **VS Code**: install [Vera Language from the VS Code
