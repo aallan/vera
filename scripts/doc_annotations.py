@@ -103,7 +103,9 @@ read or refused:
   elements of :data:`CODE_TAGS`, an element with a ``language-`` class, and one
   styled as code are refused;
 - inline code is no block: a backtick span, or a ``<code>`` of one line with
-  no ``language-`` class.
+  no ``language-`` class;
+- a comment that is no marker goes through the same reader, and is refused
+  where that finds code: no page shows it, and an agent reads the file.
 
 GitHub reads some Markdown otherwise than CommonMark does.  A document whose
 code could depend on the difference is refused (:func:`_readings_differ` and
@@ -566,7 +568,34 @@ def _read_html(markup: str, line: int, *, page: bool) -> Document:
         refused.append(
             f"line {line}: HTML whose code depends on whether what a <script>, "
             f"<style> or <title> holds is read as markup")
+    for event in reader.events:
+        if isinstance(event, Comment) and not _is_marker(event.source):
+            refused += _refused_comment(event, page=page)
     return Document(tuple(reader.events), tuple(refused))
+
+
+def _is_marker(comment: str) -> bool:
+    """Whether *comment* is one of this repository's markers whole, which has a
+    reader of its own: ``vera:skip`` and the others, a template, or one of
+    scripts/render_lists.py's."""
+    return _COMMENT_RE.fullmatch(comment) is not None and any(
+        pattern.match(comment.split("\n")[0])
+        for pattern in (MARKER_RE, _TEMPLATE_OPEN_RE, _RENDER_LISTS_RE))
+
+
+def _refused_comment(comment: Comment, *, page: bool) -> Iterator[str]:
+    """Why a comment is refused.  No page shows its text, and an agent reads
+    the file, so the text goes through the reader its document does and may
+    hold no code, and nothing that reader refuses."""
+    text = re.sub(r"--!?>$", "", comment.source.removeprefix("<!--"))
+    held = _read_html(text, 1, page=True) if page else _read_markdown(text)
+    first = next((e for e in held.events if isinstance(e, FencedBlock)), None)
+    if first is not None or held.refused:
+        yield (
+            f"line {comment.line}: a comment that holds "
+            + ("a code block" if first is not None else
+               "what the gate refuses outside one, " + held.refused[0].split(": ", 1)[1])
+            + " — move the code out of the comment")
 
 
 # What GitHub adds to CommonMark that can move a block, and the parser has no
@@ -698,12 +727,13 @@ def _read_markdown(text: str) -> Document:
             held = _read_html(token.content, line, page=False)
             found = list(held.events)
             refused += held.refused
-            if not token.content.lstrip().startswith("<!--") and any(
+            if not held.refused and any(
                 t.type == "fence" for t in _parsed(token.content, _NO_HTML_PARSER)[1]
             ):
                 why.append(
                     "a fence inside an HTML block, which GitHub shows as text — "
-                    "leave a blank line above the fence")
+                    "leave a blank line above the fence, or move it out of the "
+                    "comment")
         elif token.type == "definition":
             if str(token.meta["label"]).startswith("^"):
                 why.append(_FOOTNOTE)
@@ -1567,19 +1597,30 @@ def evaluate_block(
 
 def strip_annotations(text: str) -> str:
     """Remove the vera:skip, vera:run, vera:no-run and vera:in markers, the
-    vera:template comments, and the render_lists block markers, with the lines
-    they are on (used by build_site.py so the markers never leak into generated
-    site assets).  What a fence holds is left as it is."""
+    vera:template comments, and the render_lists block markers (used by
+    build_site.py so the markers never leak into generated site assets).  What
+    a fence holds is left as it is.
+
+    A marker goes with its lines, except where it is the first block of a list
+    item: there it leaves an empty comment, since what follows is in the item
+    only while the item has a first line.
+    """
     lines, tokens = _parsed(text)
-    dropped: set[int] = set()
+    kept: list[str] = []
+    at = 0
+    opens_item = False
     for token in tokens:
-        if token.type == "html_block" and token.map is not None:
-            comment = token.content.strip()
-            whole = _COMMENT_RE.fullmatch(comment)
-            if whole is not None and any(
-                pattern.match(comment.split("\n")[0])
-                for pattern in (MARKER_RE, _TEMPLATE_OPEN_RE, _RENDER_LISTS_RE)
-            ):
-                dropped.update(range(*token.map))
-    kept = "\n".join(line for n, line in enumerate(lines) if n not in dropped)
-    return kept + "\n" if text.endswith("\n") and kept else kept
+        first_block = opens_item
+        opens_item = token.type == "list_item_open" or (
+            opens_item and token.type.endswith("_open"))
+        if token.type != "html_block" or token.map is None or not _is_marker(
+            token.content.strip()
+        ):
+            continue
+        first, end = token.map
+        kept += lines[at:first]
+        if first_block:
+            kept.append(lines[first][:lines[first].index("<!--")] + "<!-- -->")
+        at = end
+    stripped = "\n".join([*kept, *lines[at:]])
+    return stripped + "\n" if text.endswith("\n") and stripped else stripped

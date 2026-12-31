@@ -354,5 +354,22 @@
  "forms/text-and-a-fence": "fence-below fence-after-a-blank tildes-below tildes-after-a-blank long-fence-below long-fence-after-a-blank fence-at-3-below fence-at-3-after-a-blank fence-at-4-below fence-at-4-after-a-blank fence-on-an-item-below fence-on-an-item-after-a-blank fence-on-a-plus-item-below fence-on-a-plus-item-after-a-blank fence-on-a-number-below fence-on-a-number-after-a-blank fence-in-a-quote-below fence-in-a-quote-after-a-blank fence-in-a-tight-quote-below fence-in-a-tight-quote-after-a-blank fence-in-a-quoted-item-below fence-in-a-quoted-item-after-a-blank fence-in-an-item-quote-below fence-in-an-item-quote-after-a-blank fence-left-of-its-opener-below fence-left-of-its-opener-after-a-blank fence-closed-too-deep-below fence-closed-too-deep-after-a-blank indented-below indented-after-a-blank indented-by-a-tab-below indented-by-a-tab-after-a-blank indented-further-below indented-further-after-a-blank indented-on-an-item-below indented-on-an-item-after-a-blank indented-on-a-number-below indented-on-a-number-after-a-blank indented-in-a-quote-below indented-in-a-quote-after-a-blank indented-in-a-quote-by-tabs-below indented-in-a-quote-by-tabs-after-a-blank indented-in-a-quoted-item-below indented-in-a-quoted-item-after-a-blank",
  "forms/template": "fence-below fence-after-a-blank tildes-below tildes-after-a-blank long-fence-below long-fence-after-a-blank fence-at-3-below fence-at-3-after-a-blank fence-at-4-below fence-at-4-after-a-blank fence-on-an-item-below fence-on-an-item-after-a-blank fence-on-a-plus-item-below fence-on-a-plus-item-after-a-blank fence-on-a-number-below fence-on-a-number-after-a-blank fence-in-a-quote-below fence-in-a-quote-after-a-blank fence-in-a-tight-quote-below fence-in-a-tight-quote-after-a-blank fence-in-a-quoted-item-below fence-in-a-quoted-item-after-a-blank fence-in-an-item-quote-below fence-in-an-item-quote-after-a-blank fence-left-of-its-opener-below fence-left-of-its-opener-after-a-blank fence-closed-too-deep-below fence-closed-too-deep-after-a-blank indented-below indented-after-a-blank indented-by-a-tab-below indented-by-a-tab-after-a-blank indented-further-below indented-further-after-a-blank indented-on-an-item-below indented-on-an-item-after-a-blank indented-on-a-number-below indented-on-a-number-after-a-blank indented-in-a-quote-below indented-in-a-quote-after-a-blank indented-in-a-quote-by-tabs-below indented-in-a-quote-by-tabs-after-a-blank indented-in-a-quoted-item-below indented-in-a-quoted-item-after-a-blank",
  "forms/text-and-a-template": "fence-below fence-after-a-blank tildes-below tildes-after-a-blank long-fence-below long-fence-after-a-blank fence-at-3-below fence-at-3-after-a-blank fence-at-4-below fence-at-4-after-a-blank fence-on-an-item-below fence-on-an-item-after-a-blank fence-on-a-plus-item-below fence-on-a-plus-item-after-a-blank fence-on-a-number-below fence-on-a-number-after-a-blank fence-in-a-quote-below fence-in-a-quote-after-a-blank fence-in-a-tight-quote-below fence-in-a-tight-quote-after-a-blank fence-in-a-quoted-item-below fence-in-a-quoted-item-after-a-blank fence-in-an-item-quote-below fence-in-an-item-quote-after-a-blank fence-left-of-its-opener-below fence-left-of-its-opener-after-a-blank fence-closed-too-deep-below fence-closed-too-deep-after-a-blank indented-below indented-after-a-blank indented-by-a-tab-below indented-by-a-tab-after-a-blank indented-further-below indented-further-after-a-blank indented-on-an-item-below indented-on-an-item-after-a-blank indented-on-a-number-below indented-on-a-number-after-a-blank indented-in-a-quote-below indented-in-a-quote-after-a-blank indented-in-a-quote-by-tabs-below indented-in-a-quote-by-tabs-after-a-blank indented-in-a-quoted-item-below indented-in-a-quoted-item-after-a-blank",
- "forms/template-never-closed": ""
+ "forms/template-never-closed": "",
+ "comment/top": "",
+ "comment/quote": "",
+ "comment/tight-quote": "",
+ "comment/dash-2": "",
+ "comment/dash-3": "",
+ "comment/dash-4": "",
+ "comment/dash-5": "",
+ "comment/number-3": "",
+ "comment/number-4": "",
+ "comment/number-5": "",
+ "comment/quote-in-quote": "",
+ "comment/dash-in-quote": "",
+ "comment/number-in-quote": "",
+ "comment/quote-in-dash": "",
+ "comment/dash-in-dash": "",
+ "comment/number-in-dash": "",
+ "comment/dash-in-number": ""
 }

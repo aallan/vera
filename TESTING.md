@@ -1901,7 +1901,7 @@ Two parsers say which lines of a document are code, and no rule of the gate read
 - an indented code block states no language, and is refused;
 - a `<pre>` is read when it is closed, holds text and styling alone, and names its language once, in its `class`; `<samp>`, `<kbd>`, `<tt>`, `<textarea>`, `<xmp>`, `<listing>`, `<plaintext>`, a `<code>` of more than one line, any other element with a `language-` class, and one with a monospace or `white-space` style are refused.
 
-Inline code is no block: a backtick span, or a `<code>` on one line with no `language-` class.  Text that a stylesheet alone shows as code is outside the gate.
+Inline code is no block: a backtick span, or a `<code>` on one line with no `language-` class.  Text that a stylesheet alone shows as code is outside the gate.  The text of a comment that is no marker goes through the same reader, and a comment that holds code refuses its document: no page shows it, but an agent reads the file.
 
 GitHub reads some Markdown otherwise than CommonMark does, and the gate may see more code than the page shows, never less.  A document is refused where a difference could move a block: a footnote definition, a `$$` or dollar-backtick formula, a white-space character other than a space or a tab, a fence inside an HTML block, markup inside a comment in a paragraph, and an alert or front matter that changes which lines are code.  `tests/test_doc_block_forms_2135.py` generates documents and holds the gate to pandoc's reading of each, which `tests/fixtures/doc_block_forms_pandoc.json` records.
 

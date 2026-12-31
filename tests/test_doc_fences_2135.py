@@ -624,6 +624,32 @@ def test_a_diagnostic_comment_inside_a_paragraph_is_refused(tmp_path: Path) -> N
     assert GATE.refused_blocks(path) != []
 
 
+@pytest.mark.parametrize("marker", [
+    '<!-- vera:run fn="main" stdout="7" -->',
+    '<!-- vera:template name="t" sample="7"\n$fence\n-->',
+], ids=["marker", "template"])
+@pytest.mark.parametrize("first, rest", [
+    ("- ", "  "), ("> ", "> "), ("1. ", "   "), ("12) ", "    "), ("> - ", ">   "),
+    ("- > ", "  > "), ("-\n  ", "  "),
+])
+@pytest.mark.parametrize("gap", [0, 1])
+def test_repro_a_stripped_marker_leaves_its_container(
+    first: str, rest: str, gap: int, marker: str,
+) -> None:
+    """The site's text has the block where the document has it."""
+    reader = _load("doc_annotations")
+    below = [*marker.split("\n"), *[""] * gap, "```vera", "x", "```", "text"]
+    text = first + ("\n" + rest).join(below) + "\n"
+    stripped = reader.strip_annotations(text)
+    assert "vera:" not in stripped and "$fence" not in stripped
+
+    def shape(document: str) -> list[tuple[str, int, str]]:
+        return [(t.type, t.level, t.content) for t in reader._parsed(document)[1]
+                if t.type != "html_block"]
+
+    assert shape(stripped) == shape(text), stripped
+
+
 def test_a_template_closed_on_its_line_takes_that_line_alone() -> None:
     text = 'before\n<!-- vera:template name="t" sample="x" -->\nafter\n'
     assert _load("doc_annotations").strip_annotations(text) == "before\nafter\n"

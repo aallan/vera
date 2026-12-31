@@ -149,7 +149,6 @@ CONTEXTS = {
         "table": "<table><tr><td>b",
         "open-comment": "<!-- open",
         "closed-comment": "<!-- closed -->",
-        "comment-with-a-pre": '<!-- <pre class="language-text"> -->',
         "html-block": "<div>",
         "inline-code": "<code>x</code>",
         "pre": '<pre class="language-text">x</pre>',
@@ -228,6 +227,25 @@ PLACES = {
 }
 
 
+# A comment round a block, and the forms that are code in it.  No page shows
+# them, and an agent reads the file: none may be silent, whatever
+# pandoc's page holds.  Text straight above a block takes in an indented line
+# and a number other than 1; past "--!>", where HTML ends the comment, a page
+# shows the rest as raw HTML, in which indentation makes no code.
+_IN_TEXT = {**{name: text for name, text in FENCES.items()
+               if name not in ("fence-at-4", "fence-on-a-number")}, **DEEP, **TAGS}
+COMMENTS = {
+    "bare": ("<!--\n{}\n-->", {**FENCES, **INDENTED, **DEEP, **TAGS}),
+    "apart": ("<!--\n\n{}\n\n-->", {**FENCES, **INDENTED, **DEEP, **TAGS}),
+    "under-text": ("<!-- some text\n{}\n-->", _IN_TEXT),
+    "past-its-html-end": ("<!-- a --!>\n{}\n-->", {
+        name: text for name, text in _IN_TEXT.items()
+        if name not in DEEP and name != "fence-in-a-footnote"}),
+    "after-another": ("<!-- closed -->\n<!--\n{}\n-->", {**FENCES, **INDENTED, **DEEP, **TAGS}),
+    "never-closed": ("<!--\n{}", {**FENCES, **INDENTED, **DEEP, **TAGS}),
+}
+
+
 def _indent(text: str, by: str) -> str:
     return "\n".join((by + line).rstrip(" ") for line in text.split("\n"))
 
@@ -273,6 +291,11 @@ def generated() -> dict[str, dict[str, str]]:
             for form, block in {**FENCES, **INDENTED, **DEEP}.items()
             for join in ("below", "after-a-blank")
         }
+    for container in CONTAINERS:
+        groups[f"comment/{container}"] = {
+            f"{wrapper}-{form}": _in_container(container, "", text.format(block))
+            for wrapper, (text, forms) in COMMENTS.items() for form, block in forms.items()
+        }
     return groups
 
 
@@ -314,8 +337,11 @@ def test_the_verdicts_are_of_the_documents_the_generator_makes() -> None:
     assert list(verdicts) == list(GENERATED)
     for group, documents in GENERATED.items():
         assert set(verdicts[group].split()) <= set(documents), group
-    code = sum(len(names.split()) for names in verdicts.values())
-    assert code > sum(map(len, GENERATED.values())) // 3
+    shown = {group: names for group, names in verdicts.items() if "comment/" not in group}
+    code = sum(len(names.split()) for names in shown.values())
+    assert code > sum(len(GENERATED[group]) for group in shown) // 3
+    # A page shows nothing of a comment, so its groups have a test of their own.
+    assert not any(verdicts[group] for group in set(verdicts) - set(shown))
 
 
 @pytest.mark.parametrize("group", GENERATED)
@@ -328,6 +354,20 @@ def test_no_code_block_of_a_page_is_passed_over(group: str, tmp_path: Path) -> N
         if _is_silent(path):
             silent.append(name)
     assert silent == []
+
+
+@pytest.mark.parametrize("container", CONTAINERS)
+def test_no_code_in_a_comment_is_passed_over(container: str, tmp_path: Path) -> None:
+    path = tmp_path / "doc.md"
+    silent = []
+    for name, text in GENERATED[f"comment/{container}"].items():
+        path.write_text(text, encoding="utf-8")
+        if _is_silent(path):
+            silent.append(name)
+    # This quote's marker takes one of the four columns, so nothing is code.
+    assert silent == ([
+        "bare-indented", "apart-indented", "after-another-indented"]
+        if container == "tight-quote" else [])
 
 
 # ---------------------------------------------------------------------------
@@ -420,6 +460,44 @@ def test_a_comment_inside_a_block_or_a_marker_inside_text_is_refused(tmp_path: P
         assert READER.refused_blocks(path) != [], text
 
 
+def test_repro_the_reviewers_mutants_of_the_reader(tmp_path: Path) -> None:
+    """One document for each line of the reader that a change to would have
+    gone unseen."""
+    path = tmp_path / "doc.md"
+    for text, words in (
+        ("---\na: |\n  ```vera\n  x\n  ```\n...\n", "front matter"),
+        ('---\n<pre class="language-text">\n---\nx</pre>\n', "front matter"),
+        ("```text\n````vera\nx\n```\n", "holds the opening of another"),
+        ("> " * 5000 + "x\n", "nested too deep"),
+        *((f"a{c}b\n", "a white-space character") for c in ODD
+          if c.isspace() and c not in "\t\r"),
+    ):
+        path.write_text(text, encoding="utf-8")
+        assert any(words in why for why in READER.refused_blocks(path)), (text[:40], words)
+    path.write_text("```&#118;era\nx\n```\n", encoding="utf-8")
+    assert [block.lang for block in READER.scan_markdown(path)[0]] == ["vera"]
+
+
+def test_repro_the_reviewers_mutants_of_a_page(tmp_path: Path) -> None:
+    path = tmp_path / "page.html"
+    pre = '<pre class="language-vera">x</pre>'
+    marker = '<!-- vera:run fn="main" stdout="7" -->'
+
+    def scan(text: str) -> tuple[list[Any], list[str]]:
+        path.write_text(text, encoding="utf-8")
+        blocks, problems = READER.scan_html(path)
+        return blocks, problems
+
+    ((block,), problems) = scan(f"<!-- a --!>{pre}<!-- b -->\n")
+    assert (block.content, problems) == ("x", [])
+    ((block,), problems) = scan('<pre\nclass="language-vera">x</pre>\n')
+    assert (block.line, block.content_line, problems) == (1, 2, [])
+    ((block,), problems) = scan(f"{marker}<!x>{pre}\n")
+    assert block.runs == () and "dangling" in problems[0]
+    # A browser takes no comment out of a script, so no marker is there.
+    assert scan(f"<script>{marker}</script>\n{pre}\n")[1] == []
+
+
 def test_a_page_with_windows_line_ends_reads_the_same(tmp_path: Path) -> None:
     page = '<p>a\n<pre class="language-vera">\nx\ny\n</pre>\n'
     path = tmp_path / "page.html"
@@ -427,6 +505,46 @@ def test_a_page_with_windows_line_ends_reads_the_same(tmp_path: Path) -> None:
         path.write_bytes(text.encode())
         ((block,), problems) = READER.scan_html(path)
         assert (block.content, block.line, block.content_line, problems) == ("x\ny", 2, 3, [])
+
+
+def test_repro_code_in_a_comment_is_refused(tmp_path: Path) -> None:
+    """An agent reads the file and not the page.  A comment's text goes through
+    the reader its document does."""
+    fence = f"```vera\n{BAD}\n```"
+    pre = f'<pre><code class="language-vera">{BAD}</code></pre>'
+    for name, text in (
+        ("doc.md", f"Text.\n\n<!--\n{fence}\n-->\n"),
+        ("doc.md", f"- item\n\n  <!--\n{_indent(fence, '  ')}\n  -->\n"),
+        ("doc.md", f"> <!--\n{_indent(fence, '> ')}\n> -->\n"),
+        ("doc.md", f"Text.\n\n<!-- a --!>\n{fence}\n-->\n"),
+        ("doc.md", f"Text.\n\n<!--\n{pre}\n-->\n"),
+        ("doc.md", f"Text.\n\n<!--\n\n    {BAD}\n\n-->\n"),
+        ("doc.md", f"<div>\n<!--\n{fence}\n-->\n</div>\n"),
+        ("page.html", f"<p>Text.\n<!--\n{pre}\n-->\n"),
+        ("doc.md", f'<!--\n<pre class="language-vera">{BAD}</pre>\n-->\n'),
+        ("page.html", f'<!--\n<pre class="language-vera">{BAD}</pre>\n-->\n'),
+        ("doc.md", f'<!-- vera:template name="t" sample="1"\n{fence}\n-->\n'),
+    ):
+        path = tmp_path / name
+        path.write_text(text, encoding="utf-8")
+        assert any("comment" in why for why in READER.refused_blocks(path)), text
+
+
+def test_a_comment_of_prose_or_a_marker_is_not_refused(tmp_path: Path) -> None:
+    path = tmp_path / "doc.md"
+    for text in (
+        "<!-- a note -->\n", "<!-- a note\n     that goes on -->\n",
+        "<!-- one\n\ntwo `x` -->\n", "<!-- a note\n\n    -->\n",
+        "<!-- a note\n\n    --!>\n", "text <!-- a note --> text\n",
+        '<!-- vera:run fn="main" stdout="``` <pre> $$" -->\n',
+        '<!-- vera:template name="t" sample="1"\n    $fence\n-->\n',
+        "<!-- render_lists:begin effects -->\n",
+    ):
+        path.write_text(text, encoding="utf-8")
+        assert READER.refused_blocks(path) == [], text
+    page = tmp_path / "page.html"  # indentation makes no code in HTML
+    page.write_text("<!--\n\n    <p>a note</p>\n-->\n", encoding="utf-8")
+    assert READER.refused_blocks(page) == []
 
 
 def test_every_rule_of_the_parser_has_a_handler() -> None:
