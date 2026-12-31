@@ -1109,6 +1109,20 @@
     ]
   },
   {
+    "id": "ch05_decreases_once",
+    "file": "ch05_decreases_once.vera",
+    "chapter": 5,
+    "title": "A second decreases clause on one function is a checker error (#2156)",
+    "level": "check",
+    "spec_ref": "Section 5.6.1",
+    "expected_error": "E194",
+    "features": [
+      "decreases",
+      "termination",
+      "check_error"
+    ]
+  },
+  {
     "id": "ch05_reserved_fn_name_rejected",
     "file": "ch05_reserved_fn_name_rejected.vera",
     "chapter": 5,
