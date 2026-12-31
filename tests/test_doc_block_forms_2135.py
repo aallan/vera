@@ -436,8 +436,8 @@ def test_no_code_in_a_comment_is_passed_over(container: str, tmp_path: Path) -> 
         if container == "tight-quote" else [])
 
 
-# What a parser can meet inside a <pre> that is neither text nor a styling tag
-# in strict form.  Each holds the planted line where it can.
+# What a parser can meet inside a <pre> that is neither text nor a <span> in the
+# one form (tests/test_doc_pre_form_2135.py holds the form).  Each holds the planted line where it can.
 IN_A_PRE = {
     "comment": f"<!-- {BAD} -->", "end-of-nothing": f"</ {BAD}>", "empty-end": "</>",
     "declaration": f"<!{BAD}>", "instruction": f"<?{BAD}>", "cdata": f"<![CDATA[{BAD}]]>",
@@ -454,7 +454,7 @@ IN_A_PRE = {
 
 @pytest.mark.parametrize("construct", IN_A_PRE)
 @pytest.mark.parametrize("name", ["doc.md", "page.html"])
-def test_a_pre_holds_text_and_strict_styling_alone(
+def test_a_pre_holds_text_and_spans_alone(
     name: str, construct: str, tmp_path: Path,
 ) -> None:
     """At each place in the block, and at the line the construct is on."""
@@ -615,8 +615,8 @@ def test_repro_the_reviewers_mutants_of_a_page(tmp_path: Path) -> None:
 
     ((block,), problems) = scan(f"<!-- a --!>{pre}<!-- b -->\n")
     assert (block.content, problems) == ("x", [])
-    ((block,), problems) = scan('<pre\nclass="language-vera">x</pre>\n')
-    assert (block.line, block.content_line, problems) == (1, 2, [])
+    ((block,), problems) = scan('<pre class="language-vera">\n\nx</pre>\n')
+    assert (block.line, block.content_line, problems) == (1, 3, [])
     ((block,), problems) = scan(f"{marker}<!x>{pre}\n")
     assert block.runs == () and "dangling" in problems[0]
     # A browser takes no comment out of a script, so no marker is there.
@@ -703,20 +703,21 @@ def test_repro_nothing_in_a_pre_is_dropped(tmp_path: Path) -> None:
         assert any(why.startswith(f"line {line}: ") for why in refused), (text, refused)
 
 
-def test_a_pre_holds_text_and_styling(tmp_path: Path) -> None:
+def test_a_pre_holds_text_and_spans(tmp_path: Path) -> None:
     path = tmp_path / "page.html"
     path.write_text(
-        '<pre class="language-text">1 < 2 -> &lt;IO&gt; & <span class="kw" hidden\n'
-        "data-x='y'>a</span> <B>b</B\n> <a href=\"x?a=1&amp;b=2\">c</a></pre >\n",
+        '<pre class="language-text">1 &lt; 2 -> &lt;IO&gt; & <span class="kw">a</span> '
+        '<span class="err-head">b\n<span class="k">c</span></span></pre>\n',
         encoding="utf-8")
     ((block,), problems) = READER.scan_html(path)
-    assert (block.content, problems) == ("1 < 2 -> <IO> & a b c", [])
+    assert (block.content, problems) == ("1 < 2 -> <IO> & a b\nc", [])
 
 
 def test_a_part_the_parser_gives_no_position_for_is_refused(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The parser goes on from where it was, or the block is refused."""
+    """The block is judged by its whole source, whatever the parser says of
+    the parts."""
     path = tmp_path / "page.html"
     whole = READER._HtmlReader.updatepos
     for text, skipped in (("one <?x> two", "<?"), ("one <b>two</b>", "<b")):
@@ -751,7 +752,7 @@ def test_a_tag_that_no_reader_reads_is_refused(
 def test_markup_that_hides_no_code_is_not_refused(tmp_path: Path) -> None:
     path = tmp_path / "page.html"
     for text in (
-        "<p title='a <b>'>x</p>\n<pre class='language-text'>x</pre>\n",
+        "<p title='a <b>'>x</p>\n<pre class=\"language-text\">x</pre>\n",
         "<!DOCTYPE html>\n<p title='Array<Int>, a <b>'>x\n",
         "<script>\nif (a < b) { x.innerHTML = '<div>' + y + '</div>'; }\n</script>\n",
         "<!-- a <b>note</b> -->\n<?xml version='1.0'?>\n",

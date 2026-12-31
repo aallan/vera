@@ -225,7 +225,7 @@ class TestScanHtml:
         path.write_text(
             '<div class="code-block">\n'
             '<!-- vera:skip-parse category="FRAGMENT" reason="teaser" -->\n'
-            '<pre><span class="kw">fn</span> broken(</pre>\n'
+            '<pre class="language-vera"><span class="kw">fn</span> broken(</pre>\n'
             "</div>\n",
             encoding="utf-8",
         )
@@ -240,7 +240,7 @@ class TestScanHtml:
     def test_pre_block_without_annotation(self, tmp_path: Path) -> None:
         path = tmp_path / "index.html"
         path.write_text(
-            "<pre>fn f(@Int -&gt; @Int)</pre>\n",
+            '<pre class="language-vera">fn f(@Int -&gt; @Int)</pre>\n',
             encoding="utf-8",
         )
         blocks, problems = scan_html(path)
@@ -254,7 +254,7 @@ class TestScanHtml:
         # the gate loudly even with no annotation pending.
         path = tmp_path / "index.html"
         path.write_text(
-            "<div>\n<pre>fn broken(\nno closing tag\n",
+            '<div>\n<pre class="language-vera">fn broken(\nno closing tag\n',
             encoding="utf-8",
         )
         blocks, problems = scan_html(path)
@@ -514,7 +514,7 @@ class TestRunMarkers:
         path = tmp_path / "index.html"
         path.write_text(
             '<!-- vera:run fn="main" stdout="5" -->\n'
-            "<pre>public fn main(-&gt; @Int) {}</pre>\n",
+            '<pre class="language-vera">public fn main(-&gt; @Int) {}</pre>\n',
             encoding="utf-8",
         )
         blocks, problems = scan_html(path)

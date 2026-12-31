@@ -118,13 +118,13 @@ def test_a_misspelt_tag_is_reported(tmp_path: Path) -> None:
 
 def test_an_html_block_states_its_language_as_a_class(tmp_path: Path) -> None:
     text = (
-        '<pre class="mono language-text">match</pre>\n'
+        '<pre class="language-text">match</pre>\n'
         '<pre>match</pre>\n'
-        '<pre class="language-vera">\n\nprivate <b>fn</b> f(\n</pre>\n'
+        '<pre class="language-vera">\n\nprivate <span class="kw">fn</span> f(\n</pre>\n'
     )
     found = _findings(tmp_path, text, "page.html")
     (untagged,) = found.problems
-    assert "page.html line 2" in untagged and "no language tag" in untagged
+    assert "page.html line 2" in untagged and 'write <pre class="language-NAME">' in untagged
     (failure,) = found.failures
     assert failure.startswith("page.html line 3 [parse]: line 5: [E005]")
 
@@ -320,8 +320,16 @@ def test_one_module_reads_fences() -> None:
         if _reads_fences(path.read_text(encoding="utf-8"))
     }
     # This file holds the pattern the search above uses.  The reader itself
-    # asks its parsers, so it looks for no fence either.
-    assert readers == {"tests/test_doc_fences_2135.py"}
+    # asks its parsers, so it looks for no fence either: its one pattern is the
+    # form that a <pre> the parser found is held to.
+    assert readers == {"tests/test_doc_fences_2135.py", "scripts/doc_annotations.py"}
+    source = (ROOT / "scripts" / "doc_annotations.py").read_text(encoding="utf-8")
+    (forms,) = [node for node in ast.parse(source).body if isinstance(node, ast.Assign)
+                and ast.unparse(node.targets[0]) == "_FORMS"]
+    (line,) = _reads_fences(source)
+    assert forms.end_lineno is not None and forms.lineno <= line <= forms.end_lineno
+    # The form is matched from the "<" the parser gave, and never searched for.
+    assert source.count("_FORMS[") == 1 and "form.match(source)" in source
 
 
 @pytest.mark.parametrize("line", [

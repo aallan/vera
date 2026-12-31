@@ -98,12 +98,12 @@ read or refused:
 - a fence is read, wherever the parser finds one, and refused when it never
   closes, or when it holds the opening of another as long as itself;
 - an indented code block states no language, and is refused;
-- a ``<pre>`` is read when it closes inside its own HTML, holds text and
-  styling alone, and names its language once, in its ``class``; the other
-  elements of :data:`CODE_TAGS`, an element with a ``language-`` class, and one
-  styled as code are refused;
-- inline code is no block: a backtick span, or a ``<code>`` of one line with
-  no ``language-`` class;
+- a ``<pre>`` is read when its source, from the ``<`` of its opening tag to the
+  ``>`` of its end tag, is in the one form :func:`_judge_source` states, and
+  refused otherwise; the other elements of :data:`CODE_TAGS`, any other element
+  with a ``language-`` class, and one styled as code are refused;
+- inline code is no block: a backtick span, or a ``<code>`` in the form the same
+  function states for it;
 - a Markdown comment that is no marker goes through the same reader, and is
   refused where that finds code: no page shows it, and an agent reads the file;
 - a tag in HTML that the parser gave no element for, whatever hides it, is
@@ -288,7 +288,7 @@ class FencedBlock(NamedTuple):
     content: str  # what it holds, its container's marks and indentation removed
     content_line: int  # 1-based line of the content's first line
     source: tuple[str, ...] = ()  # a fence's lines as written, its runs included
-    closed: bool = True  # whether a fence's closing run was found
+    closed: bool = True  # False for a fence with no closing run or a refused <pre>
 
 
 class Comment(NamedTuple):
@@ -426,13 +426,11 @@ def fenced_lines(text: str, lang: str) -> list[tuple[int, str]]:
 
 
 # The elements of the HTML standard whose content a page shows as code or as
-# it is written, the obsolete ones included.  `pre` is read, `code` is inline
-# code where it stands on one line, and the others are refused.
+# it is written, the obsolete ones included.  `pre` and `code` have a form each
+# (`_judge_source`), and the others are refused.
 CODE_TAGS = frozenset({
     "pre", "code", "samp", "kbd", "tt", "textarea", "xmp", "listing", "plaintext",
 })
-# The elements a `pre` may hold: they style its text and leave its lines alone.
-_STYLING_TAGS = frozenset({"a", "b", "code", "em", "i", "span", "strong"})
 # The elements a browser takes no tag inside of.  GitHub escapes their own tags
 # and reads what they hold as markup.
 _RAW_TEXT_TAGS = (
@@ -442,23 +440,61 @@ _RAW_TEXT_TAGS = (
 _CODE_STYLE_RE = re.compile(r"monospace|white-space", re.IGNORECASE)
 _COMMENT_RE = re.compile(r"<!--(?:-?>|.*?--!?>)", re.DOTALL)
 _TAG_OPEN_RE = re.compile(r"<[a-zA-Z]")
-# A tag in strict form, whose source holds nothing but its name and attributes.
-_STRICT_TAG_RE = re.compile(
-    r"<(?P<start>[a-zA-Z]+)"
-    r"(?:[ \t\n]+[a-zA-Z][\w:.-]*(?:=(?:\"[^\"<>]*\"|'[^'<>]*'))?)*[ \t\n]*>"
-    r"|</(?P<end>[a-zA-Z]+)[ \t\n]*>")
 _OPEN_COMMENT_RE = re.compile(r"<!--\s*vera:template(?![\w-])")
+
+
+# The one written form of each element that holds code, from the "<" of its
+# opening tag to the ">" of its end tag, and what to say of one that is not in
+# it.  Only `_judge_source` reads this.
+#
+#     pre  = '<pre class="language-' WORD '">' (TEXT | SPAN | '</span>')* '</pre>'
+#     SPAN = '<span class="' WORD ('-' WORD)* '">'
+#     code = '<code>' TEXT '</code>', on one line
+#     WORD = lower-case letters
+#     TEXT = no "<", and in a pre no run of three backticks or tildes, which a
+#            reader of Markdown could take for a fence
+_FORMS = {
+    "pre": (re.compile(
+        r'<pre class="language-(?P<lang>[a-z]+)">'
+        r'(?:[^<`~]+|`{1,2}(?!`)|~{1,2}(?!~)'
+        r'|<span class="[a-z]+(?:-[a-z]+)*">|</span>)*(?P<end></pre>)?'),
+        '<pre class="language-NAME">, then text, then </pre>, each tag exactly so; '
+        'in the text &lt; for a <, a line end and no <br>, &#96; or &#126; for each '
+        'mark of a run of three, and no tag but <span class="NAME"> and </span>'),
+    "code": (re.compile(r"<code>(?P<lang>)[^<\n]*(?P<end></code>)?"),
+        "<code>, then text on one line with &lt; for a <, then </code>, or write a "
+        "block of code as a fence or a <pre>"),
+}
+
+
+def _judge_source(tag: str, source: str) -> tuple[str, int, str]:
+    """Whether a ``<pre>`` or an inline ``<code>`` is in its one written form.
+
+    This function alone decides what such an element may hold.  *source* is all
+    of it, both tags included, or up to the end of its HTML where the parser
+    found no end tag.  Gives the language it states, the offset it is in the
+    form up to, and why it is refused, "" where it is not.
+    """
+    form, write = _FORMS[tag]
+    held = form.match(source)  # as much of it as is in the form
+    at = held.end() if held else 0
+    if held and at == len(source):
+        return held["lang"], 0, "" if held["end"] else (
+            f"unterminated <{tag}> block (no closing </{tag}> where its HTML ends)")
+    return "", at, f"{source[at:at + 40]!r} in a <{tag}> the gate does not read — write {write}"
 
 
 class _HtmlReader(HTMLParser):
     """The code elements and comments of some HTML, by tag.
 
-    ``read`` holds the offset of each start tag the parser gave, and
-    ``markers`` the span of each marker, which has a reader of its own.  A tag
-    in the text that is in neither is text this reader did not read as markup,
-    whatever the parser took it for (:func:`_unread_code`).
+    The parser finds where a ``<pre>`` or an inline ``<code>`` begins and ends,
+    and the text in it.  :func:`_judge_source` decides whether it is refused.
 
-    Inside a block, :meth:`_judge` decides every part of the source.
+    ``read`` holds the offset of each start tag the parser gave outside those
+    elements, their own included, and ``judged`` the span of each of them and of
+    each marker, which has a reader of its own.  A tag in the text that is in
+    neither is text this reader did not read as markup, whatever the parser took
+    it for (:func:`_unread_code`).
     """
 
     def __init__(self, markup: str, line: int, raw_text: Sequence[str]) -> None:
@@ -469,21 +505,16 @@ class _HtmlReader(HTMLParser):
         self.events: list[Event] = []
         self.refused: list[str] = []
         self._first = line
-        self._open: tuple[str, int, str, int] | None = None
+        self._markup = markup
+        self._open: tuple[str, int] | None = None  # an element, and its offset
+        self._ended = False  # whether the end tag being read is that element's
         self._text: list[str] = []
         self.read: set[int] = set()
-        self.markers: list[tuple[int, int]] = []
+        self.judged: list[tuple[int, int]] = []
         self._at = 0
-        self._upto = 0  # the offset up to which the source is judged
-        self._block: str | None = None  # the element that offset is inside of
         self.feed(markup + "\n")
         if self._open is not None:
-            if self.rawdata:
-                self._judge(self.rawdata, self._open[0])
-            tag, at, _lang, _line = self._open
-            self._refuse(
-                f"unterminated <{tag}> block (no closing </{tag}> where its "
-                f"HTML ends)", at)
+            self._close(len(markup))
         elif self.rawdata.strip():
             self._refuse(
                 "the vera:template comment is not closed with --> on a line of "
@@ -497,82 +528,62 @@ class _HtmlReader(HTMLParser):
     def _refuse(self, why: str, line: int | None = None) -> None:
         self.refused.append(f"line {self._line() if line is None else line}: {why}")
 
-    def updatepos(self, i: int, j: int) -> int:
-        """The parser goes on to *j*, past one part of the source: some text,
-        or one construct, whether or not it gave an event for it."""
-        if self._block is not None:
-            self._judge(self.rawdata[self._upto:j], self._block)
-        self._upto = j
-        self._block = None if self._open is None else self._open[0]
-        return super().updatepos(i, j)
-
-    def _judge(self, part: str, block: str) -> None:
-        """The one rule for what a <pre> or an inline <code> may hold: text, a
-        styling tag in strict form, and its own end tag.  It reads the source
-        and not the event, so what nobody thought of is refused."""
-        if part == "<" or "<" not in part:
+    def _close(self, end: int) -> None:
+        """The open element ends at the offset *end*: have it judged."""
+        assert self._open is not None
+        tag, start = self._open
+        self._open = None
+        self.judged.append((start, end))
+        line = self._first + self._markup.count("\n", 0, start)
+        source = self._markup[start:end]
+        lang, at, why = _judge_source(tag, source)
+        if why:
+            self._refuse(why, line + source.count("\n", 0, at))
+        if tag != "pre":
+            self.events.append(Break(line))
             return
-        tag = _STRICT_TAG_RE.fullmatch(part)
-        if tag is None or (tag["start"] or tag["end"]).lower() not in _STYLING_TAGS and (
-            tag["end"] or "").lower() != block:
-            self._refuse(
-                f"{part.split(chr(10))[0][:40]!r} inside a <{block}> — hold "
-                f"nothing in it but text and styling, each tag written <name "
-                f'attribute="value"> with no < or > in a value')
+        text = "".join(self._text)
+        blank = text[:len(text) - len(text.lstrip())]
+        self.events.append(FencedBlock(
+            line, lang, text.strip(), line + blank.count("\n"), closed=not why))
 
     def parse_starttag(self, i: int) -> int:
         self._at = i
         return super().parse_starttag(i)
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if self._open is not None:
+            return
         self.read.add(self._at)
-        if self._open is None and tag != "pre":
-            self.events.append(Break(self._line()))
-        classes = [v or "" for name, v in attrs if name == "class"]
-        langs = [
-            word[len("language-"):] for value in classes for word in value.split()
-            if word.lower().startswith("language-")
-        ]
-        if len(langs) > 1:
-            self._refuse(f"a <{tag}> that names two languages")
-        elif any(name == "style" and _CODE_STYLE_RE.search(v or "") for name, v in attrs):
-            self._refuse(f"a <{tag}> styled as code — write a <pre>")
-        elif self._open is not None:
-            if langs:
-                self._refuse(
-                    f"a <{tag}> with a language- class inside a "
-                    f"<{self._open[0]}> — state the language on the outer <pre>")
-        elif tag in ("pre", "code") and not (tag == "code" and langs):
-            opened = self.get_starttag_text() or ""
-            self._open = (
-                tag, self._line(), langs[0] if langs else "",
-                self._line() + opened.count("\n"))
+        if tag in _FORMS:
+            self._open = (tag, self._at)
             self._text = []
-        elif tag in CODE_TAGS or langs:
+            return
+        self.events.append(Break(self._line()))
+        if tag in CODE_TAGS or any(
+            name == "class" and re.search(r"(?i)(?<!\S)language-", value or "")
+            or name == "style" and _CODE_STYLE_RE.search(value or "")
+            for name, value in attrs
+        ):
             self._refuse(
-                f"a <{tag}>{' with a language- class' if langs else ''} is a "
-                f"form of code the gate does not read — write a fence, or a "
-                f"<pre>")
+                f"a <{tag}> in a form of code the gate does not read — write a "
+                f"fence, or a <pre>")
 
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         self.handle_starttag(tag, attrs)  # HTML takes no notice of the slash
 
+    def parse_endtag(self, i: int) -> int:
+        end = super().parse_endtag(i)
+        if self._ended:
+            self._ended = False
+            self._close(end)
+        return end
+
     def handle_endtag(self, tag: str) -> None:
         if self._open is None:
             self.events.append(Break(self._line()))
-            return
-        opened, line, lang, content_line = self._open
-        if tag != opened:
-            return
-        self._open = None
-        text = "".join(self._text)
-        if opened == "pre":
-            blank = text[:len(text) - len(text.lstrip())]
-            self.events.append(FencedBlock(
-                line, lang, text.strip(), content_line + blank.count("\n")))
-        elif "\n" in text:
-            self._refuse(
-                "a <code> of more than one line — write a fence, or a <pre>", line)
+        else:
+            self._ended = tag == self._open[0]
 
     def handle_data(self, data: str) -> None:
         if self._open is not None:
@@ -588,7 +599,7 @@ class _HtmlReader(HTMLParser):
             return -1
         self.events.append(Comment(self._line(), m.group()))
         if _is_marker(m.group()):
-            self.markers.append(m.span())
+            self.judged.append(m.span())
         return m.end()
 
     def parse_html_declaration(self, i: int) -> int:
@@ -634,14 +645,16 @@ def _unread_code(markup: str, line: int, reader: _HtmlReader) -> Iterator[str]:
     nothing that a reader refuses.  The tags that this leaves unread in turn
     are treated the same, until every tag in the text has been read.  A tag
     that cannot be read even by itself is refused, so each step reads one.
+    What a block or an inline ``<code>`` holds is not looked at here:
+    :func:`_judge_source` has decided it.
     """
-    pending = [(markup, line, reader.read, reader.markers)]
+    pending = [(markup, line, reader.read, reader.judged)]
     while pending:
-        text, line, read, markers = pending.pop()
+        text, line, read, judged = pending.pop()
         upto = 0
         for tag in _TAG_OPEN_RE.finditer(text):
             at = tag.start()
-            if at < upto or at in read or any(a <= at < b for a, b in markers):
+            if at < upto or at in read or any(a <= at < b for a, b in judged):
                 continue
             upto = min((n for n in read if n > at), default=len(text))
             first = line + text.count("\n", 0, at)
