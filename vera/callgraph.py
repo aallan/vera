@@ -164,13 +164,6 @@ def declares_diverge(decl: ast.FnDecl) -> bool:
     )
 
 
-def declares_decreases(decl: ast.FnDecl) -> bool:
-    """Whether *decl* carries a ``decreases`` clause with a measure."""
-    return any(
-        isinstance(c, ast.Decreases) and c.exprs for c in decl.contracts
-    )
-
-
 class CallGraph:
     """The call graph of one program's declarations, with its cycles.
 
@@ -348,7 +341,7 @@ class CallGraph:
     def unmeasured(self) -> Iterator[ast.FnDecl]:
         """Recursive declarations with neither a measure nor ``Diverge``."""
         for fn in self.fns:
-            if (self.is_recursive(fn) and not declares_decreases(fn)
+            if (self.is_recursive(fn) and fn.decreases is None
                     and not declares_diverge(fn)):
                 yield fn
 

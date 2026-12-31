@@ -281,6 +281,23 @@ jobs:
       # Full per-run results also make real cross-platform breakage
       # (one OS red, others green) legible at a glance.
       fail-fast: false
+      # Eight at once, so that runners are left for the macOS cells of the
+      # test-macos job.  The account runs twenty jobs at once,
+      # GitHub gives none of them a priority, and a macOS cell that waits too
+      # long in its queue is dropped unrun.  With no limit here, v0.2.12's
+      # push run held 13 to 19 of the twenty with Linux and Windows jobs for
+      # two and a half hours, at most one macOS cell ran at a time, and 17 of
+      # 24 were dropped.  Eight here and five macOS cells are 13, which
+      # leaves seven: for a push run's four coverage shards; for a release
+      # pull request's twelve shards, of which the first to end free the
+      # runners the macOS cells wait for, after about 20 minutes; and on the
+      # nightly run, where three macOS cells and two watched ones are the
+      # five, for the seven jobs of the mutation sweep, which can still be
+      # running.  It costs a run no time: the 28 cells took 46.4 runner-hours
+      # there, 5.8 hours at eight at once (6.6 as they pack), and the 24
+      # macOS cells took 35.7, 7.1 at five at once, so the macOS cells still
+      # end last.  At seven the Linux and Windows cells would end with them.
+      max-parallel: 8
       matrix:
         # Explicit images, never a `-latest` label, so no cell migrates
         # when GitHub moves one; the watch job runs the floating labels on
@@ -401,8 +418,10 @@ jobs:
   # either way (tests/test_nightly_matrix_workflow.py).  The limit is each
   # run's own, so two runs at once can still ask for more than five.  The
   # rest wait inside the workflow, most of them for longer than those 82 and
-  # 85 minutes, and whether GitHub drops a job `max-parallel` holds back that
-  # long is not known.  GitHub drops a cell now and then however long it has
+  # 85 minutes, and a long wait there need not cost a cell: one
+  # of v0.2.12's push run started 253 minutes after the run did, and passed.
+  # The Linux and Windows cells have a limit of their own (the test job), so
+  # that they do not take the runners these wait for.  GitHub drops a cell now and then however long it has
   # waited; on the nightly run and a push run, matrix-rerun.yml re-runs a run
   # whose only failures are such cells and the gate (scripts/matrix_rerun.py).
   test-macos:

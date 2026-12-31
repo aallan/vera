@@ -2391,12 +2391,11 @@ class CodeGenerator(
             # that actually RECEIVE an entry guard (an `Exn` row and an
             # unrankable measure receive none), or the tail-call patch and
             # the emitted entries desynchronize.
-            if any(
-                isinstance(c, ast.Decreases) and c.exprs
-                and (row := self._obligations.row(c, "decreases")) is not None
-                and row.guard.check
-                for c in fdecl.contracts
-            ):
+            measure = fdecl.decreases
+            if (measure is not None
+                    and (row := self._obligations.row(
+                        measure, "decreases")) is not None
+                    and row.guard.check):
                 self._dec_guarded_names.add(emit_name)
             for wfn in fdecl.where_fns or ():
                 _dec_collect(wfn, wfn.name)

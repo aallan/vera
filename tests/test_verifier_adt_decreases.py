@@ -895,9 +895,13 @@ private fn sum(@List<Int> -> @Int)
         # #2112: `increment.vera` gains a `main` that handles the cell, its
         # `requires` and its `ensures` proved: +2 T1:
         # 507/99/606 -> 509/99/608.
-        assert t1 == 509, f"Expected 509 T1, got {t1}"
-        assert t3 == 99, f"Expected 99 T3, got {t3}"
-        assert total == 608, f"Expected 608 total, got {total}"
+        # #2165: `inference_json.vera` reads the score as a number and
+        # converts it with `float_to_int(float_clamp(...))`.  The clamp's
+        # bounds in order are proved, and the conversion's range is a
+        # run-time check: +1 T1, +1 T3: 509/99/608 -> 510/100/610.
+        assert t1 == 510, f"Expected 510 T1, got {t1}"
+        assert t3 == 100, f"Expected 100 T3, got {t3}"
+        assert total == 610, f"Expected 610 total, got {total}"
         # Zero is the load-bearing value, not a vacuous one: every corpus
         # narrowing is now covered by an emitted guard, so any reappearance
         # is a REGRESSION in guard coverage rather than a new example.  The
