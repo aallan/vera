@@ -1060,7 +1060,17 @@ match json_parse("{\"x\":42.7}") {
 
 `json_get_int` reads a whole number, so this match gives `Ok(42)`. For `{"x":42.7}` it would give its last `Err`:
 
-<!-- vera:skip-parse category="FRAGMENT" reason="JSON Layer-2 whole number example, bare match" -->
+<!-- vera:template name="int-or-error" sample="Ok(0)"
+private fn example(@Unit -> @Result<Int, String>)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+$fence
+}
+-->
+
+<!-- vera:in template="int-or-error" -->
 ```vera
 match json_parse("{\"x\":42}") {
   Err(@String) -> Err(@String.0),
