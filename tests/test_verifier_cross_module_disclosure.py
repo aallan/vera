@@ -1324,28 +1324,29 @@ def _frame_depth() -> int:
     return n
 
 
-def test_1399_a_deep_chain_does_not_grow_the_python_stack(
-    tmp_path: Path,
-) -> None:
-    """The manifest must cost frames per RUN, not frames per import hop.
+def _first_verify_of_the_process(tmp_path: Path) -> None:
+    """Verify a two-module chain, so that what the compiler builds once in a
+    process is built before a cell measures anything.
 
-    Computing a manifest lazily and letting the answer recurse nests a whole
-    verify pipeline per hop, and the Python stack — not the closure — then
-    becomes the binding limit: a 70-module chain reported `E699` on a program
-    that verifies clean without the manifest at all, and the warm session
-    raised `RecursionError` into the LSP (adversarial review of PR #1402).
-
-    Asserted by BUDGET rather than by counting frames, so it is deterministic:
-    the limit is set just above this test's own depth, leaving far less
-    headroom than a frame-per-hop implementation needs (~3 frames per module,
-    so ~190 at this depth) and far more than the bottom-up one does (a
-    constant ~50, whatever the depth).  Measured relative to the live depth
-    because pytest's own stack is not a constant, and wrapped around the
-    VERIFY phase alone — see :func:`_checked` for why the entry's own
-    type-check is deliberately outside it.
+    The first verification in a process type-checks the prelude and two
+    built-in helper programs, and keeps them.  A cell that sets a stack
+    budget or counts type-checks round its own verification measures that
+    work too when it is the first to verify in its process: the prelude's
+    type-check runs under the budget, and the count is four higher.  Whether
+    it is the first depends on which tests its worker ran before it, so the
+    cell would pass or fail by the order of the suite.  The chain comes from
+    the cells' own generator, so it holds the constructs their chains hold.
     """
-    depth = 60
-    entry = _chain_tree(tmp_path, depth)
+    from vera import disclosure
+
+    _cold_verify_path(_chain_tree(tmp_path / "first", 2))
+    disclosure.clear_cache()
+
+
+def _stack_cell(tmp_path: Path, depth: int) -> None:
+    """A *depth*-module chain verifies inside a stack budget of 120 frames."""
+    _first_verify_of_the_process(tmp_path)
+    entry = _chain_tree(tmp_path / "chain", depth)
     source, program, resolved, artifacts = _checked(entry)
     original = sys.getrecursionlimit()
     sys.setrecursionlimit(_frame_depth() + 120)
@@ -1366,6 +1367,97 @@ def test_1399_a_deep_chain_does_not_grow_the_python_stack(
     )
 
 
+def test_1399_a_deep_chain_does_not_grow_the_python_stack(
+    tmp_path: Path,
+) -> None:
+    """The manifest must cost frames per RUN, not frames per import hop.
+
+    Computing a manifest lazily and letting the answer recurse nests a whole
+    verify pipeline per hop, and the Python stack — not the closure — then
+    becomes the binding limit: a 70-module chain reported `E699` on a program
+    that verifies clean without the manifest at all, and the warm session
+    raised `RecursionError` into the LSP (adversarial review of PR #1402).
+
+    Asserted by BUDGET rather than by counting frames, so it is deterministic:
+    the limit is set just above this test's own depth, leaving far less
+    headroom than a frame-per-hop implementation needs (~3 frames per module,
+    so ~190 at this depth) and more than the bottom-up one does (103 frames
+    at this depth, measured on Python 3.12).  Measured relative to the live
+    depth because pytest's own stack is not a constant, and wrapped around the
+    VERIFY phase alone — see :func:`_checked` for why the entry's own
+    type-check is deliberately outside it, and
+    :func:`_first_verify_of_the_process` for what else is.
+    """
+    _stack_cell(tmp_path, 60)
+
+
+def _counted_verify(tmp_path: Path, depth: int):  # type: ignore[no-untyped-def]
+    """Verify a *depth*-module chain with no manifest held, and return the
+    `check_program` calls of the verify phase, the modules whose manifest
+    was verified, the resolved modules and the result."""
+    from vera import disclosure
+    from vera.checker import core as checker_core
+
+    entry = _chain_tree(tmp_path, depth)
+    manifests: list[tuple[str, ...]] = []
+    checks = [0]
+    orig_verify = disclosure._verify_for_disclosure
+    orig_check = checker_core.TypeChecker.check_program
+
+    def counting_verify(mod, *args, **kwargs):  # type: ignore[no-untyped-def]
+        manifests.append(mod.path)
+        return orig_verify(mod, *args, **kwargs)
+
+    def counting_check(self, prog):  # type: ignore[no-untyped-def]
+        checks[0] += 1
+        return orig_check(self, prog)
+
+    disclosure.clear_cache()
+    disclosure._verify_for_disclosure = counting_verify
+    try:
+        # Count `check_program` only across the VERIFY phase: the entry's own
+        # type-check runs one per resolved module on base too, and folding
+        # those in would hide the ratio this cell is about.
+        source, program, resolved, artifacts = _checked(entry)
+        checker_core.TypeChecker.check_program = counting_check
+        try:
+            result = _verify_checked(
+                entry, source, program, resolved, artifacts,
+            )
+        finally:
+            checker_core.TypeChecker.check_program = orig_check
+    finally:
+        disclosure._verify_for_disclosure = orig_verify
+    return checks[0], manifests, resolved, result
+
+
+def _count_cell(tmp_path: Path, short: int, depth: int) -> None:
+    """A chain of *depth* modules costs at most three type-checks more than
+    one of *short* modules for each module it adds, and verifies each
+    module's manifest once."""
+    _first_verify_of_the_process(tmp_path)
+    few, _manifests, _resolved, _result = _counted_verify(
+        tmp_path / "short", short)
+    checks, manifests, resolved, result = _counted_verify(
+        tmp_path / "long", depth)
+
+    assert sorted(manifests) == sorted({m.path for m in resolved}), (
+        f"{len(manifests)} manifest verifications for {len(resolved)} "
+        f"modules, {len(set(manifests))} distinct"
+    )
+    assert len(manifests) == depth, len(manifests)
+    added = (checks - few) / (depth - short)
+    assert checks - few <= 3 * (depth - short), (
+        f"{checks} type-checks for a {depth}-module chain and {few} for a "
+        f"{short}-module one, {added:.2f} for each module added — a shared "
+        f"memo leaves 3, and without one each module adds ~{depth // 2}"
+    )
+    assert [
+        (o.status, o.error_code) for o in result.obligations
+        if o.kind == "ensures"
+    ] == [("tier3", "E534")]
+
+
 def test_1399_a_deep_chain_verifies_each_module_once(tmp_path: Path) -> None:
     """Cost is LINEAR in the closure, not quadratic — counted, not timed.
 
@@ -1378,73 +1470,41 @@ def test_1399_a_deep_chain_verifies_each_module_once(tmp_path: Path) -> None:
       and `_check_module_bodies` recurses the whole chain inside every one of
       them, so without a memo shared across the batch the same bodies are
       re-checked once per module: ~1,800 sub-checks at this depth against the
-      ~120 a shared memo leaves.  The bound below separates those by an order
-      of magnitude, so it fails loudly rather than drifting.
+      179 a shared memo leaves, three for each module.  The count is taken
+      at two depths and the bound is on what each added module costs, so
+      work the run does once, whatever the depth, is in neither side of it.
     """
-    from vera import disclosure
-    from vera.checker import core as checker_core
+    _count_cell(tmp_path, 10, 60)
 
-    depth = 60
-    entry = _chain_tree(tmp_path, depth)
 
-    manifests: list[tuple[str, ...]] = []
-    checks = [0]
-    orig_verify = disclosure._verify_for_disclosure
-    orig_check = checker_core.TypeChecker.check_program
+def test_repro_a_measuring_cell_holds_as_the_first_verify_in_its_process(
+    tmp_path: Path,
+) -> None:
+    """Both cells above pass in a process that has verified nothing yet.
 
-    def counting_verify(mod, *args, **kwargs):  # type: ignore[no-untyped-def]
-        manifests.append(mod.path)
-        return orig_verify(mod, *args, **kwargs)
+    A scheduled full-matrix run failed both on one image.  Run alone
+    (`pytest -k test_1399_a_deep_chain`) they failed the same way on macOS
+    with Python 3.12: `RecursionError` in the prelude's type-check, and 183
+    type-checks against a bound of 180.  A new interpreter is the one place
+    that state is certain, so the cells run in one here, on short chains.
+    """
+    import subprocess
 
-    disclosure.clear_cache()
-    disclosure._verify_for_disclosure = counting_verify
-    try:
-        # Count `check_program` only across the VERIFY phase: the entry's own
-        # type-check runs one per resolved module on base too, and folding
-        # those in would hide the ratio this cell is about.
-        resolved, result = None, None
-        from vera.checker import typecheck_with_artifacts
-        from vera.parser import parse
-        from vera.resolver import ModuleResolver
-        from vera.transform import transform
-        from vera.verifier import verify
-
-        source = entry.read_text(encoding="utf-8")
-        program = transform(parse(source, file=str(entry)))
-        resolver = ModuleResolver(_root=entry.parent)
-        resolved = resolver.resolve_imports(program, entry)
-        _d, artifacts = typecheck_with_artifacts(
-            program, source, file=str(entry), resolved_modules=resolved,
-            collect_module_artifacts=True,
-        )
-
-        def counting_check(self, prog):  # type: ignore[no-untyped-def]
-            checks[0] += 1
-            return orig_check(self, prog)
-
-        checker_core.TypeChecker.check_program = counting_check
-        try:
-            result = verify(
-                build_typed(program, resolved, artifacts), source, file=str(entry),
-            )
-        finally:
-            checker_core.TypeChecker.check_program = orig_check
-    finally:
-        disclosure._verify_for_disclosure = orig_verify
-
-    assert sorted(manifests) == sorted({m.path for m in resolved}), (
-        f"{len(manifests)} manifest verifications for {len(resolved)} "
-        f"modules, {len(set(manifests))} distinct"
+    root = Path(__file__).resolve().parents[1]
+    code = (
+        "import sys\n"
+        "from pathlib import Path\n"
+        "from tests import test_verifier_cross_module_disclosure as cells\n"
+        "tmp = Path(sys.argv[1])\n"
+        "cells._stack_cell(tmp / 'stack', 3)\n"
+        "cells._count_cell(tmp / 'count', 3, 6)\n"
     )
-    assert len(manifests) == depth, len(manifests)
-    assert checks[0] <= 3 * depth, (
-        f"{checks[0]} type-checks for a {depth}-module chain — linear is "
-        f"~{2 * depth}, quadratic is ~{depth * depth // 2}"
+    proc = subprocess.run(
+        [sys.executable, "-c", code, str(tmp_path)],
+        cwd=root, capture_output=True, text=True, encoding="utf-8",
+        timeout=_BUDGET_S, check=False,
     )
-    assert [
-        (o.status, o.error_code) for o in result.obligations
-        if o.kind == "ensures"
-    ] == [("tier3", "E534")]
+    assert proc.returncode == 0, proc.stderr[-3000:]
 
 
 def test_1399_a_wide_fan_in_only_verifies_what_is_consulted(
