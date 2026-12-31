@@ -626,8 +626,15 @@ _FOR = (pyast.For, pyast.AsyncFor)
 #: Python 3.11 has no `type` statement.
 _TYPE_ALIAS = getattr(pyast, "TypeAlias", pyast.Pass)
 
-#: By the text of the expression tested, the kinds a test has ruled out.
+#: By the text of the expression tested, the kinds a test has ruled out.  A
+#: clause known to be the accessor's has them all: no test for another kind
+#: chose it, and where a path that ruled some out joins, those are left.
 Ruled = dict[str, frozenset[type]]
+
+
+class _IfSuppressed(Ruled):
+    """What is ruled out on a path that goes on only if a `with` suppressed
+    what the path raised.  It says nothing where a surer path joins it."""
 
 
 def _kinds_of(node: pyast.expr) -> frozenset[type] | None:
@@ -729,6 +736,14 @@ def _either(paths: list[Ruled | None]) -> Ruled | None:
     taken = [p for p in paths if p is not None]
     if not taken:
         return None
+    surer = [p for p in taken if not isinstance(p, _IfSuppressed)]
+    if not surer:
+        return _IfSuppressed(_shared(taken))
+    return _shared(surer)
+
+
+def _shared(taken: list[Ruled]) -> Ruled:
+    """What every one of *taken* rules out."""
     shared = {name: frozenset.intersection(*(p[name] for p in taken))
               for name in taken[0] if all(name in p for p in taken)}
     return {name: kinds for name, kinds in shared.items() if kinds}
@@ -798,8 +813,7 @@ class _Eliminations:
                 and isinstance(node.ops[0], (pyast.Is, pyast.IsNot))
                 and (_is_accessor(node.comparators[0])
                      or pyast.unparse(node.comparators[0]) in self._measures)):
-            chosen = {name: kinds for name, kinds in ruled.items()
-                      if name != pyast.unparse(node.left)}
+            chosen = {**ruled, pyast.unparse(node.left): KINDS}
             return ((chosen, ruled) if isinstance(node.ops[0], pyast.Is)
                     else (ruled, chosen))
         return ruled, ruled
@@ -851,11 +865,14 @@ class _Eliminations:
     def _block(self, body: list[pyast.stmt], ruled: Ruled | None,
                ) -> Ruled | None:
         """What is ruled out after *body*, or None where it always leaves."""
+        unsure = False
         for node in body:
             if ruled is None:
                 return None
+            unsure = unsure or isinstance(ruled, _IfSuppressed)
             ruled = self._statement(node, ruled)
-        return ruled
+        return (_IfSuppressed(ruled) if unsure and ruled is not None
+                else ruled)
 
     def _statement(self, node: pyast.stmt, ruled: Ruled) -> Ruled | None:
         if isinstance(node, pyast.If):
@@ -875,13 +892,23 @@ class _Eliminations:
                 if not isinstance(leaves, (pyast.Continue, pyast.Break))]
             return self._block(node.orelse, _either([ruled, after]))
         if isinstance(node, (pyast.With, pyast.AsyncWith)):
+            for item in node.items:
+                self._value(item.context_expr, ruled)
+            before = len(self._exits)
             after = self._block(node.body, ruled)
-            # A suppressed exception goes on after the block, wherever it is
-            # raised.
-            return _either([after, ruled]) if any(
-                isinstance(item.context_expr, pyast.Call)
-                and pyast.unparse(item.context_expr.func).split(".")[-1]
-                == "suppress" for item in node.items) else after
+            if after is not None:
+                return after
+            # Any `with` may suppress what its body raises.  One that says so
+            # may be given an exception by any statement of its body.
+            raised: list[Ruled | None] = [
+                at for leaves, at in self._exits[before:]
+                if isinstance(leaves, pyast.Raise)]
+            if any(isinstance(item.context_expr, pyast.Call)
+                   and pyast.unparse(item.context_expr.func).split(".")[-1]
+                   == "suppress" for item in node.items):
+                raised.append(ruled)
+            shared = _either(raised)
+            return None if shared is None else _IfSuppressed(shared)
         if isinstance(node, pyast.Match):
             self._value(node.subject, ruled)
             bodies: list[Ruled | None] = []
@@ -1073,11 +1100,11 @@ _REACHES = {
         def read(d):
             measure = d.decreases
             for c in d.contracts:
+                measure = c
                 if isinstance(c, (ast.Requires, ast.Ensures)):
                     continue
                 if c is measure:
                     record(c)
-                measure = c
         """,
     "a name a loop rebinds": """
         def read(d):
@@ -1317,6 +1344,116 @@ _REACHES = {
                     return None
                 record(c)
         """,
+    "what follows an identity test": """
+        def read(d):
+            for c in d.contracts:
+                if isinstance(c, (ast.Requires, ast.Ensures)):
+                    continue
+                if c is d.decreases:
+                    pass
+                record(c)
+        """,
+    "what follows an identity test in an elif": """
+        def read(d):
+            for c in d.contracts:
+                if isinstance(c, (ast.Requires, ast.Ensures)):
+                    continue
+                if d.name:
+                    pass
+                elif c is d.decreases:
+                    pass
+                record(c)
+        """,
+    "what follows an identity test in a loop": """
+        def read(d):
+            for c in d.contracts:
+                if isinstance(c, (ast.Requires, ast.Ensures)):
+                    continue
+                while d.name:
+                    if c is d.decreases:
+                        pass
+                    record(c)
+        """,
+    "what an identity test or another lets through": """
+        def read(d):
+            for c in d.contracts:
+                if isinstance(c, (ast.Requires, ast.Ensures)):
+                    continue
+                if c is d.decreases or d.name:
+                    record(c)
+        """,
+    "what follows a raise a with may suppress": """
+        def read(d):
+            for c in d.contracts:
+                if isinstance(c, (ast.Requires, ast.Ensures)):
+                    continue
+                with quiet():
+                    raise E
+                record(c)
+        """,
+    "what follows some raise a with may suppress": """
+        def read(d):
+            for c in d.contracts:
+                if isinstance(c, (ast.Requires, ast.Ensures)):
+                    continue
+                with quiet():
+                    if d.name:
+                        return None
+                    raise E
+                record(c)
+        """,
+    "what follows a branch that ends in such a with": """
+        def read(d):
+            for c in d.contracts:
+                if isinstance(c, (ast.Requires, ast.Ensures)):
+                    continue
+                else:
+                    with quiet():
+                        raise E
+                record(c)
+        """,
+    "the rest, beside a with that raises for a kind": """
+        def kind(c):
+            if isinstance(c, ast.Requires):
+                with quiet():
+                    raise E
+            return "ensures"
+        """,
+    "the rest, beside a with that raises and goes on": """
+        def kind(c):
+            if isinstance(c, ast.Requires):
+                with quiet():
+                    raise E
+                done()
+                done()
+            return "ensures"
+        """,
+    "the rest, beside two such withs": """
+        def kind(c):
+            if isinstance(c, ast.Requires):
+                if c.expr:
+                    with quiet():
+                        raise E
+                else:
+                    with quiet():
+                        raise F
+            return "ensures"
+        """,
+    "what follows such a with, after a raise outside it": """
+        def read(d):
+            for c in d.contracts:
+                if isinstance(c, (ast.Requires, ast.Ensures)):
+                    raise E
+                with quiet():
+                    raise F
+                record(c)
+        """,
+    "a filtered comprehension in a with": """
+        def read(d):
+            with held([c for c in d.contracts
+                       if not isinstance(c, (ast.Requires, ast.Ensures))]):
+                pass
+        """,
 }
 
 #: Code beside those that is right.
@@ -1499,6 +1636,35 @@ _STANDS = {
                     return None
                 record(c)
         """,
+    "every other clause skipped by identity": """
+        def read(d):
+            for c in d.contracts:
+                if isinstance(c, (ast.Requires, ast.Ensures)):
+                    continue
+                if c is not d.decreases:
+                    continue
+                record(c)
+        """,
+    "the accessor's clause on every path": """
+        def read(d):
+            for c in d.contracts:
+                if isinstance(c, (ast.Requires, ast.Ensures)):
+                    continue
+                if d.name:
+                    assert c is d.decreases
+                elif c is not d.decreases:
+                    continue
+                record(c)
+        """,
+    "a with that raises for every kind": """
+        def read(d):
+            for c in d.contracts:
+                with quiet():
+                    if isinstance(c, (ast.Requires, ast.Ensures)):
+                        raise E
+                    raise E
+                record(c)
+        """,
 }
 
 #: A `match` that tells the kinds of clause apart, which the scan refuses.
@@ -1568,6 +1734,23 @@ def test_the_elimination_scan_tells_the_two_apart() -> None:
                 "a `match` over clause kinds needs a reading.*"
                 r"_Eliminations\._statement")):
             seen({name: code})
+
+
+@pytest.mark.xfail(strict=True, reason=(
+    "left: a binding in any scope of the definition ends the exemption, which "
+    "can only report too much"))
+def test_a_nested_parameter_leaves_the_outer_name_alone() -> None:
+    assert _eliminations(pyast.parse(textwrap.dedent("""
+        def read(d):
+            measure = d.decreases
+            def inner(measure):
+                return measure
+            for c in d.contracts:
+                if isinstance(c, (ast.Requires, ast.Ensures)):
+                    continue
+                if c is measure:
+                    record(c)
+        """))) == []
 
 
 def test_the_elimination_scan_reads_every_form_of_statement() -> None:
