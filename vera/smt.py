@@ -23,7 +23,10 @@ import time
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from fractions import Fraction
-from typing import TYPE_CHECKING, Any, Callable, Literal, NamedTuple, TypeAlias, cast
+from typing import (
+    TYPE_CHECKING, Any, Callable, ContextManager, Literal, NamedTuple,
+    TypeAlias, cast,
+)
 
 import z3
 
@@ -36,6 +39,7 @@ from vera.builtin_domains import CallContract, call_contract, contract_owed
 from vera.builtins import constant_value
 from vera.lowering import compare_desugar, handled_body_runs_to_its_end
 from vera.slots import substitute_parameters
+from vera.waiting import WatchedSolver
 from vera.naming import EMPTY_ALIAS_ENV, AliasEnv
 from vera import evaluate, literals
 from vera.literals import NO_LITERAL
@@ -324,7 +328,7 @@ STAGE_SHARES: dict[str, Fraction] = {
 }
 
 
-class CallSolver(z3.Solver):  # type: ignore[misc]
+class CallSolver(WatchedSolver):
     """A solver that is told of each pure call's result beside its
     assertions (`note_call`, #2107), and puts what it was told to a question
     only where the question needs it: THE one place that decides that.
@@ -1892,6 +1896,12 @@ class SmtContext:
         # (`ContractVerifier._call_violation_clause`).  Asked where the
         # violation is found, so the solver holds the call's premises.
         self._violation_clause_hook: Callable[..., str | None] | None = None
+        # #2145: given a precondition and the call it is asked at, the scope
+        # that says the solver is being asked about it
+        # (`ContractVerifier._about_call`).  None when no verifier is driving.
+        self._about_call_hook: (
+            Callable[[ast.Contract, ast.Node], ContextManager[None]] | None
+        ) = None
         #: #1763 / #1858: the function entry this context verifies — the
         #: slot environment its parameters make and their (name, constant)
         #: pairs — in which a fix's `requires` is read.  Recorded by the
@@ -4732,7 +4742,7 @@ class SmtContext:
             simple = z3.simplify(precondition)
             none_does = z3.is_false(simple)
             if not (none_does or z3.is_true(simple)):
-                run = z3.Solver()
+                run = WatchedSolver()
                 run.set("timeout", self._timeout_ms)
                 run.add(precondition, *self._facts_of_types(precondition))
                 none_does = run.check() == z3.unsat
@@ -4813,7 +4823,7 @@ class SmtContext:
         may rest on an `assume`, which no run checks, and one proved from
         such a fact says no more of a run than it does."""
         held = [*self._entered, *self._required]
-        run = z3.Solver()
+        run = WatchedSolver()
         run.set("timeout", self._timeout_ms)
         run.add(*held, *self.known_facts(held))
         return bool(run.check() == z3.unsat)
@@ -5302,7 +5312,8 @@ class SmtContext:
             self._record_call_demotion_for(
                 callee_name, call, contract.requires)
             return terms
-        result = self.check_valid(goal, [], builtin_call=True)
+        with self._about_call(contract.requires, call):
+            result = self.check_valid(goal, [], builtin_call=True)
         if result.status == "verified":
             if not any(ok.precondition is contract.requires
                        and _same_call_site(ok.call_node, call)
@@ -5327,13 +5338,14 @@ class SmtContext:
         if not any(v.precondition is contract.requires
                    and _same_call_site(v.call_node, call)
                    for v in self._call_violations):
+            with self._about_call(contract.requires, call):
+                clause = self._violation_clause(
+                    None, predicate, call, goal, env, result.counterexample)
             self._call_violations.append(CallViolation(
                 callee_name=callee_name, call_node=call,
                 precondition=contract.requires,
                 counterexample=result.counterexample,
-                clause=self._violation_clause(
-                    None, predicate, call, goal, env,
-                    result.counterexample),
+                clause=clause,
                 refuted=result.refuted,
             ))
         return terms
@@ -5529,6 +5541,14 @@ class SmtContext:
                 callee_env = callee_env.push(slot_name, z3_arg, known=known)
         return callee_env
 
+    def _about_call(
+        self, precondition: ast.Contract, call: ast.Node,
+    ) -> ContextManager[None]:
+        """The scope of a question about *precondition* at *call* (#2145)."""
+        if self._about_call_hook is None:
+            return contextlib.nullcontext()
+        return self._about_call_hook(precondition, call)
+
     def _check_call_preconditions(
         self,
         callee_info: Any,
@@ -5602,7 +5622,8 @@ class SmtContext:
                 )
                 return False
             # Check validity: solver state already has caller's assumptions
-            result = self.check_valid(z3_pre, [])
+            with self._about_call(recorded, call_node):
+                result = self.check_valid(z3_pre, [])
             if result.status in ("disclosed", "ended"):
                 # #1363 (PR review): the precondition HOLDS — just only from a
                 # fact withheld from the first attempt: one this run disclosed
@@ -5655,14 +5676,16 @@ class SmtContext:
                     for v in self._call_violations
                 )
                 if not already:
+                    with self._about_call(recorded, call_node):
+                        clause = self._violation_clause(
+                            callee_info, contract.expr, call_node, z3_pre,
+                            env, result.counterexample)
                     self._call_violations.append(CallViolation(
                         callee_name=callee_name,
                         call_node=call_node,
                         precondition=recorded,
                         counterexample=result.counterexample,
-                        clause=self._violation_clause(
-                            callee_info, contract.expr, call_node, z3_pre,
-                            env, result.counterexample),
+                        clause=clause,
                         refuted=result.refuted,
                     ))
                 return False
@@ -6469,7 +6492,7 @@ class SmtContext:
             return False
         if not facts:
             return True
-        solver = z3.Solver()
+        solver = WatchedSolver()
         # The query runs under the budget every query of this context does
         # (`--timeout-ms`); an `unknown` is no proof, so it answers False.
         solver.set("timeout", self._timeout_ms)

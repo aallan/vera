@@ -1044,7 +1044,8 @@ def test_repro_a_nested_refinement_is_not_proved_by_a_later_call() -> None:
 # =====================================================================
 # The census: every place a point is set, and every query a row check
 # makes.  A row's query reads the facts before its point only inside a
-# block that sets the point (`at_row`, `at_measure`), or while its node is
+# block that sets the point (`at_row`, `at_measure`, or the verifier's
+# `_deciding`, which is `at_row` with the row's name), or while its node is
 # translated; a fact is stamped where it is learned unless a block says
 # otherwise (`stamped_at`, `at_run_point`).  A new block, or a query
 # outside every block and not listed below, fails the census, so a row
@@ -1052,7 +1053,8 @@ def test_repro_a_nested_refinement_is_not_proved_by_a_later_call() -> None:
 # =====================================================================
 
 _VERA = Path(__file__).resolve().parent.parent / "vera"
-_WRAPPERS = frozenset({"at_row", "at_measure", "at_run_point", "stamped_at"})
+_WRAPPERS = frozenset({
+    "at_row", "at_measure", "at_run_point", "stamped_at", "_deciding"})
 
 #: Each block that sets a point: (file, function, wrapper, ordinal within
 #: the function) to (what it places, the test red without it).
@@ -1082,7 +1084,10 @@ POINT_SITES: dict[tuple[str, str, str, int], tuple[str, str]] = {
     ("verifier.py", "_obligate_call_site", "at_row", 0): (
         "a walked call's `call_pre` row",
         "test_repro_a_walked_precondition_is_not_proved_by_a_later_call"),
-    ("verifier.py", "_decide_below_head", "at_row", 0): (
+    ("verifier.py", "_deciding", "at_row", 0): (
+        "each row the verifier decides under `_deciding`, listed below",
+        "test_repro_a_nat_subtraction_before_a_call_is_not_proved"),
+    ("verifier.py", "_decide_below_head", "_deciding", 0): (
         "a row below a binder's head (`refine_bind`, `nat_bind`)",
         "test_repro_a_binder_below_its_head_is_not_proved_by_a_later_call"),
     # A destructure's reading of a recursive component's level (#1930) is
@@ -1098,20 +1103,20 @@ POINT_SITES: dict[tuple[str, str, str, int], tuple[str, str]] = {
     ("verifier.py", "_binding_block", "stamped_at", 0): (
         "a destructure's component facts, at its value's exit",
         "test_repro_a_destructured_nat_is_not_proved_by_a_later_call"),
-    ("verifier.py", "_check_subtraction_obligation", "at_row", 0): (
+    ("verifier.py", "_check_subtraction_obligation", "_deciding", 0): (
         "`nat_sub`", "test_repro_a_nat_subtraction_before_a_call_is_not_proved"),
-    ("verifier.py", "_check_div_zero_obligation", "at_row", 0): (
+    ("verifier.py", "_check_div_zero_obligation", "_deciding", 0): (
         "`div_zero`",
         "test_repro_div_zero_before_a_call_is_not_proved_by_its_ensures"),
-    ("verifier.py", "_check_assert_obligation", "at_row", 0): (
+    ("verifier.py", "_check_assert_obligation", "_deciding", 0): (
         "a body `assert`", "test_a_row_is_proved_only_by_facts_before_it"),
-    ("verifier.py", "_check_index_bounds_obligation", "at_row", 0): (
+    ("verifier.py", "_check_index_bounds_obligation", "_deciding", 0): (
         "`index_bounds`",
         "test_repro_index_before_a_call_is_not_proved_by_its_ensures"),
-    ("verifier.py", "_check_overflow_obligation", "at_row", 0): (
+    ("verifier.py", "_check_overflow_obligation", "_deciding", 0): (
         "`int_overflow` of an arithmetic operator",
         "test_repro_overflow_before_a_call_is_not_proved_by_its_ensures"),
-    ("verifier.py", "_check_quotient_obligation", "at_row", 0): (
+    ("verifier.py", "_check_quotient_obligation", "_deciding", 0): (
         "`int_overflow` of a signed quotient",
         "test_repro_a_quotient_before_a_call_is_not_proved_by_its_ensures"),
     # The float row is decided without a query (a literal is classified,
@@ -1119,21 +1124,21 @@ POINT_SITES: dict[tuple[str, str, str, int], tuple[str, str]] = {
     # can be red without the block; it holds the point for the translation
     # of the argument.  (A rendered `Float64` has no row since #1978: the
     # rendering cannot trap.)
-    ("verifier.py", "_check_float_to_int_domain_obligation", "at_row", 0): (
+    ("verifier.py", "_check_float_to_int_domain_obligation", "_deciding", 0): (
         "`float_to_int_domain` of a conversion", ""),
-    ("verifier.py", "_check_nat_binding_obligation", "at_row", 0): (
+    ("verifier.py", "_check_nat_binding_obligation", "_deciding", 0): (
         "`nat_bind`",
         "test_repro_nat_bind_before_a_call_is_not_proved_by_its_ensures"),
-    ("verifier.py", "_check_nat_binding_obligation_term", "at_row", 0): (
+    ("verifier.py", "_check_nat_binding_obligation_term", "_deciding", 0): (
         "`nat_bind` of a projected binder",
         "test_repro_a_destructured_nat_is_not_proved_by_a_later_call"),
-    ("verifier.py", "_check_refined_binding_obligation", "at_row", 0): (
+    ("verifier.py", "_check_refined_binding_obligation", "_deciding", 0): (
         "`refine_bind`",
         "test_repro_refine_bind_before_a_call_is_not_proved_by_its_ensures"),
-    ("verifier.py", "_check_nested_refinement_obligation", "at_row", 0): (
+    ("verifier.py", "_check_nested_refinement_obligation", "_deciding", 0): (
         "`refine_bind` of a refinement inside a type",
         "test_repro_a_nested_refinement_is_not_proved_by_a_later_call"),
-    ("verifier.py", "_check_refined_binding_obligation_term", "at_row", 0): (
+    ("verifier.py", "_check_refined_binding_obligation_term", "_deciding", 0): (
         "`refine_bind` of a projected binder",
         "test_repro_a_destructured_refinement_is_not_proved_by_a_later_call"),
 }
