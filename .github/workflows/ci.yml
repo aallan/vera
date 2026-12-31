@@ -39,7 +39,10 @@ jobs:
   # change raises [project].version: the release-mode rule of
   # scripts/check_doc_counts.py (#1536), asked of a pull request's head
   # against its base and of a push against the commit before it, which
-  # decides whether the full test matrix runs.  On a pull request, also the
+  # decides whether the full test matrix must have run.  On a push that
+  # raises it, also which run already ran every cell of the matrix on the
+  # same files, if one did, and then this run's matrix stands down
+  # (scripts/matrix_gate.py).  On a pull request, also the
   # files it changes that a class-instrument matrix can be decided by, so a
   # matrix whose file or deciding module changed runs every cell
   # (tests/matrix_sample.py), and whether every file it changes is inert,
@@ -52,6 +55,7 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       release: ${{ steps.release.outputs.release }}
+      proved: ${{ steps.proved.outputs.proved }}
       changed: ${{ steps.changed.outputs.changed }}
       inert: ${{ steps.inert.outputs.inert }}
     steps:
@@ -78,6 +82,22 @@ jobs:
         env:
           BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
         run: python scripts/check_doc_counts.py --print-release-mode "$BASE" >> "$GITHUB_OUTPUT"
+
+      # The release pull request's own run is the one that can prove its
+      # merge.  `proved` is that run's id, or empty, and matrix-gate looks for
+      # the run again rather than take this answer.  Whatever goes wrong here
+      # leaves `proved` empty, and the matrix runs: `continue-on-error`, since
+      # a failed step would fail this job, and matrix-gate with it.  The token
+      # is the job's own.  Listing a public repository's runs asks no
+      # `actions: read` of it (GitHub's REST documentation, "List workflow runs
+      # for a workflow" and "List jobs for a workflow run attempt").
+      - name: Did a run already test these files on the full matrix?
+        id: proved
+        if: github.event_name == 'push' && steps.release.outputs.release == 'true'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python scripts/matrix_gate.py --find-proof
 
       # The pull request's own changes, from its merge base (three dots),
       # not what main has gained since it branched.  Only the paths a matrix
@@ -208,16 +228,18 @@ jobs:
           SHARD: ${{ matrix.shard }}/${{ matrix.shards }}
         run: pytest -v -n 4 --dist worksteal --durations=50 --shard="$SHARD"
 
-  # The full OS x Python matrix: on a pull request that raises
-  # [project].version, on the push event its merge produces on main (a
-  # release), and on the nightly run (`inputs.nightly`, nightly-matrix.yml's
-  # call, scheduled or dispatched).  Every other pull request runs the suite
+  # The full OS x Python matrix, with every cell of every class-instrument
+  # matrix: on a pull request that raises [project].version, on the push event
+  # its merge produces on main (a release) where no run proves that it already
+  # ran on the same files (the plan job's `proved`), and on the nightly run
+  # (`inputs.nightly`, nightly-matrix.yml's call, scheduled or dispatched).  A
+  # release is so tested once, on its pull request.  Every other pull request runs the suite
   # in the shard job above, on Linux and Windows under Python 3.12, and the
   # push event any other merge produces runs it once, in the coverage shards,
   # so no ordinary run holds the macOS runners that the next pull request's
   # checks would queue behind.  Its cells are not required checks:
   # matrix-gate is, and passes only when the matrix ran and passed wherever
-  # the version rises.  A cell that fails on a push or scheduled nightly
+  # the version rises, in this run or in the one that proves it.  A cell that fails on a push or scheduled nightly
   # run files an issue (matrix-issue).
   #
   # GitHub stops a job at six hours, and the suite with every matrix cell in
@@ -238,7 +260,7 @@ jobs:
   test:
     name: test (${{ matrix.os }}, ${{ matrix.python-version }}, part ${{ matrix.shard }}/${{ matrix.shards }})
     needs: plan
-    if: inputs.nightly || needs.plan.outputs.release == 'true'
+    if: inputs.nightly || (needs.plan.outputs.release == 'true' && needs.plan.outputs.proved == '')
     # The advisory cells may fail without failing the job, so neither the
     # run, nor matrix-gate, nor matrix-issue turns on it.
     continue-on-error: ${{ matrix.advisory }}
@@ -349,23 +371,19 @@ jobs:
 
       # Uninstrumented on every cell: the coverage shards measure coverage.
       # -n auto runs tests in parallel across CPU cores via pytest-xdist.
-      # A pull request runs a weekly-seeded stratified sample of each
-      # class-instrument matrix (the files marked `matrix`,
-      # tests/matrix_sample.py), and every cell of one whose file or
-      # deciding module it changes, from the plan job's list; the release
-      # push and the nightly run run every cell.
-      # On a pull request no `--matrix` at all, which is the default that
-      # reads VERA_MATRIX_CHANGED: an explicit `--matrix=sample` would
-      # sample a changed matrix too.  Unquoted, so the empty value is no
-      # argument.  Under bash on every runner, as the shards' step is: pwsh,
-      # the Windows cells' default shell, would read `$MATRIX_ARGS` as empty.
+      # Every cell of every class-instrument matrix (the files marked
+      # `matrix`, tests/matrix_sample.py), on every event these cells run on,
+      # a pull request's too: matrix-gate passes a release merge on its pull
+      # request's cells, so a sample there would release on a sample.  A pull
+      # request that keeps the version runs none of these cells, and its
+      # shards draw the sample.  Under bash on every runner, as the shards'
+      # step is: pwsh, the Windows cells' default shell, would read `$SHARD`
+      # as empty.
       - name: Run tests
         shell: bash
         env:
-          VERA_MATRIX_CHANGED: ${{ needs.plan.outputs.changed }}
           SHARD: ${{ matrix.shard }}/${{ matrix.shards }}
-          MATRIX_ARGS: ${{ github.event_name != 'pull_request' && '--matrix=full' || '' }}
-        run: pytest -v -n auto --shard="$SHARD" $MATRIX_ARGS
+        run: pytest -v -n auto --shard="$SHARD" --matrix=full
 
   # The macOS cells of the full matrix, in a job of their own because only a
   # job's own `max-parallel` holds a cell back inside the workflow however
@@ -390,7 +408,7 @@ jobs:
   test-macos:
     name: test (${{ matrix.os }}, ${{ matrix.python-version }}, part ${{ matrix.shard }}/${{ matrix.shards }})
     needs: plan
-    if: inputs.nightly || needs.plan.outputs.release == 'true'
+    if: inputs.nightly || (needs.plan.outputs.release == 'true' && needs.plan.outputs.proved == '')
     outputs:
       cells: ${{ strategy.job-total }}
     env:
@@ -455,7 +473,11 @@ jobs:
   # whatever the plan and the matrix did, and passes when the plan succeeded
   # and the matrix either ran with every cell passing or was skipped because
   # the change keeps the version; a failed plan, a failed or cancelled cell,
-  # or a matrix skipped on a change that raises the version fails it.  Where
+  # or a matrix skipped on a change that raises the version fails it.  The one
+  # exception is a push whose matrix the plan told to stand down (`proved`):
+  # the script then finds the run that tested the same files itself, judges
+  # that run's cells as it judges its own, prints which run it relied on, and
+  # fails when it finds none.  Where
   # the matrix ran it reads every cell's conclusion from the run's job
   # listing, not from the matrix's result alone, which reads `success` once
   # one of two failed cells is re-run on its own and passes (#1659), and
@@ -494,6 +516,7 @@ jobs:
           RELEASE: ${{ needs.plan.outputs.release }}
           TEST_RESULT: ${{ needs.test.result }}
           MACOS_RESULT: ${{ needs.test-macos.result }}
+          PROVED: ${{ needs.plan.outputs.proved }}
           MATRIX_CELLS: ${{ needs.test.outputs.cells }}+${{ needs.test-macos.outputs.cells }}
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
