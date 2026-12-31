@@ -692,16 +692,7 @@ def test_kills_1928_an_unread_constructor_is_skipped_and_the_rest_read(
     """With `A`'s field types unread, `_invariant_at` states nothing of
     `A`'s field and still states `B`'s, the constructor after it."""
     _unreadable(monkeypatch, "Two$A")
-    stated: list[list[str]] = []
-    declared = ContractVerifier._declared_type_facts
-
-    def recorded(self: Any, smt: Any, ty: Any, var: Any) -> Any:
-        facts = declared(self, smt, ty, var)
-        if str(var) == "@Two.0":
-            stated.append([str(f) for f in facts])
-        return facts
-
-    monkeypatch.setattr(ContractVerifier, "_declared_type_facts", recorded)
+    stated = _stated_of(monkeypatch, "@Two.0")
     _verify("public data Two {\n  None2,\n  A(Nat),\n  B(Nat)\n}\n\n"
             "public fn k(@Two -> @Int)\n  requires(true)\n  ensures(true)\n"
             "  effects(pure)\n{\n  0\n}\n")
@@ -786,8 +777,8 @@ def _stated_of(monkeypatch: pytest.MonkeyPatch, name: str) -> list[list[str]]:
     stated: list[list[str]] = []
     declared = ContractVerifier._declared_type_facts
 
-    def recorded(self: Any, smt: Any, ty: Any, var: Any) -> Any:
-        facts = declared(self, smt, ty, var)
+    def recorded(self: Any, smt: Any, ty: Any, var: Any, **how: Any) -> Any:
+        facts = declared(self, smt, ty, var, **how)
         if str(var) == name:
             stated.append([str(f) for f in facts])
         return facts
