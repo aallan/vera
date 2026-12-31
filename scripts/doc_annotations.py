@@ -91,9 +91,10 @@ attributes is a problem rather than something to ignore.
 ``markdown-it-py``, a CommonMark parser with GitHub's tables turned on, says
 which lines of a Markdown document are code, and Python's ``html.parser`` which
 elements of its HTML and of an HTML page are.  No rule here reads a line to
-find out: every script and test that reads a document's fences uses
-:func:`read_document`, and the gate walks the same tokens.  What is code is
-read or refused:
+find out.  :func:`_read` alone says what a document's code blocks are and where:
+the gate has them from :func:`read_path`, and every other script and test from
+that or from :func:`read_document`, which adds the lines outside them.  What is
+code is read or refused:
 
 - a fence is read, wherever the parser finds one, and refused when it never
   closes, or when it holds the opening of another as long as itself;
@@ -287,8 +288,11 @@ class FencedBlock(NamedTuple):
     lang: str  # the language it states, "" when it states none
     content: str  # what it holds, its container's marks and indentation removed
     content_line: int  # 1-based line of the content's first line
-    source: tuple[str, ...] = ()  # a fence's lines as written, its runs included
-    closed: bool = True  # False for a fence with no closing run or a refused <pre>
+    last_line: int  # 1-based line it ends on
+    closed: bool = True  # False for a fence with no closing run, an indented
+    # block or a refused <pre>
+    source: tuple[str, ...] = ()  # in Markdown, its lines as written, less any
+    # that the block before it ends on
 
 
 class Comment(NamedTuple):
@@ -375,7 +379,7 @@ def _parsed(text: str, parser: MarkdownIt = _PARSER) -> tuple[tuple[str, ...], t
     return tuple(lines[:-1] if lines[-1] == "" else lines), tuple(state.tokens)
 
 
-def _fence(token: Token, lines: Sequence[str]) -> FencedBlock:
+def _fence(token: Token) -> FencedBlock:
     """The block a ``fence`` token is.  Its content holds one line for each
     source line between its runs, so a fence with no closing run is the one
     whose map leaves no line for it."""
@@ -384,8 +388,8 @@ def _fence(token: Token, lines: Sequence[str]) -> FencedBlock:
     held = token.content.count("\n") + (token.content[-1:] not in ("", "\n"))
     words = unescapeAll(token.info).split()
     return FencedBlock(
-        first + 1, words[0] if words else "", content, first + 2,
-        tuple(lines[first:end]), end - first == held + 2,
+        first + 1, words[0] if words else "", content, first + 2, end,
+        end - first == held + 2,
     )
 
 
@@ -393,30 +397,23 @@ def read_document(text: str) -> Iterator[TextLine | FencedBlock]:
     """Split a Markdown document into its code blocks and the lines outside
     them, every line in order.
 
-    The parser decides which is which, so every script that selects, skips or
-    strips by code block agrees with the gate.  An indented block is a block
-    that states no language.
+    The blocks are the ones the gate has, those it refuses included, so every
+    script that selects, skips or strips by code block agrees with it.  A line
+    that a block begins or ends on is the block's.
     """
-    lines, tokens = _parsed(text)
+    lines, _tokens = _parsed(text)
     at = 0
-    for token in tokens:
-        if token.type not in ("fence", "code_block") or token.map is None:
-            continue
-        first, end = token.map
-        yield from (TextLine(n + 1, lines[n]) for n in range(at, first))
-        if token.type == "fence":
-            yield _fence(token, lines)
-        else:
-            yield FencedBlock(
-                first + 1, "", token.content.removesuffix("\n"), first + 1,
-                tuple(lines[first:end]))
-        at = end
+    for block in _read(text).events:
+        if isinstance(block, FencedBlock):
+            yield from (TextLine(n + 1, lines[n]) for n in range(at, block.line - 1))
+            yield block
+            at = block.last_line
     yield from (TextLine(n + 1, lines[n]) for n in range(at, len(lines)))
 
 
 def fenced_lines(text: str, lang: str) -> list[tuple[int, str]]:
-    """The ``(1-based line, text)`` of every line inside *text*'s fences
-    tagged *lang*, the fences themselves excluded."""
+    """The ``(1-based line, text)`` of every line inside *text*'s code blocks
+    of the language *lang*, the fences and tags themselves excluded."""
     return [
         (part.content_line + offset, line)
         for part in read_document(text)
@@ -451,20 +448,23 @@ _OPEN_COMMENT_RE = re.compile(r"<!--\s*vera:template(?![\w-])")
 #     SPAN = '<span class="' WORD ('-' WORD)* '">'
 #     code = '<code>' TEXT '</code>', on one line
 #     WORD = lower-case letters
-#     TEXT = no "<", and in a pre no run of three backticks or tildes, which a
-#            reader of Markdown could take for a fence
+#     TEXT = no "<", no reference to a line end, and in a pre no run of three
+#            backticks or tildes, which a reader of Markdown could take for a fence
 _FORMS = {
     "pre": (re.compile(
         r'<pre class="language-(?P<lang>[a-z]+)">'
         r'(?:[^<`~]+|`{1,2}(?!`)|~{1,2}(?!~)'
         r'|<span class="[a-z]+(?:-[a-z]+)*">|</span>)*(?P<end></pre>)?'),
         '<pre class="language-NAME">, then text, then </pre>, each tag exactly so; '
-        'in the text &lt; for a <, a line end and no <br>, &#96; or &#126; for each '
-        'mark of a run of three, and no tag but <span class="NAME"> and </span>'),
+        'in the text &lt; for a <, a line end and no <br>, no reference to a line end, '
+        '&#96; or &#126; for each mark of a run of three, and no tag but '
+        '<span class="NAME"> and </span>'),
     "code": (re.compile(r"<code>(?P<lang>)[^<\n]*(?P<end></code>)?"),
-        "<code>, then text on one line with &lt; for a <, then </code>, or write a "
-        "block of code as a fence or a <pre>"),
+        "<code>, then text on one line with &lt; for a < and no reference to a line "
+        "end, then </code>, or write a block of code as a fence or a <pre>"),
 }
+# What could be a character reference: at least as much as html.unescape reads.
+_REFERENCE_RE = re.compile(r"&[^\s<&;]+;?")
 
 
 def _judge_source(tag: str, source: str) -> tuple[str, int, str]:
@@ -474,10 +474,17 @@ def _judge_source(tag: str, source: str) -> tuple[str, int, str]:
     of it, both tags included, or up to the end of its HTML where the parser
     found no end tag.  Gives the language it states, the offset it is in the
     form up to, and why it is refused, "" where it is not.
+
+    A reference to a line end is not in the form, so each line of the text the
+    parser decodes is a line of the source.
     """
     form, write = _FORMS[tag]
     held = form.match(source)  # as much of it as is in the form
     at = held.end() if held else 0
+    for reference in _REFERENCE_RE.finditer(source, 0, at):
+        if re.search(r"[\r\n]", html.unescape(reference.group())):
+            at = reference.start()
+            break
     if held and at == len(source):
         return held["lang"], 0, "" if held["end"] else (
             f"unterminated <{tag}> block (no closing </{tag}> where its HTML ends)")
@@ -543,9 +550,11 @@ class _HtmlReader(HTMLParser):
             self.events.append(Break(line))
             return
         text = "".join(self._text)
-        blank = text[:len(text) - len(text.lstrip())]
+        # Out of the form, a line of the text need not be a line of the source.
+        blank = text[:len(text) - len(text.lstrip())] if lang else ""
         self.events.append(FencedBlock(
-            line, lang, text.strip(), line + blank.count("\n"), closed=not why))
+            line, lang, text.strip(), line + blank.count("\n"),
+            line + source.removesuffix("\n").count("\n"), closed=not why))
 
     def parse_starttag(self, i: int) -> int:
         self._at = i
@@ -685,7 +694,7 @@ def _refused_comment(comment: Comment) -> Iterator[str]:
     and an agent reads the file, so the text goes through the reader its
     document does and may hold no code, and nothing that reader refuses."""
     text = re.sub(r"--!?>$", "", comment.source.removeprefix("<!--"))
-    held = _read_markdown(text)
+    held = _read(text)
     first = next((e for e in held.events if isinstance(e, FencedBlock)), None)
     if first is not None or held.refused:
         yield (
@@ -787,7 +796,7 @@ def _readings_differ(text: str) -> Iterator[str]:
 
 @lru_cache(maxsize=256)
 def _read_markdown(text: str) -> Document:
-    """The one walk over the parser's tokens."""
+    """The one walk over the parser's tokens, for :func:`_read`."""
     try:
         lines, tokens = _parsed(text)
         refused = list(_readings_differ(text))
@@ -795,6 +804,7 @@ def _read_markdown(text: str) -> Document:
         return Document((), ("line 1: blocks nested too deep to read",))
     events: list[Event] = []
     line = 1
+    upto = 0  # how many lines the blocks so far go to
     for token in tokens:
         if token.map is not None:
             line = token.map[0] + 1
@@ -803,7 +813,7 @@ def _read_markdown(text: str) -> Document:
         if token.type not in _HANDLED_TYPES:
             why.append(_no_handler(token))
         elif token.type == "fence":
-            block = _fence(token, lines)
+            block = _fence(token)
             found = [block]
             if not block.closed:
                 why.append(
@@ -817,6 +827,9 @@ def _read_markdown(text: str) -> Document:
                     "a fence that holds the opening of another as long as "
                     "itself — close it above that, or write it longer")
         elif token.type == "code_block":
+            found = [FencedBlock(
+                line, "", token.content.removesuffix("\n"), line,
+                token.map[1] if token.map else line, closed=False)]
             why.append(
                 "an indented code block, which states no language — write a "
                 "fence, or put prose at the margin")
@@ -849,20 +862,33 @@ def _read_markdown(text: str) -> Document:
                         why.append(
                             "a vera marker inside a paragraph — write it on a "
                             "line of its own")
-        events += found
+        for event in found:
+            if isinstance(event, FencedBlock):
+                event = event._replace(
+                    source=tuple(lines[max(upto, event.line - 1):event.last_line]))
+                upto = event.last_line
+            events.append(event)
         refused += [f"line {line}: {text}" for text in why]
     return Document(tuple(events), tuple(refused))
+
+
+def _read(text: str, *, page: bool = False) -> Document:
+    """What a document holds: an HTML *page*, or Markdown.
+
+    This function alone says what the code blocks of a document are and where.
+    """
+    if page:
+        # HTML ends a line at each of the three, as the Markdown parser does.
+        text = text.removeprefix("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
+        return _read_html(text, 1, page=True)
+    return _read_markdown(text)
 
 
 def read_path(path: Path) -> Document:
     """The document at *path*, HTML or Markdown."""
     with path.open(encoding="utf-8", newline="") as file:
         text = file.read()  # its line endings as they are
-    if path.suffix == ".html":
-        # HTML ends a line at each of the three, as the Markdown parser does.
-        text = text.removeprefix("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
-        return _read_html(text, 1, page=True)
-    return _read_markdown(text)
+    return _read(text, page=path.suffix == ".html")
 
 
 def refused_blocks(path: Path) -> list[str]:

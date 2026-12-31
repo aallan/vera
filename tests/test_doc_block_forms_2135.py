@@ -632,6 +632,104 @@ def test_a_page_with_windows_line_ends_reads_the_same(tmp_path: Path) -> None:
         assert (block.content, block.line, block.content_line, problems) == ("x\ny", 2, 3, [])
 
 
+def _entry_points_agree(path: Path, text: str) -> list[Any]:
+    """The blocks of a Markdown document, which every entry point of the reader
+    gives alike, beside each line that is outside them, once and in order."""
+    path.write_text(text, encoding="utf-8")
+    blocks = [e for e in READER.read_path(path).events if isinstance(e, READER.FencedBlock)]
+    parts = list(READER.read_document(text))
+    assert [p for p in parts if isinstance(p, READER.FencedBlock)] == blocks, text
+    assert [(b.line, b.lang, b.content, b.content_line) for b in READER.scan_markdown(path)[0]] == [
+        (b.line, b.lang, b.content, b.content_line) for b in blocks if b.closed], text
+    lines: list[str] = []
+    for part in parts:
+        if isinstance(part, READER.TextLine):
+            assert part.line == len(lines) + 1, text
+            lines.append(part.text)
+        else:
+            assert part.line <= len(lines) + 1, text
+            lines += part.source
+    assert lines == list(READER._parsed(text)[0]), text
+    return blocks
+
+
+@pytest.mark.parametrize("context", CONTEXTS["doc.md"])
+def test_every_entry_point_gives_the_same_blocks(context: str, tmp_path: Path) -> None:
+    """Every form a block opens in, after every context: the gate reads a path,
+    and the other scripts a text."""
+    found = 0
+    for form in (*FENCES.values(), *INDENTED.values(), *DEEP.values(), *TAGS.values()):
+        for join in ("below", "after-a-blank", "beside"):
+            found += len(_entry_points_agree(
+                tmp_path / "doc.md", _planted("doc.md", context, form, join) + "after\n"))
+    # A comment that nothing closes takes in what is below it.
+    assert found or context in ("open-comment-of-two-lines", "template-never-closed")
+
+
+def test_repro_every_entry_point_reads_a_pre(tmp_path: Path) -> None:
+    path = tmp_path / "doc.md"
+    pre = '<pre class="language-vera">'
+    assert READER.fenced_lines(f"{pre}x</pre>\n", "vera") == [(1, "x")]
+    for text, lines in (
+        (f"# a\n\n{pre}\nx\n\n# y\n</pre>\n# b\n", [(4, "x"), (5, ""), (6, "# y")]),
+        (f"> {pre}\n> x\n> </pre>\n\nb\n", [(2, "x")]),
+        # Two on a line, and one that begins where another ends.
+        (f"{pre}x</pre>{pre}y</pre> b\n", [(1, "x"), (1, "y")]),
+        (f"<div>\n{pre}x\ny</pre>{pre}\nz</pre>\n</div>\n", [(2, "x"), (3, "y"), (4, "z")]),
+        (f"<div>\n{pre}x</pre>\n<p>b\n{pre}y</pre>\n</div>\n", [(2, "x"), (4, "y")]),
+        (f"```vera\nx\n```\n{pre}y</pre>\n", [(2, "x"), (4, "y")]),
+    ):
+        blocks = _entry_points_agree(path, text)
+        assert all(block.closed for block in blocks), text
+        assert READER.fenced_lines(text, "vera") == lines, text
+    # What the gate refuses is a block to both.  One that never closes states
+    # its language, as a fence does, and one in another form states none.
+    for text, lang, at, held in (
+        (f"{pre}\nx\n\n", "vera", 2, 3), (f"{pre}\nx\n\n<b>y</b></pre>\nb\n", "", 1, 4),
+        (f"{pre}&#10;x</pre>\n", "", 1, 1), ("    x\n\nb\n", "", 1, 1),
+        (f"> {pre}x\n\nb\n", "vera", 1, 1),
+    ):
+        (block,) = _entry_points_agree(path, text)
+        assert (block.closed, block.lang, block.content_line, len(block.source)) == (
+            False, lang, at, held), text
+    parts = list(READER.read_document(f"# a\n{pre}\n# y\n</pre>\n# b\n"))
+    assert [p.text for p in parts if isinstance(p, READER.TextLine)] == ["# a", "# b"]
+
+
+def test_repro_a_reference_to_a_line_end_in_a_block_is_refused(tmp_path: Path) -> None:
+    """A page shows a line end there and the file has none, so a line of the
+    block would be no line of the document."""
+    pre = '<pre class="language-vera">'
+    for name in ("page.html", "doc.md"):
+        path = tmp_path / name
+        for reference in (
+            "&#10;", "&#10 ", "&#010;", "&#xA;", "&#Xa;", "&#x000a;", "&NewLine;", "&#13;", "&#xD;", "&#13",
+        ):
+            for text, line in (
+                (f"{pre}{reference}x</pre>\n", 1),
+                (f"{pre}x{reference}y</pre>\n", 1),
+                (f"<p>a</p>\n\n{pre}\nx &lt; y\nz{reference}\n</pre>\n", 5),
+                (f'{pre}\nx <span class="k">y{reference}</span></pre>\n', 2),
+                (f"{pre}x\n&amp;{reference}<b>y</b></pre>\n", 2),
+                (f"<p>\n<code>a{reference}b</code></p>\n", 2),
+                (f"{pre}x\ny{reference}\nz{reference}</pre>\n", 2),
+            ):
+                path.write_text(text, encoding="utf-8")
+                blocks, problems = READER._scan(path, "a block")
+                assert blocks == [] and len(problems) == 1, text
+                assert problems[0].startswith(f"line {line}: '{reference.strip()}"), (text, problems)
+                assert "no reference to a line end" in problems[0], text
+        # What else a reference decodes to, and one that is written out.
+        for held, content, line in (
+            ("&#32;\nx", "x", 2), ("&#9;x", "x", 1), ("&amp;#10;x", "&#10;x", 1), ("x&#100;", "xd", 1),
+            ("&amp;NewLine;", "&NewLine;", 1), ("a & b\n&#38;", "a & b\n&", 1),
+        ):
+            path.write_text(f"{pre}{held}</pre>\n", encoding="utf-8")
+            ((block,), problems) = READER._scan(path, "a block")
+            assert (block.content, block.content_line, problems) == (content, line, []), held
+            assert block.where(1) == f"line {line}"
+
+
 def test_repro_code_in_a_comment_is_refused(tmp_path: Path) -> None:
     """An agent reads the file and not the page.  A comment's text goes through
     the reader its document does."""
