@@ -431,6 +431,39 @@ def test_a_field_of_an_imported_type_is_asked(tmp_path: Path) -> None:
     assert [d.error_code for d in pipeline.check(entry).errors] == ["E193"]
 
 
+@pytest.mark.parametrize(("first", "gives"), [("true", 41), ("false", 4)])
+def test_a_join_takes_each_argument_from_the_side_that_has_one(
+    first: str, gives: int,
+) -> None:
+    """Neither side's type holds the other, and `Result<Int, String>` holds
+    both: `Never` gives way at each argument by itself."""
+    source = fn("fn main(@Unit -> @Int)", f"""\
+let @Result<Int, Never> = Ok(41);
+  let @Result<Never, String> = Err("four");
+  match if {first} then {{ @Result<Int, Never>.0 }} else {{ @Result<Never, String>.0 }} {{
+    Ok(@Int) -> @Int.0,
+    Err(@String) -> string_length(@String.0)
+  }}""", vis="public")
+    ran = pipeline.run(source)
+    assert ran.ok and ran.value == gives, source
+
+
+def test_a_join_of_two_functions_takes_what_both_accept() -> None:
+    """At a parameter it is the other way round: a function of either type
+    accepts only a `Result<Never, Never>`."""
+    source = """\
+type F = fn(Result<Int, Never> -> Int) effects(pure);
+type G = fn(Result<Never, String> -> Int) effects(pure);
+type Both = fn(Result<Never, Never> -> Int) effects(pure);
+type Either = fn(Result<Int, String> -> Int) effects(pure);
+
+""" + fn("fn main(@F, @G -> @Int)",
+         "let @Both = if true then { @F.0 } else { @G.0 };\n  1",
+         vis="public")
+    assert codes(source) == [], source
+    assert codes(source.replace("let @Both", "let @Either")) != []
+
+
 def test_a_parameter_no_field_holds_is_still_compared() -> None:
     source = "private data Tag<T> { Tag(Int) }\n\n" + fn(
         "fn f(@Tag<Int> -> @Int)", "1") + fn(
