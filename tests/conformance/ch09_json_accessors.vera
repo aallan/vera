@@ -59,16 +59,36 @@ public fn test_json_as_bool_match(@Unit -> @Int)
 
 -- ================================================================
 -- test_json_as_int_match
--- JNumber(42.7) → Some(42) — truncates toward zero.
+-- JNumber(42.0) → Some(42): a whole number an Int holds.
 -- ================================================================
 public fn test_json_as_int_match(@Unit -> @Int)
   requires(true)
   ensures(@Int.result == 42)
   effects(pure)
 {
-  match json_as_int(JNumber(42.7)) {
+  match json_as_int(JNumber(42.0)) {
     Some(@Int) -> @Int.0,
     None -> 0
+  }
+}
+
+-- ================================================================
+-- test_json_as_int_fraction
+-- JNumber(42.7) and JNumber(-3.9) → None: a number with a fractional
+-- part is not an Int, and json_as_int does not round one to reach it.
+-- ================================================================
+public fn test_json_as_int_fraction(@Unit -> @String)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  let @String = match json_as_int(JNumber(-3.9)) {
+    Some(@Int) -> int_to_string(@Int.0),
+    None -> "none"
+  };
+  match json_as_int(JNumber(42.7)) {
+    Some(@Int) -> "\(@Int.0) \(@String.0)",
+    None -> "none \(@String.0)"
   }
 }
 
@@ -155,6 +175,28 @@ public fn test_json_get_int(@Unit -> @Int)
     Ok(@Json) -> match json_get_int(@Json.0, "age") {
       Some(@Int) -> @Int.0,
       None -> 0
+    }
+  }
+}
+
+-- ================================================================
+-- test_json_get_int_fraction
+-- {"score":82.5} → json_get_int "score" → None, as json_as_int gives;
+-- a program that wants 82 writes json_get_number, then float_to_int.
+-- ================================================================
+public fn test_json_get_int_fraction(@Unit -> @String)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  match json_parse("{\"score\":82.5}") {
+    Err(@String) -> "err",
+    Ok(@Json) -> match json_get_int(@Json.0, "score") {
+      Some(@Int) -> int_to_string(@Int.0),
+      None -> match json_get_number(@Json.0, "score") {
+        Some(@Float64) -> "none, truncated \(float_to_int(@Float64.0))",
+        None -> "no number"
+      }
     }
   }
 }
@@ -286,7 +328,7 @@ public fn main(@Unit -> @Unit)
 {
   IO.print("as string \(test_json_as_string_match(())) \(test_json_as_string_mismatch(()))\n");
   IO.print("as bool \(test_json_as_bool_match(()))\n");
-  IO.print("as int \(test_json_as_int_match(())) \(test_json_as_int_out_of_range(()))\n");
+  IO.print("as int \(test_json_as_int_match(())) \(test_json_as_int_fraction(())) \(test_json_as_int_out_of_range(()))\n");
   IO.print("as number \(test_json_as_number_match(()))\n");
   IO.print("as array \(test_json_as_array(()))\n");
   IO.print("as object \(test_json_as_object(()))\n");
@@ -294,5 +336,6 @@ public fn main(@Unit -> @Unit)
   IO.print("get number \(test_json_get_number_float(()))\n");
   IO.print("get bool \(test_json_get_bool(()))\n");
   IO.print("get int \(test_json_get_int(())) \(test_json_get_missing_field(())) \(test_json_get_wrong_type(()))\n");
+  IO.print("get int of a fraction \(test_json_get_int_fraction(()))\n");
   IO.print("get array \(test_json_get_array_length(()))\n")
 }

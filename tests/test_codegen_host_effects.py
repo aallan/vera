@@ -646,6 +646,8 @@ public fn main(-> @Int)
             ('```\n{"score": 82}\n```', 82),
             ('{"score": -7}', 0),
             ('{"score": 140}', 100),
+            ('{"score": 82.5}', 82),
+            ('{"score": 1e300}', 100),
         )
         for completion, expected_score in completions:
             with patch(

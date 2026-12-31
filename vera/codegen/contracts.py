@@ -1407,11 +1407,7 @@ class ContractsMixin:
         distinct guarded functions never compare measures across
         namespaces.
         """
-        contract = next(
-            (c for c in decl.contracts
-             if isinstance(c, ast.Decreases) and c.exprs),
-            None,
-        )
+        contract = decl.decreases
         if contract is None:
             return [], [], [], None
         # An Exn-declaring function gets no guard: a WASM `throw`
