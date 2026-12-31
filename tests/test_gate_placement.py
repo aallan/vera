@@ -31,8 +31,8 @@ on a context name the modelled events do not define is unreadable, not
 null), and ``continue-on-error``, a shell other than bash (the default
 ``bash -e`` or ``shell: bash``), or a run command that swallows its own
 failure (``|| true``, ``set +e``) is an error outright, bar a step
-``SOFT_STEPS`` names with its reason: one that runs no command, so gates
-nothing, and fails soft.  A gate is a command the step invokes on a line with no
+``SOFT_STEPS`` names with its reason: one that gates nothing, and fails
+soft.  A gate is a command the step invokes on a line with no
 shell control operator, not text it mentions.
 """
 
@@ -339,10 +339,14 @@ UNREADABLE_CONDITIONS = {
     ),
 }
 
-# Steps allowed to fail soft, each with the reason.  Each runs no command,
-# so it is no gate, and `_gating_steps` reads past it; any other step
-# whose `continue-on-error` can be true is an error.
+# Steps allowed to fail soft, each with the reason.  Each is no gate, and
+# `_gating_steps` reads past it; any other step whose `continue-on-error` can
+# be true is an error.
 SOFT_STEPS = {
+    "Did a run already test these files on the full matrix?": (
+        "asks whether the matrix can stand down, and where it fails the matrix"
+        " runs; matrix-gate, which can fail, asks the same question again"
+    ),
     "Keep the runner image's record": (
         "uploads the record of the image a matrix cell ran on, which only"
         " matrix-issue's text reads; an artifact service's error would"
@@ -500,6 +504,9 @@ def _invokes(steps: list[dict[str, Any]], *command: str) -> list[dict[str, Any]]
 # empty string.  `needs.plan.outputs.release` is the plan job's answer to "does
 # this change raise the version?", `true` or `false` on a pull request and a
 # push and empty on the nightly run, where its step does not run.
+# `needs.plan.outputs.proved` is the run that already ran every cell of the
+# matrix on the files of a pushed release merge (scripts/matrix_gate.py), and
+# empty where there is none and on every other event.
 # `needs.plan.outputs.changed` is the files a pull request changes that a
 # class-instrument matrix can be decided by, and empty on every other event.
 # `needs.plan.outputs.inert` is scripts/ci_changes.py's answer to "does every
@@ -513,7 +520,7 @@ def _invokes(steps: list[dict[str, Any]], *command: str) -> list[dict[str, Any]]
 # it read as failed, and `dropped` the cells it read as never started, on
 # an attempt matrix-rerun.yml does not re-run; in such a run there are none.
 _WORKFLOW = {
-    "github.workflow": "CI", "inputs.nightly": "",
+    "github.workflow": "CI", "inputs.nightly": "", "needs.plan.outputs.proved": "",
     "needs.matrix-gate.outputs.failed": "", "needs.matrix-gate.outputs.watched": "",
     "needs.matrix-gate.outputs.dropped": "",
 }
@@ -539,6 +546,7 @@ _PULL_REQUEST = {
     "needs.plan.outputs.inert": "false",
 }
 INERT_EVENT = "pull request that changes only the VS Code extension's own files"
+PROVED_EVENT = "push of a release merge whose files its pull request tested"
 EVENTS = {
     "pull request into main": {
         **_PULL_REQUEST,
@@ -584,9 +592,25 @@ EVENTS = {
         "needs.test.result": "success",
         "needs.test-macos.result": "success",
     },
+    PROVED_EVENT: {
+        **_WORKFLOW,
+        "github.event_name": "push",
+        "github.base_ref": "",
+        "github.ref": "refs/heads/main",
+        "github.event.before": "2" * 40,
+        "needs.plan.outputs.release": "true",
+        "needs.plan.outputs.proved": "52440572249",
+        "needs.plan.outputs.changed": "",
+        "needs.plan.outputs.inert": "",
+        "needs.test.result": "skipped",
+        "needs.test-macos.result": "skipped",
+    },
     "nightly schedule": {**_NIGHTLY, "github.event_name": "schedule"},
     "nightly dispatch": {**_NIGHTLY, "github.event_name": "workflow_dispatch"},
 }
+# The plan job's own later step reads its answer before it is an output.
+for _context in EVENTS.values():
+    _context["steps.release.outputs.release"] = _context["needs.plan.outputs.release"]
 
 
 def _inert_files() -> list[str]:
@@ -1106,14 +1130,16 @@ class TestCiRunsEveryGate:
 
     def test_the_soft_steps_are_real(self) -> None:
         """Every step allowed to fail soft is a step of the workflow that
-        runs no command, so no gate, and fails soft, so the table cannot
-        outlive its reason."""
+        fails soft and is no gate, so the table cannot outlive its reason: it
+        runs no command, or the one that asks whether the matrix can stand
+        down, whose failure leaves the matrix to run."""
         steps = [step for job in _workflow()["jobs"].values() for step in job.get("steps", [])]
         for name in SOFT_STEPS:
             named = [step for step in steps if step.get("name") == name]
             assert named, name
             for step in named:
-                assert "run" not in step and "uses" in step, step
+                assert ("run" not in step and "uses" in step) or (
+                    step["run"] == "python scripts/matrix_gate.py --find-proof"), step
                 assert step.get("continue-on-error") is True, step
 
     def test_the_unreadable_conditions_are_real(self) -> None:

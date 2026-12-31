@@ -496,18 +496,17 @@ class TestTheWorkflow:
         assert step["env"] == {"BASE_REF": "${{ github.base_ref || 'main' }}"}
         assert step["run"].strip() == 'python scripts/check_changelog_updated.py "origin/$BASE_REF"'
 
-    def test_the_test_matrix_keeps_the_default_mode_on_a_pull_request(self) -> None:
-        """On a pull request the matrix's pytest takes no `--matrix`, the
-        default that runs a changed matrix whole from VERA_MATRIX_CHANGED;
-        an explicit `--matrix=sample` would sample it.  Elsewhere it takes
-        `--matrix=full`."""
+    def test_the_test_matrix_runs_every_cell_on_every_event(self) -> None:
+        """`--matrix=full` on a pull request that raises the version too:
+        matrix-gate passes the release merge on that pull request's run
+        (scripts/matrix_gate.py), so a sample there would release on a
+        sample."""
         cell = {"matrix.shard": 2, "matrix.shards": 4}
         for job_id, (event, context) in itertools.product(("test", "test-macos"), EVENTS.items()):
             (step,) = [s for s in _workflow()["jobs"][job_id]["steps"]
                        if str(s.get("run", "")).startswith("pytest")]
             command = render(str(step["run"]), {**context, **cell}, step.get("env"))
-            pull_request = context["github.event_name"] == "pull_request"
-            want = ["pytest", "-v", "-n", "auto", "--shard=2/4"] + ([] if pull_request else ["--matrix=full"])
+            want = ["pytest", "-v", "-n", "auto", "--shard=2/4", "--matrix=full"]
             assert shlex.split(command) == want, (event, command)
 
 
@@ -586,7 +585,7 @@ class TestTheShellThatReadsAValue:
 
     def test_the_steps_a_windows_runner_takes_that_read_one(self) -> None:
         """The shards' and the two matrices' pytest read `$SHARD` and
-        `$MATRIX_ARGS`, the matrices' image record reads `$CELL`,
+        the matrices' image record reads `$CELL`,
         `$RUNNER_TEMP` and the image's variables, and every cell's install
         from uv.lock reads `$GITHUB_PATH`; the rule above reaches them, the
         watch job's Windows cell among them, as the bash they name shows
