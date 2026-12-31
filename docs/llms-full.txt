@@ -206,7 +206,7 @@ private fn function_name(@ParamType1, @ParamType2 -> @ReturnType)
 }
 ```
 
-The order is fixed: every contract clause first (`requires`, `ensures` and `decreases`, in any order among themselves, and each may appear more than once), then exactly one `effects` clause, then the body.  A contract clause
+The order is fixed: every contract clause first (`requires`, `ensures` and `decreases`, in any order among themselves), then exactly one `effects` clause, then the body.  `requires` and `ensures` may each appear more than once, and repeated clauses are conjoined; a function has at most one `decreases` (`E194`).  A contract clause
 written after `effects` is a parse error (`E032`) naming the move.
 (`invariant` is a `data` declaration's clause, not a function's.)
 
@@ -986,12 +986,12 @@ json_type(@Json.0)                               -- returns String ("null"/"bool
 Pattern match on `Json` constructors to extract values:
 
 ```vera
-match json_parse("{\"x\":42}") {
+match json_parse("{\"x\":42.7}") {
   Err(@String) -> Err(@String.0),
   Ok(@Json) -> match json_get(@Json.0, "x") {
     None -> Err("missing x"),
     Some(@Json) -> match @Json.0 {
-      JNumber(@Float64) -> Ok(float_to_int(@Float64.0)),
+      JNumber(@Float64) -> Ok(@Float64.0),
       _ -> Err("x is not a number")
     }
   }
@@ -1007,7 +1007,7 @@ For the common case of "unwrap `Option<Json>` and match on a specific constructo
 json_as_string(@Json.0)   -- Option<String>
 json_as_number(@Json.0)   -- Option<Float64>
 json_as_bool(@Json.0)     -- Option<Bool>
-json_as_int(@Json.0)      -- Option<Int>     (truncates; None for f < -2^63 or f >= 2^63)
+json_as_int(@Json.0)      -- Option<Int>     (Some(42) for 42.0; None for 42.7, and outside Int's range)
 json_as_array(@Json.0)    -- Option<Array<Json>>
 json_as_object(@Json.0)   -- Option<Map<String, Json>>
 
@@ -1019,14 +1019,28 @@ json_get_int(@Json.0, "age")       -- Option<Int>
 json_get_array(@Json.0, "tags")    -- Option<Array<Json>>
 ```
 
-The Layer-2 accessors return `None` both when the field is missing AND when the field is present but of the wrong type, which is what most API-consuming code wants. The example above collapses to:
+`json_as_int` gives `Some(n)` exactly when the JSON value is a number equal to the `Int` `n`, and `None` otherwise. It never traps and never converts (no clamp, no truncation, no NaN to 0), so `json_get_int` gives `None` for `{"score": 82.5}`. To drop a fraction, write the conversion: `json_get_number`, then `float_to_int`. `float_to_int` traps on a number outside the range of `Int`, such as `1e30` (spec §9.6.11), so where a document may hold one, test the number or clamp it first. `None` means either that the value is not a number or that no `Int` equals it; to tell these apart, match on the JSON value first. A JSON number is a `Float64`, so an integer above 2^53 in JSON text is rounded when the text is parsed, before `json_as_int` reads it.
+
+The Layer-2 accessors return `None` both when the field is missing AND when the field is present but of the wrong type, which is what most API-consuming code wants. With `json_get_number`, the two-level match above becomes one match. For every document the two give the same `Ok`, or both give an `Err`; the short one has a single message for a missing `x` and for an `x` that is not a number:
+
+```vera
+match json_parse("{\"x\":42.7}") {
+  Err(@String) -> Err(@String.0),
+  Ok(@Json) -> match json_get_number(@Json.0, "x") {
+    Some(@Float64) -> Ok(@Float64.0),
+    None -> Err("x missing or not a number")
+  }
+}
+```
+
+`json_get_int` reads a whole number, so this match gives `Ok(42)`. For `{"x":42.7}` it would give its last `Err`:
 
 ```vera
 match json_parse("{\"x\":42}") {
   Err(@String) -> Err(@String.0),
   Ok(@Json) -> match json_get_int(@Json.0, "x") {
     Some(@Int) -> Ok(@Int.0),
-    None -> Err("x missing or not a number")
+    None -> Err("x missing or not an Int")
   }
 }
 ```
@@ -1342,7 +1356,7 @@ byte_to_int(@Byte.0)              -- returns Int (zero-extension)
 int_to_byte(@Int.0)               -- returns Option<Byte> (None if out of 0..255)
 ```
 
-Vera has no implicit numeric conversions; use these functions to convert between numeric types. `int_to_float` and `byte_to_int` are widening conversions that always succeed (a `@Byte` is `0..255`, always in i64 range). `nat_to_int` widens `@Nat → @Int` as the identity, the same no-op as the implicit `@Nat → @Int` coercion, so it is never needed for widening. `float_to_int` truncates toward zero and traps on NaN/Infinity. `int_to_nat` and `int_to_byte` are checked narrowing conversions that return `Option`; pattern match on the result to handle the failure case. The verifier reads `byte_to_int` and `nat_to_int` as the identity (Tier 1), and knows the value of `int_to_float` and `float_to_int` for a constant argument (Tier 1), except that a `float_to_int` constant with no `Int` result is refused (`E529`, spec §6.4.3); a contract that needs the value for any other argument, or the result of `int_to_nat` or `int_to_byte`, is Tier 3 (runtime).
+Vera has no implicit numeric conversions; use these functions to convert between numeric types. `int_to_float` and `byte_to_int` are widening conversions that always succeed (a `@Byte` is `0..255`, always in i64 range). `nat_to_int` widens `@Nat → @Int` as the identity, the same no-op as the implicit `@Nat → @Int` coercion, so it is never needed for widening. `float_to_int` truncates toward zero and traps on NaN, an infinity, or a value outside the range of `Int`. `int_to_nat` and `int_to_byte` are checked narrowing conversions that return `Option`; pattern match on the result to handle the failure case. The verifier reads `byte_to_int` and `nat_to_int` as the identity (Tier 1), and knows the value of `int_to_float` and `float_to_int` for a constant argument (Tier 1), except that a `float_to_int` constant with no `Int` result is refused (`E529`, spec §6.4.3); a contract that needs the value for any other argument, or the result of `int_to_nat` or `int_to_byte`, is Tier 3 (runtime).
 
 `Byte` is excluded from arithmetic operators (`+`, `-`, `*`, `/`, `%`, unary `-`) at type-check time: `@Byte.0 + @Byte.1` produces `E140`. For byte-level math, convert to `Int` via `byte_to_int`, do the arithmetic in `@Int`, and convert back via `int_to_byte` if needed. Direct `@Byte` arithmetic (with verified underflow + overflow guards) is an open design question, [#564](https://github.com/aallan/vera/issues/564); the convention keeps the verifier's range-checking story focused on `@Nat` (where only underflow can occur).
 
@@ -1428,7 +1442,7 @@ private fn factorial(@Nat -> @Nat)
 }
 ```
 
-For nested recursion, use lexicographic ordering: `decreases(@Nat.0, @Nat.1)`.
+For nested recursion, use lexicographic ordering: `decreases(@Nat.0, @Nat.1)`.  A function has one `decreases` clause, so several components go in that clause as a tuple; a second clause is rejected (`E194`).
 
 **A precondition no argument can satisfy is not a proof.** `requires(@Int.0 > 5 && @Int.0 < 3)` has no model, so every obligation in the function would discharge from a contradiction, and the body is never checked against a reachable state. `vera verify` reports **E538**, an ERROR, and refuses the program at the definition; the function's *proved* obligations are demoted to `tier3_unguarded` (counted in no tier).  An obligation that came back anything else (`violated`, `tier3`, `tier3_unguarded`) keeps its status and its own code, because a contradiction can only manufacture a proof and that verdict was reached for some other reason.  A call to such a function reports the ordinary `E501` when the callee is monomorphic; through a `forall` generic it is only disclosed. A top-level `assume` is a premise here too, because it is taken on trust rather than discharged: `assume(@Int.0 < 3); assume(@Int.0 > 5);` is the same contradiction, and the diagnostic points at the `assume` rather than at a `requires` that may be blameless. A branch or `match` arm whose guard cannot hold is *unreachable* rather than contradictory, and is not reported. The same demotion under **E539** means the premises contradict a fact derived from the program: a callee's postcondition, a refined return, a declared-type fact.  Usually that is the program disagreeing with itself (an `assume` or a `requires` no callee's contract permits) and the fix is to weaken one of them; only when no such premise is at fault is the derived fact the compiler's, and worth reporting. E539 stays a warning where E538 is an error: the premise at fault there can be one you do not control, so the run declines to certify rather than refusing your program.  A third code, **E540**, is neither: it means the premises could not be SHOWN satisfiable and they use arithmetic outside the decidable fragment (a product or a division of two slot references), so Tier 1 is withheld rather than claimed; raise `--timeout-ms` or replace the nonlinear premise with a linear bound.  E539 also covers the case where the solver could not decide which layer is at fault: E538 refuses only on a REFUTATION of your own premises, so a budget too small to attribute the contradiction never refuses your program.
 
@@ -2657,8 +2671,6 @@ These are known limitations in the reference implementation. Most are tracked as
 | A document can read back from `md_parse(md_render(...))` as another one: an `MdText` that holds markup (`# a`, `1. a`, `*a*`) becomes that markup, and two lists of one kind side by side become one list. | Put text the program did not write in an `MdCode`, where it holds no line feed and is not empty, and put an `MdParagraph` between two lists of one kind. | [#2103](https://github.com/aallan/vera/issues/2103) |
 | The `Fix` of `E330` and `E338` offers an effect declaration of your own, and the `Fix` of `E180` an ability of your own; a row, a handler or a constraint that names one is then refused (`E340`). | Use the built-in effects and the abilities `Eq`, `Ord`, `Hash` and `Show`, and write a plain function in place of an operation of your own. | [#2141](https://github.com/aallan/vera/issues/2141) |
 | The `Fix` of `E122` prints `effects(<State>)` or `effects(<Exn>)`, which is refused (`E340`); the `Fix` of `E181` prints a `forall` clause without the type variables the function already declares. | Write the type argument, `effects(<State<Int>>)`, and keep every variable, `forall<T, U where Eq<U>>`. | [#2142](https://github.com/aallan/vera/issues/2142) |
-| A closure that returns a closure that applies a third closure passes `vera check` and stops `vera verify`, `vera compile` and `vera run` with an internal error (`E699`). | Move the innermost body into a `private` function and call it there. | [#2154](https://github.com/aallan/vera/issues/2154) |
-| A function with several `decreases` clauses has a run-time check for the first alone, so a later one that is not proved is not checked: `vera verify` reports `E541`, and `vera run` runs the recursion. | Write one `decreases` clause. | [#2156](https://github.com/aallan/vera/issues/2156) |
 | Two calls of one pure built-in are not known to be equal where the verifier has no model for the built-in: `string_upper(@String.0) == string_upper(@String.0)` is left to a run-time check (`E522`), and so is a `requires` that calls one, such as `requires(string_length(@String.0) > 0)` (`E521`). | In a body, bind the result once, `let @String = string_upper(@String.0);`, and read `@String.0` each time. A `requires` has no workaround: it is checked at run time. | [#2137](https://github.com/aallan/vera/issues/2137) |
 
 When a Vera program type-checks cleanly, compiles without errors, and then produces a runtime trap you cannot explain, read its diagnostic. Each trap has a `kind` label naming its cause (`contract_violation`, `overflow`, `nat_guard`, `nat_underflow`, `assertion_failed`, `index_out_of_bounds`, `string_index_out_of_bounds`, `float_conversion`, `heap_exhausted`, `uncaught_exception` (an `Exn<T>` no `handle[Exn<T>]` caught before it left the entry point), `divide_by_zero`, `out_of_bounds`, `stack_exhausted`, `host_error`, or `unreachable` for the runtime's own internal stops (a WASI host I/O failure, a runtime tripwire), and `unknown`), a message describing the failure, which names the failing site wherever the check has one (the assertion's text, the index and its bound, the subtraction and the `requires` that discharges it), a per-kind `Fix:` paragraph naming the canonical remediation (omitted for `contract_violation` and `host_error`, whose descriptions already carry the specific instruction, and for `unknown`, where there is nothing general to suggest), and, under the default `vera run` host, a source backtrace pointing at the offending Vera function and line rather than a bare `wasm trap: <reason>` (a `--target wasi-p2` trap keeps its kind, message and `Fix:`, but its `frames` list is empty, because frames do not cross the component boundary, spec §13.6).  Tail-recursive iteration runs in constant WASM stack space for both non-allocating and allocating tail calls; for the latter, code generation restores the shadow-stack pointer before each `return_call`, so the shadow stack stays bounded across iterations.
@@ -3873,6 +3885,7 @@ Diagnostics carry stable codes, grouped by compiler phase; the list after the ta
 - **E190**: Function value whose parameter is narrower, or result wider, than its function type's
 - **E191**: old()/new() where the clause cannot read the function's cell
 - **E192**: Import list names no importable declaration
+- **E194**: Function has more than one decreases clause
 - **E200**: Unresolved function
 - **E201**: Wrong argument count
 - **E202**: Argument type mismatch

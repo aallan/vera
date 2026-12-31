@@ -468,12 +468,11 @@ class TestJsonTypedAccessors:
     functions (no new WASM translators).  Six Layer-1 type-coercion
     accessors (Json → Option<T>) and five Layer-2 compound field
     accessors (Json, String → Option<T> = json_get + json_as_T
-    composed).  A ``JNumber`` is finite by its type, so ``json_as_int``
-    guards the one ``float_to_int`` (i.e. ``i64.trunc_f64_s``) trap path
-    left: a finite float outside the closed-open i64 range
-    ``[-2^63, 2^63)`` (``-2^63 = INT64_MIN`` is itself representable),
-    with explicit bounds against ±9223372036854775808.0, returning
-    ``None`` for every finite value outside the ``Int`` range.
+    composed).  ``json_as_int`` gives ``Some`` for a whole number inside
+    the closed-open i64 range ``[-2^63, 2^63)`` (``-2^63 = INT64_MIN`` is
+    itself representable) and ``None`` for every other number.  A
+    ``JNumber`` is finite by its type, so those bounds are the one
+    ``float_to_int`` (i.e. ``i64.trunc_f64_s``) trap path left to guard.
     """
 
     # ----- Layer 1: json_as_* -----
@@ -545,8 +544,22 @@ public fn main(-> @Int)
 """
         assert _run(src_false) == 0
 
-    def test_json_as_int_truncates(self) -> None:
-        """JNumber(42.7) → Some(42) via float_to_int truncation."""
+    def test_json_as_int_whole(self) -> None:
+        """JNumber(42.0) → Some(42)."""
+        src = """\
+public fn main(-> @Int)
+  requires(true) ensures(true) effects(pure)
+{
+  match json_as_int(JNumber(42.0)) {
+    Some(@Int) -> @Int.0,
+    None -> -1
+  }
+}
+"""
+        assert _run(src) == 42
+
+    def test_json_as_int_fraction_returns_none(self) -> None:
+        """JNumber(42.7) → None: the number has a fractional part."""
         src = """\
 public fn main(-> @Int)
   requires(true) ensures(true) effects(pure)
@@ -557,21 +570,21 @@ public fn main(-> @Int)
   }
 }
 """
-        assert _run(src) == 42
+        assert _run(src) == -1
 
-    def test_json_as_int_negative(self) -> None:
-        """JNumber(-3.9) → Some(-3) — i64.trunc_f64_s is toward-zero."""
+    def test_json_as_int_negative_fraction_returns_none(self) -> None:
+        """JNumber(-3.9) → None: neither -3 nor -4."""
         src = """\
 public fn main(-> @Int)
   requires(true) ensures(true) effects(pure)
 {
   match json_as_int(JNumber(-3.9)) {
     Some(@Int) -> @Int.0,
-    None -> 0
+    None -> 7
   }
 }
 """
-        assert _run(src) == -3
+        assert _run(src) == 7
 
     def test_json_as_int_finite_overflow_returns_none(self) -> None:
         """JNumber with |f| >= 2^63 → None: the range guard.

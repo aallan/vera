@@ -1,0 +1,24 @@
+-- Conformance: a function has at most one decreases clause (Chapter 5, Section 5.6.1)
+-- Tests: E194 rejection of a second decreases clause, whose measure 0
+-- never decreases; a measure of several components is one clause
+private fn down(@Int -> @Int)
+  requires(@Int.0 >= 0)
+  ensures(true)
+  decreases(@Int.0)
+  decreases(0)
+  effects(pure)
+{
+  if @Int.0 == 0 then {
+    0
+  } else {
+    down(@Int.0 - 1)
+  }
+}
+
+public fn main(@Unit -> @Int)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  down(3)
+}

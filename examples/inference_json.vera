@@ -1,8 +1,9 @@
 -- Inference + JSON composition: turn an LLM response into verified typed data.
 --
--- The model is asked for a JSON object such as {"score":82}.  The response
--- flows through Inference.complete, json_parse, json_get_int, and a pure
--- normalization step whose 0..100 result contract is proved statically.
+-- The model is asked for a JSON object such as {"score":82.5}.  The
+-- response flows through Inference.complete, json_parse, json_get_number, a
+-- written conversion to Int, and a pure normalization step whose 0..100 result
+-- contract is proved statically.
 --
 -- Note: requires an LLM API key. Run with:
 --   VERA_ANTHROPIC_API_KEY=sk-ant-... vera run examples/inference_json.vera
@@ -36,7 +37,7 @@ private fn score_clarity(@String -> @Result<Int, String>)
   ensures(true)
   effects(<Inference>)
 {
-  let @String = string_concat("Score the clarity of the following text from 0 to 100. Respond with JSON only, exactly {\"score\": <integer>}. Text: ", @String.0);
+  let @String = string_concat("Score the clarity of the following text from 0 to 100. Respond with JSON only, exactly {\"score\": <number>}. Text: ", @String.0);
   match Inference.complete(@String.0) {
     Err(@String) -> Err(@String.0),
     Ok(@String) -> {
@@ -46,9 +47,12 @@ private fn score_clarity(@String -> @Result<Int, String>)
       -- In the parse-error arm, @String.2 is the original raw completion.
       match json_parse(@String.0) {
         Err(@String) -> Err("Invalid JSON response: \(@String.0). Raw response: \(@String.2)"),
-        Ok(@Json) -> match json_get_int(@Json.0, "score") {
-          None -> Err("Response has no integer \"score\" field"),
-          Some(@Int) -> Ok(normalize_score(@Int.0))
+        -- A model may give a score with a fraction.  json_get_int reads whole
+        -- numbers alone, so the number is read and float_to_int drops the
+        -- fraction: 82.5 is 82.  The clamp keeps the number inside Int's range.
+        Ok(@Json) -> match json_get_number(@Json.0, "score") {
+          None -> Err("Response has no numeric \"score\" field"),
+          Some(@Float64) -> Ok(normalize_score(float_to_int(float_clamp(@Float64.0, 0.0, 100.0))))
         }
       }
     }

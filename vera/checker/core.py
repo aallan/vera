@@ -2286,6 +2286,22 @@ class TypeChecker(
                 )
 
         elif isinstance(contract, ast.Decreases):
+            if contract is not fn.decreases:
+                self._error(
+                    contract,
+                    f"Function '{fn.name}' has more than one decreases() "
+                    f"clause.",
+                    rationale="A recursive call compares the callee's one "
+                              "termination measure with the caller's. A "
+                              "second measure adds no proof of termination, "
+                              "and one clause already holds several "
+                              "components.",
+                    fix="Write one decreases() clause. For several "
+                        "components, write them in that clause as a "
+                        "lexicographic tuple: `decreases(a, b)`.",
+                    spec_ref='Chapter 5, Section 5.6.1 "Decreases Clauses"',
+                    error_code="E194",
+                )
             self.env.in_contract = True
             for expr in contract.exprs:
                 ty = self._check_predicate("decreases", fn.name, expr)
