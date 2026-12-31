@@ -1246,7 +1246,7 @@ ERROR_CODES: dict[str, str] = {
     "E507": "Assertion verified false",
     "E520": "Cannot verify contract (generic function with no concrete instantiation)",
     "E521": "Cannot verify precondition (undecidable)",
-    "E522": "Cannot verify postcondition (body undecidable)",
+    "E522": "Cannot verify postcondition (undecidable)",
     "E523": "Cannot verify postcondition (expression undecidable)",
     "E524": "Cannot verify postcondition (timeout)",
     "E525": "Cannot verify termination metric",

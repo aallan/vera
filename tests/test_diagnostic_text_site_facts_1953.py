@@ -377,7 +377,8 @@ def test_repro_1923_e506_names_the_construction() -> None:
     assert d.rationale == (
         "The refinement predicate was not discharged statically: the only "
         "countermodel ran over an opaque stand-in for a value the verifier "
-        "cannot translate, which refutes nothing the program produces.  "
+        "cannot translate, or over a value outside its type, which refutes "
+        "nothing the program produces.  "
         "Codegen emits a runtime predicate guard at the constructor field "
         "itself, so the narrowing is checked at run time (Tier 3) rather "
         "than silently accepted."), d.rationale

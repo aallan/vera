@@ -90,8 +90,8 @@ class Binding(enum.Enum):
     """``emitter(*call.args, env, call)``."""
     CALL = "call"
     """``emitter(call, env)``."""
-    NONE = "none"
-    """``emitter()``."""
+    CONSTANT = "constant"
+    """``emitter(constant)``: the value the record holds."""
 
 
 @dataclass(frozen=True)
@@ -117,6 +117,15 @@ class Inline:
     #: a generic's body reads `@T.n` (#1870): instantiated at a zero-size
     #: type, which has no local, the call is refused (E206).
     reads: tuple[str, ...] = ()
+    #: The value of a built-in that is a `Float64` constant (`pi`), whose
+    #: one place this is (#2158): the emitter writes it and the verifier's
+    #: model of a call is its literal (:func:`constant_value`).
+    constant: float | None = None
+
+    def __post_init__(self) -> None:
+        if (self.binding is Binding.CONSTANT) != (self.constant is not None):
+            raise ValueError(
+                f"{self.emitter}: a constant and its binding go together")
 
 
 @dataclass(frozen=True)
@@ -236,6 +245,11 @@ def _set(t: Type) -> AdtType:
 
 def _future(t: Type) -> AdtType:
     return AdtType("Future", (t,))
+
+
+def _constant(value: float) -> Inline:
+    """The lowering of a built-in that is the `Float64` *value*."""
+    return Inline("_translate_constant", Binding.CONSTANT, constant=value)
 
 
 def _pure_fn(params: tuple[Type, ...], ret: Type) -> FunctionType:
@@ -545,9 +559,9 @@ _WRITTEN: Mapping[str, BuiltinSpec] = _table(
     # clamps compute `min(max(v, lo), hi)` under their `lo <= hi` domain,
     # which the call checks first (#1978) --------------------------------
     _fn("pi", (), FLOAT64,
-        since="0.0.116", lowering=Inline("_translate_pi", Binding.NONE)),
+        since="0.0.116", lowering=_constant(3.141592653589793)),
     _fn("e", (), FLOAT64,
-        since="0.0.116", lowering=Inline("_translate_e", Binding.NONE)),
+        since="0.0.116", lowering=_constant(2.718281828459045)),
     _fn("sign", (INT,), INT,
         since="0.0.116", lowering=Inline("_translate_sign")),
     _fn("clamp", (INT, INT, INT), INT,
@@ -576,9 +590,9 @@ _WRITTEN: Mapping[str, BuiltinSpec] = _table(
     _fn("float_is_infinite", (FLOAT64,), BOOL,
         since="0.0.72", lowering=Inline("_translate_is_infinite")),
     _fn("nan", (), FLOAT64,
-        since="0.0.72", lowering=Inline("_translate_nan", Binding.NONE)),
+        since="0.0.72", lowering=_constant(float("nan"))),
     _fn("infinity", (), FLOAT64,
-        since="0.0.72", lowering=Inline("_translate_infinity", Binding.NONE)),
+        since="0.0.72", lowering=_constant(float("inf"))),
     # --- The library's own (`vera_`): the two exact conversions between a
     # Float64 and its 64 bits, which `math.vera` reads and writes words
     # through (spec 9.6.10).  The verifier states nothing about them -----
@@ -747,6 +761,14 @@ class _Registry(MutableMapping[str, BuiltinSpec]):
 #: Every built-in function, in the order ``TypeEnv`` registers them: the
 #: ones this module writes, then the library's, in its files' order.
 BUILTINS: Mapping[str, BuiltinSpec] = _Registry(_WRITTEN)
+
+
+def constant_value(name: str) -> float | None:
+    """The value of the built-in *name* where it is a constant, as its
+    record holds it; None for every other built-in."""
+    spec = BUILTINS.get(name)
+    return (spec.lowering.constant
+            if spec is not None and isinstance(spec.lowering, Inline) else None)
 
 
 def listed_builtins() -> list[str]:

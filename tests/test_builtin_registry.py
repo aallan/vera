@@ -559,8 +559,8 @@ def _convention_args(name: str, arity: int, lowering: Inline
         return (*args, env, call), {}
     if b is Binding.CALL:
         return (call, env), {}
-    if b is Binding.NONE:
-        return (), {}
+    if b is Binding.CONSTANT:
+        return (lowering.constant,), {}
     raise AssertionError(f"no convention {b}")
 
 

@@ -77,6 +77,8 @@ from vera.smt import (
     SmtContext,
     SmtResult,
     SortKind,
+    MODELLED_BASES,
+    byte_range,
     evaluation_order,
     resolve_timeout_ms,
     strip_refinements,
@@ -2890,7 +2892,7 @@ class ContractVerifier:
         """A Z3 constant for a value of type *ty*, of the sort *ty* carries.
 
         The one dispatch from a Vera type to its declaration — a parameter's
-        (`_verify_fn` step 1) and a refinement predicate's binder (#1480) —
+        (:py:meth:`_declare_parameters`) and a refinement predicate's binder (#1480) —
         so the two cannot come to model one type two ways.  The `_is_*_type`
         helpers see through a refinement to its base, so a refined value is
         declared at its base's sort; its predicate is a separate fact
@@ -2928,16 +2930,53 @@ class ContractVerifier:
             return adt_var if adt_var is not None else smt.declare_int(z3_name)
         return smt.declare_int(z3_name)
 
+    def _declare_parameters(
+        self, smt: SmtContext, decl: ast.FnDecl, types: list[Type],
+        env: AliasEnv,
+    ) -> tuple[SlotEnv, list[tuple[str, object]], list[object]]:
+        """*decl*'s parameters, of the written *types*, declared in *smt*:
+        the scope that binds them, each one's name and constant, and what
+        their types state.
+
+        The one place a function's parameters are declared, for the main path
+        (`_verify_fn` step 1) and for a generic's refined return
+        (:py:meth:`_check_generic_refined_return`), so the two hold the same
+        premises.  Each constant is named by the slot reference the source
+        binds the parameter to, which a counterexample shows (#1767).  Its
+        predicate is assumed as the matched half of the call-site discharge
+        (#746, R1).  A parameter of a type variable is an `Int` stand-in, of
+        which a proof is told nothing.
+        """
+        slot_env = SlotEnv()
+        declared: list[tuple[str, object]] = []
+        facts: list[object] = []
+        for param_te, ty, name in zip(
+                decl.params, types, self._parameter_slots(decl, env),
+                strict=True):
+            var = self._declare_value(smt, name, ty)
+            smt.declare_input(name, var, ty)
+            slot_env = slot_env.push(
+                self._type_expr_to_slot_name(param_te, env), var)
+            facts.extend(self._declared_type_facts(
+                smt, ty, var, checked=self._table_guards_refinement(ty)))
+            declared.append((name, var))
+        return slot_env, declared, facts
+
     def _declared_type_facts(
-        self, smt: SmtContext, ty: Type, var: z3.ExprRef,
+        self, smt: SmtContext, ty: Type, var: z3.ExprRef, *,
+        checked: bool = False,
     ) -> list[object]:
         """What a value's DECLARED type says about it, as solver facts.
 
         #746: a refined value satisfies its predicate — for a parameter, the
         matched half of the call-site discharge (R1).  A predicate with a
         sub-expression the solver has no term for states its translatable
-        part, over any base, and the value is then one no refutation may
-        rest on (#1696): sound, never over-assumed.
+        part, and the value is then one no refutation may rest on (#1696):
+        sound, never over-assumed.  A predicate over a base the solver does
+        not model is asked of a refutation alone, and there only where the
+        value is *checked* against it at run time (#2158), which a caller
+        reads from the obligation table.  Which base is which is
+        `SmtContext._type_facts`'s to say.
 
         #1430: and the refinements written INSIDE the type — an
         `Array<PosInt>` element, an ADT payload — under the same R1 licence.
@@ -2956,7 +2995,7 @@ class ContractVerifier:
         it is a bug, and a term can acquire a disclosed site through
         cross-module widening.
         """
-        premise = self._parameter_premise(smt, ty, var)
+        premise = self._parameter_premise(smt, ty, var, checked=checked)
         # #1696: the head refinement's predicates over any base, and the
         # value registered as one no refutation may rest on where a
         # predicate of its type holds a stand-in (#1470).
@@ -2975,7 +3014,7 @@ class ContractVerifier:
 
     def _parameter_premise(
         self, smt: SmtContext, ty: Type, term: z3.ExprRef, *,
-        standing: bool = True,
+        standing: bool = True, checked: bool = False,
     ) -> ParameterPremise:
         """What a function's proof assumes of a parameter of type *ty* whose
         value is *term* (#1928): THE source of both the function's own
@@ -2985,11 +3024,13 @@ class ContractVerifier:
         head of :py:meth:`_type_invariant`'s walk.  A guard's facts stand
         under an implication, not as premises of their own, so they are
         built with *standing* False: the same facts, no element tagged for
-        the premise screen."""
+        the premise screen.  Nor is a guard *checked*, which would add the
+        predicates only a refutation is asked (`SmtContext._type_facts`),
+        since the callee's proof rests on none."""
         nested, _ = self._nested_refinement_facts(smt, ty, term)
         ranges: set[int] = set()
         return ParameterPremise(
-            head=smt.head_facts(term, ty),
+            head=smt.head_facts(term, ty, checked=checked),
             nested=list(nested),
             invariant=list(self._type_invariant(
                 smt, ty, term, standing=standing, ranges=ranges)),
@@ -3067,6 +3108,9 @@ class ContractVerifier:
         # #2013: and answer a question an earlier pass of the disclosure
         # fixpoint refuted as it was answered, where that still holds.
         smt.refutations = self._refutations
+        # #2158: and let a refutation hold a call's result to a refinement
+        # the solver does not model where a check guards the type.
+        smt._guarded_type_hook = self._table_guards_refinement
         # #1468: and let a generic call's precondition be read off the clone
         # it calls, at its instantiation.  Stateless (reads the typed
         # program), so safe on the warm (shared) smt too.
@@ -3829,11 +3873,14 @@ class ContractVerifier:
         binder_name = f"@{base_key or binder_key or 'binder'}.0"  # pragma: no mutate — the fallbacks are unreached: every base a refinement is written over has a slot name; the name is pinned by test_repro_a_predicate_binds_its_binder_under_its_own_key
         binder = self._declare_value(smt, binder_name, base_ty)  # pragma: no mutate — equivalent as None: the constant is reached through slot_env and listed under binder_name by declare_input; nothing reads its solver name in this fresh context
         smt.declare_input(binder_name, binder, base_ty)
+        # Not *checked* (#2158): no check holds the binder to its base type.
+        # A guard evaluates the predicate on any value of the base, and a
+        # refinement over a refinement has none (`refinement_guard`).
         facts = self._declared_type_facts(smt, base_ty, binder)
         if base_ty == BYTE:
             # A `@Byte` is modelled as an unbounded integer; its range is a
             # fact about every value of the base type.
-            facts.extend([binder >= 0, binder <= 255])
+            facts.extend(byte_range(cast("z3.ExprRef", binder)))
         # In the solver, not only in the walks' assumption list: a call in
         # the predicate has its precondition checked as the SMT layer
         # translates it, against what the solver holds.
@@ -5204,29 +5251,12 @@ class ContractVerifier:
         fn_env = self._fn_naming_scope(self._current_alias_env, decl, enclosing)
         smt = self._fresh_smt(CalleeScope(fn_env, fn_lookup))
         smt.open_entry()
-        slot_env = SlotEnv()
 
-        # 1. Declare Z3 constants for parameters
-        # #746: a refined param is a value the caller proved satisfies the
-        # refinement (the matched half of the call-site discharge, R1), so its
-        # predicate is assumed into the body — parallel to declare_nat's
-        # implicit `>= 0`.  Collected here (where each param's Z3 var is in
-        # hand) and folded into `assumptions` below.
-        refined_param_assumptions: list[object] = []
+        # 1. Declare Z3 constants for parameters; what their types state is
+        # folded into `assumptions` below.
         param_types = [self._written_type(p) for p in decl.params]
-        # #1767: each constant is named by the slot reference the source
-        # binds the parameter to, which a counterexample shows.
-        slot_refs = self._parameter_slots(decl, fn_env)
-        entry_params: list[tuple[str, object]] = []
-        for param_te, param_ty, z3_name in zip(
-                decl.params, param_types, slot_refs, strict=True):
-            type_name = self._type_expr_to_slot_name(param_te, fn_env)
-            var = self._declare_value(smt, z3_name, param_ty)
-            smt.declare_input(z3_name, var, param_ty)
-            slot_env = slot_env.push(type_name, var)
-            refined_param_assumptions.extend(
-                self._declared_type_facts(smt, param_ty, var))
-            entry_params.append((z3_name, var))
+        slot_env, entry_params, refined_param_assumptions = (
+            self._declare_parameters(smt, decl, param_types, fn_env))
         # #1928: what a call's guard may omit, being held already: these
         # premises are asserted into the base context below (step 4), and
         # every proof this function makes rests on them.
@@ -5235,7 +5265,7 @@ class ContractVerifier:
         smt.standing_parameters = tuple(
             (var, ty) for (_n, var), ty in zip(
                 entry_params, param_types,
-                strict=True,  # pragma: no mutate — equivalent: entry_params gets one entry per param_types element (the loop above zips them strictly), so strictness changes nothing; measured (full digest SAME)
+                strict=True,  # pragma: no mutate — equivalent: entry_params gets one entry per param_types element (`_declare_parameters` zips them strictly), so strictness changes nothing; measured (full digest SAME)
             )
             if z3.is_expr(var)
             and  # pragma: no mutate — equivalent: every entry var is a declared z3 constant (`_declare_value`) and no written type is None (`_written_type` raises), so both operands are always true; measured (full digest SAME)
@@ -5352,9 +5382,11 @@ class ContractVerifier:
                     self._warning(
                         contract,
                         f"Precondition in '{decl.name}' uses constructs "
-                        f"outside the decidable fragment. "
+                        f"outside the decidable fragment, or reads a value "
+                        f"whose type does. "
                         f"Contract will be checked at runtime.",
-                        rationale="The contract expression contains constructs "
+                        rationale="The contract expression, or a predicate of "
+                                  "a refined type it reads, contains constructs "
                                   "that cannot be translated to SMT (e.g., "
                                   "pattern matching, effect operations, "
                                   "quantifiers).",
@@ -5620,17 +5652,21 @@ class ContractVerifier:
                     self._warning(
                         contract,
                         f"Cannot statically verify postcondition in "
-                        f"'{decl.name}'. The function body holds a "
-                        f"value the verifier cannot translate, which it "
-                        f"models as a stand-in, and the postcondition "
-                        f"depends on it. Contract will be checked at runtime.",
+                        f"'{decl.name}'. It depends on a value the verifier "
+                        f"cannot translate, which it models as a stand-in, or "
+                        f"on what a type states that no proof is told. "
+                        f"Contract will be checked at runtime.",
                         rationale="An expression outside the decidable "
                                   "fragment (an effect operation's result, "
                                   "a closure applied, a generic call) is "
                                   "modelled as a stand-in that carries only "
                                   "its type's facts, so a postcondition that "
                                   "depends on it can be neither proven "
-                                  "nor refuted statically.",
+                                  "nor refuted statically.  Nor can one that "
+                                  "only a value outside its type breaks, where "
+                                  "no proof is told what the type states: a "
+                                  "Byte's range of 0 to 255, or a refinement "
+                                  "over a Byte or a function type.",
                         spec_ref='Chapter 6, Section 6.8 "Summary of Verification Tiers"',
                         error_code="E522",
                         tier=3,
@@ -13483,8 +13519,8 @@ class ContractVerifier:
         if status == "opaque":
             return (
                 "the only countermodel ran over an opaque stand-in for a "
-                "value the verifier cannot translate, which refutes nothing "
-                "the program produces"
+                "value the verifier cannot translate, or over a value outside "
+                "its type, which refutes nothing the program produces"
             )
         if status == "unknown":
             return f"the solver returned no decision on {subject}"
@@ -13656,20 +13692,8 @@ class ContractVerifier:
         smt = self._fresh_smt(
             CalleeScope(fn_env, self._scoped_fn_lookup(decl, enclosing)))
         smt.open_entry()
-        slot_env = SlotEnv()
-        assumptions: list[object] = []
-        slot_refs = self._parameter_slots(decl, fn_env)
-        for param_te, z3_name in zip(decl.params, slot_refs, strict=True):
-            param_ty = self._written_type(param_te)
-            type_name = self._type_expr_to_slot_name(param_te, fn_env)
-            # The main path's declaration and premise (`_verify_fn` step 1):
-            # a concrete parameter's range, `Nat` components and refinements
-            # (#746, #1430, #1814); a parameter of a type variable is an
-            # `Int` stand-in of which nothing is stated.
-            var = self._declare_value(smt, z3_name, param_ty)
-            smt.declare_input(z3_name, var, param_ty)
-            slot_env = slot_env.push(type_name, var)
-            assumptions.extend(self._declared_type_facts(smt, param_ty, var))
+        slot_env, _, assumptions = self._declare_parameters(
+            smt, decl, [self._written_type(p) for p in decl.params], fn_env)
         # Assume translatable preconditions too — a `requires(...)` may imply
         # the return predicate.
         for contract in decl.contracts:
@@ -16952,7 +16976,8 @@ class ContractVerifier:
                 d.call_node,
                 f"Cannot statically verify the precondition of "
                 f"'{d.callee_name}' at this call site in '{decl.name}'. "
-                f"The call uses constructs outside the decidable fragment. "
+                f"The call uses constructs outside the decidable fragment, "
+                f"or depends on what a type states that no proof is told. "
                 f"The precondition will be checked at runtime.",
                 rationale="An argument or the callee's precondition contains "
                           "constructs that cannot be translated to SMT (e.g. "
@@ -16967,7 +16992,11 @@ class ContractVerifier:
                           "(an effect operation's result, or a let, "
                           "destructure or match binder whose value does not "
                           "translate), and the precondition holds for some "
-                          "value it could take.",
+                          "value it could take; or only a value outside its "
+                          "type breaks the precondition, where no proof is "
+                          "told what the type states: a Byte's range of 0 to "
+                          "255, or a refinement over a Byte or a function "
+                          "type.",
                 spec_ref='Chapter 6, Section 6.8 "Summary of Verification Tiers"',
                 error_code="E532",
                 tier=3,
@@ -17208,16 +17237,11 @@ class ContractVerifier:
         For ``{ @Int | @Int.0 > 0 }`` the predicate's ``SlotRef`` is
         ``("Int", 0)`` — the *base* primitive's name, not the alias.  So the
         binder is substituted by pushing the refined value under this name.
-        Returns None for a non-primitive base, OR a primitive the verifier
-        does not model here: only ``Int`` / ``Nat`` / ``Bool`` / ``Float64`` /
-        ``String`` have an SMT sort and (for ``Nat``) a base invariant.  A
-        ``Byte`` / ``Unit`` base would otherwise translate WITHOUT its base
-        semantics (``Byte``'s ``0..255`` range is never asserted), yielding a
-        wrong Tier-1 / false E505 instead of the documented Tier-3 / E506
-        fallback (CR db24433) — so those return None and fall to Tier 3.
+        Returns None for a non-primitive base, OR a primitive outside
+        `MODELLED_BASES`, whose narrowing is Tier 3 (E506; spec §2.6.4,
+        cause 2).
         """
-        if isinstance(base, PrimitiveType) and base in (
-                INT, NAT, BOOL, FLOAT64, STRING):
+        if isinstance(base, PrimitiveType) and base in MODELLED_BASES:
             return base.name
         return None
 

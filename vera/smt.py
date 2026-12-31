@@ -36,6 +36,7 @@ from vera import carriers
 from vera.crossing import CarriedModel, Crossing
 from vera.regularity import RegularityIndex, adt_names_in
 from vera.builtin_domains import CallContract, call_contract, contract_owed
+from vera.builtins import constant_value
 from vera.lowering import compare_desugar, handled_body_runs_to_its_end
 from vera.slots import substitute_parameters
 from vera.waiting import WatchedSolver
@@ -57,6 +58,7 @@ from vera.types import (
     may_not_return,
     yields_no_value,
     BOOL,
+    BYTE,
     FLOAT64,
     INT,
     NAT,
@@ -1450,13 +1452,26 @@ BOOL_OPS: set[ast.BinOp] = {ast.BinOp.AND, ast.BinOp.OR, ast.BinOp.IMPLIES}
 #: the condition (`SmtContext.stated`).
 _UNSTATED = "_unstated_condition_"
 
-#: The primitive bases whose refinement predicates the solver may state over
-#: a term: each has an SMT sort and the base's own semantics (`Nat`'s `>= 0`
-#: is stated beside the predicate).  A `Byte`'s arithmetic wraps at 256 and
-#: a `Unit` has one value, neither of which the `Int` sort carries, so a
-#: predicate over them stated as written would be a different fact (CR
-#: db24433); a data type or container base is modelled by its sort.
-_MODELLED_BASES: tuple[PrimitiveType, ...] = (INT, NAT, BOOL, FLOAT64, STRING)
+#: The primitive bases whose refinement predicates a proof is told, and a
+#: narrowing into which is asked of the solver (spec §2.6.4, cause 2): the one
+#: list of them, which `ContractVerifier._base_slot_name` reads too.  A data
+#: type or container base is modelled by its sort.  A predicate over another
+#: base (`Byte`, `Unit`) is asked of a refutation alone
+#: (`SmtContext._type_facts`).
+MODELLED_BASES: tuple[PrimitiveType, ...] = (INT, NAT, BOOL, FLOAT64, STRING)
+
+
+def byte_range(term: z3.ExprRef) -> list[z3.BoolRef]:
+    """The range of a `Byte`, stated of *term*: the one place the solver's
+    side writes it.
+
+    It is a premise of a refutation, which has to name a `Byte`
+    (`SmtContext._note_byte`), a fact of a refinement predicate's binder,
+    which is any value of the base type (spec §2.6), and a bound on the
+    inputs `vera test` tries.  It is a fact of no other value: a host can
+    call an exported function with a number no `Byte` holds (#2136)."""
+    return [term >= 0, term <= 255]
+
 
 #: The word a stand-in's name carries for the kind of node it stands for
 #: (`SmtContext._stand_in`): ``_opaque_call_12_7`` for a call at line 12,
@@ -1870,6 +1885,9 @@ class SmtContext:
         # #1468: given a generic callee's info and its call, the info of the
         # clone the call calls (`ContractVerifier._generic_callee_info`).
         self._generic_callee_hook: Callable[[Any, Any], Any] | None = None
+        # #2158: whether a check guards a value of a refined type
+        # (`ObligationTable.refinement_guard`).
+        self._guarded_type_hook: Callable[[Type], bool] | None = None
         # #1858: given a refuted call's callee info (None for a built-in's
         # domain, whose predicate comes already substituted), the
         # precondition checked, the call, its goal, the caller's env at the
@@ -2009,9 +2027,13 @@ class SmtContext:
         #: Whether a query is made at the exit of the node under translation,
         #: with the facts held there (`_leaves_no_run`).
         self._at_exit = False
-        #: Every branch condition nothing states (`stated`), each true where
-        #: the run enters its branch; `_attempt_refutation` reads them.
+        #: What is true of the run a refutation names and is told to no
+        #: proof: every branch condition nothing states (`stated`), each true
+        #: where the run enters its branch, and the range of every `Byte`
+        #: (`_note_byte`).  `_attempt_refutation` reads them.
         self._unstated: list[z3.BoolRef] = []
+        #: The ids of the terms whose range is among them.
+        self._byte_ids: set[int] = set()
         #: The terms behind both id sets, held so that Z3 cannot collect
         #: one and give its id to a later term (CodeRabbit, PR #1833).
         self._id_holders: list[z3.ExprRef] = []
@@ -2740,7 +2762,9 @@ class SmtContext:
         or refuted alike.  A fact learned there holds only where the Boolean
         does, which outside the branch nothing says, so it proves nothing
         there.  Nor may a refutation rest on the branch's not being entered:
-        `_attempt_refutation` asks it with every one of these true."""
+        `_attempt_refutation` asks it with every one of these true.  A
+        refinement's predicate that no proof is told is held under one for
+        the same reason (`_type_facts`)."""
         if condition is not None:
             return condition
         self._fresh_counter += 1
@@ -3403,6 +3427,8 @@ class SmtContext:
             if term is None and not isinstance(
                     expr, (ast.SlotRef, ast.ResultRef)):
                 term = self._stand_in(expr, env)
+            if term is not None:
+                self._note_byte(expr, term)
             if term is not None and self._narrowing_hook is not None:
                 self._narrowing_hook(expr, term, env, self)
             return term
@@ -4414,18 +4440,53 @@ class SmtContext:
         user callee's `requires` is.  The value is translated after it
         exactly as before: the check adds an obligation, not a model.
 
-        A built-in's call the model has no term for (`_modelled_call`) is a
-        stand-in, and has a known value where its arguments are known
-        (`_known_call`).
+        THE one place that says which term a call has (#2158).  A call of a
+        built-in has its model's (`_builtin_model`).  One the model has no
+        term for is a stand-in, which no refutation may rest on, because it
+        is a built-in: with a known value where its arguments are known
+        (`_known_call`), and tied to its instance where the library writes
+        the built-in in Vera as a generic (`_library_result`).  The path for
+        a function the program declares (`_translate_call_with_info`) mints
+        a result the callee's contract describes, so a built-in, which has
+        no contract there, never enters it.
         """
-        builtin = self._resolves_to_builtin(call.name)
-        contract = call_contract(call.name) if builtin else None
-        arguments = ({} if contract is None
-                     else self._check_builtin_clause(contract, call, env))
-        term = self._modelled_call(call, env)
-        if term is None and builtin:
-            return self._known_call(call, env, arguments)
-        return term
+        if self._resolves_to_builtin(call.name):
+            contract = call_contract(call.name)
+            arguments = ({} if contract is None
+                         else self._check_builtin_clause(contract, call, env))
+            # One after the other: each states what it says of its own term.
+            term = self._builtin_model(call, env)
+            if term is None:
+                term = self._known_call(call, env, arguments)
+            if term is None:
+                term = self._library_result(call, env)
+            return term
+        info = self._fn_lookup(call.name) if self._fn_lookup else None
+        if info is None:  # pragma: no cover — such a name is a built-in's
+            return None
+        return self._translate_call_with_info(
+            info, call.name, call.args, call, env)
+
+    def _library_result(
+        self, call: ast.FnCall, env: SlotEnv,
+    ) -> z3.ExprRef | None:
+        """The stand-in of a call of a generic built-in the library writes
+        in Vera, tied to the instance the call chooses as any generic's
+        call is (`_unmodelled_result`, #2107), or None where no instance or
+        no argument can be read.  Nothing else is stated of it: what its
+        clause obligates is `_check_builtin_clause`'s."""
+        info = self._fn_lookup(call.name) if self._fn_lookup else None
+        if info is None or not info.forall_vars:
+            return None
+        instance = self._instantiated_callee(info, call)
+        if (instance is None
+                or len(call.args) != len(instance.param_type_exprs)):
+            return None
+        z3_args = self._translate_call_args(
+            call.args, env, self._zero_size_params(instance))
+        if z3_args is None:
+            return None
+        return self._unmodelled_result(instance, z3_args, call, env)
 
     def _known_call(
         self, call: ast.FnCall, env: SlotEnv,
@@ -4816,15 +4877,11 @@ class SmtContext:
         return env.push(type_name, bound, known=(
             bound is term and self.known_form(stmt.value, env)))
 
-    def _modelled_call(
+    def _builtin_model(
         self, call: ast.FnCall, env: SlotEnv
     ) -> z3.ExprRef | None:
-        """The term the model has for a call, via modular contract
-        verification; None where it has none.
-
-        For ``array_length()``, uses the built-in uninterpreted function.
-        For user-defined functions, looks up the callee and delegates
-        to ``_translate_call_with_info``.
+        """The term the model has for a call of a built-in; None where it
+        has none, for a built-in or for these arguments.
         """
         # Built-in ability operations `eq` / `compare` (#874).  These are the
         # generic-programming spelling of `==` and the Ordering three-way
@@ -4837,18 +4894,17 @@ class SmtContext:
         # `FnCall` matched no built-in, fell to the user-fn lookup (which has
         # no `eq` entry), returned None, and demoted the whole contract to
         # Tier 3 (E523) — a `vera check`-green postcondition never statically
-        # proved.  Guard on absence from `_fn_sigs` so a user function that
-        # legitimately shadows the name (permitted for `where`-helpers) is not
-        # hijacked, mirroring codegen's `expr.name not in self._fn_sigs` gate.
-        if (call.name == "eq" and len(call.args) == 2
-                and not self._is_user_fn(call.name)):
+        # proved.  A user function that legitimately shadows the name
+        # (permitted for `where`-helpers) does not reach here
+        # (`_translate_call`), mirroring codegen's
+        # `expr.name not in self._fn_sigs` gate.
+        if call.name == "eq" and len(call.args) == 2:
             desugared: ast.Expr = ast.BinaryExpr(
                 left=call.args[0], op=ast.BinOp.EQ, right=call.args[1],
                 span=call.span,
             )
             return self.translate_expr(desugared, env)
-        if (call.name == "compare" and len(call.args) == 2
-                and not self._is_user_fn(call.name)):
+        if call.name == "compare" and len(call.args) == 2:
             # The desugar produces `Ordering` nullary ctors (`Less` / `Equal`
             # / `Greater`), stamped with their owner, so each is a term of
             # `Ordering`'s sort whatever the function names (#1414).
@@ -4987,14 +5043,12 @@ class SmtContext:
             x = self.translate_expr(call.args[0], env)
             return z3.fpIsInf(x) if isinstance(x, z3.FPRef) else None
 
-        # Built-ins: nan() / infinity() — Float64 special-value constants, now
-        # representable as FP literals (#797).  Uninterpreted under the old Real
-        # model, so any contract reasoning over them dropped to Tier 3; with the
-        # FP sort `float_is_nan(nan())` etc. discharge at Tier 1.
-        if call.name == "nan" and len(call.args) == 0:
-            return z3.fpNaN(_FLOAT64_SORT)
-        if call.name == "infinity" and len(call.args) == 0:
-            return z3.fpPlusInfinity(_FLOAT64_SORT)
+        # Built-ins: pi() / e() / nan() / infinity() — Float64 constants, each
+        # the literal of the value its record holds, which is the one code
+        # generation writes (#2158, #797).
+        constant = constant_value(call.name)
+        if constant is not None:
+            return z3.FPVal(constant, _FLOAT64_SORT)
 
         # Built-in: float_clamp(v, lo, hi) → f64.min(f64.max(v, lo), hi) (#807).
         # Pure Float64, so modeled unconditionally — Z3 reasons reliably over the
@@ -5068,17 +5122,7 @@ class SmtContext:
         if call.name == "byte_to_int" and len(call.args) == 1:
             return self.translate_expr(call.args[0], env)
 
-        # No function lookup → can't do modular verification
-        if self._fn_lookup is None:
-            return None
-
-        callee_info = self._fn_lookup(call.name)
-        if callee_info is None:
-            return None
-
-        return self._translate_call_with_info(
-            callee_info, call.name, call.args, call, env,
-        )
+        return None
 
     def check_call_site(
         self, call: CallNode, env: SlotEnv,
@@ -6237,7 +6281,14 @@ class SmtContext:
             # no refutation rests on it (R4; #1470 at a refined return).
             with (self._callee_contract_scope(callee_info, call),
                   self._supposing(promised)):
-                facts = self._type_facts(ret_var, callee_info.return_type)
+                guarded = self._guarded_type_hook
+                facts = self._type_facts(
+                    ret_var, callee_info.return_type,
+                    # Of the type the callee declares, never of its body: no
+                    # verdict reads a body across the call, and a callee that
+                    # returns no value returns none outside its type (#2158).
+                    checked=guarded is not None
+                    and guarded(callee_info.return_type))
             for fact in facts:
                 take(fact)
             if any(self._mentions_stand_in(fact) for fact in facts):
@@ -6693,7 +6744,9 @@ class SmtContext:
                 return self._get_collection_sort(kind, tuple(element_sorts))
         return self._vera_type_to_z3_sort(ty)
 
-    def _type_facts(self, term: z3.ExprRef, ty: Type) -> list[z3.ExprRef]:
+    def _type_facts(
+        self, term: z3.ExprRef, ty: Type, *, checked: bool = False,
+    ) -> list[z3.ExprRef]:
         """What *ty* states about a value *term* of it (#1696, R2): `Nat`'s
         `>= 0`, and each predicate of a refinement chain translated over
         *term*, whatever the base.
@@ -6707,18 +6760,28 @@ class SmtContext:
         so the translatable part of the predicate is what is stated: an
         assumption, never an obligation, so a part the solver cannot read is
         a weaker fact and not a wrong one.
+
+        A predicate over a base outside `MODELLED_BASES` is stated only
+        where *term* is *checked*: a parameter or a call's result, declared
+        at a type whose values the program checks
+        (`ObligationTable.refinement_guard`).  It is stated under a Boolean
+        nothing states (`stated`), as is all that is learned in translating
+        it, so a proof is told nothing by it.  A refutation holds the Boolean
+        true, because no run reads such a value with the predicate false
+        (#2158, spec §6.4.2).  A type whose values nothing checks lets one
+        through, and it refutes what it refutes.
         """
         facts = self._base_facts(term, ty)
         chain = naming.refined_type_chain(ty)
         if chain is None:
             return facts
         chain_base, predicates = chain
+        held: list[z3.ExprRef] = []
         if not (isinstance(chain_base, AdtType)
-                or chain_base in _MODELLED_BASES):
-            # A base the solver does not model (`Byte`, `Unit`): its
-            # predicate stated as written would be a different fact
-            # (`_MODELLED_BASES`), so the value carries its base alone.
-            return facts
+                or chain_base in MODELLED_BASES):
+            if not checked:
+                return facts
+            held = [self.stated(None)]
         for predicate in predicates:
             inner_env = SlotEnv()
             if isinstance(chain_base, PrimitiveType):
@@ -6726,9 +6789,10 @@ class SmtContext:
             binder = naming.predicate_binder_key(predicate, self._alias_env)
             if binder is not None:
                 inner_env = inner_env.push(binder, term)
-            fact = self.translate_expr(predicate, inner_env)
+            with self._supposing(held):
+                fact = self.translate_expr(predicate, inner_env)
             if fact is not None and fact.sort() == z3.BoolSort():
-                facts.append(fact)
+                facts.append(z3.Implies(held[0], fact) if held else fact)
         return facts
 
     def _base_facts(self, term: z3.ExprRef, ty: Type) -> list[z3.ExprRef]:
@@ -6738,11 +6802,14 @@ class SmtContext:
             return [term >= 0]
         return []
 
-    def head_facts(self, term: z3.ExprRef, ty: Type) -> list[z3.ExprRef]:
+    def head_facts(
+        self, term: z3.ExprRef, ty: Type, *, checked: bool = False,
+    ) -> list[z3.ExprRef]:
         """A value *term* DECLARED at *ty*: its head refinement's predicates
         over *term*, whatever the base (#1696, R2), as the verifier states
-        its base's `>= 0`.  An unrefined value carries nothing here."""
-        return (self._type_facts(term, ty)
+        its base's `>= 0`.  An unrefined value carries nothing here.
+        *checked* is `_type_facts`'s."""
+        return (self._type_facts(term, ty, checked=checked)
                 if isinstance(ty, RefinedType) else [])
 
     def declared_facts(
@@ -6788,6 +6855,30 @@ class SmtContext:
         self._tainted_ids.add(ident)
         self._id_holders.append(term)
         self._opaque_tainted = True
+
+    def _note_byte(self, node: ast.Expr, term: z3.ExprRef) -> None:
+        """Hold every refutation to a `Byte`'s range where *node*, whose
+        value is *term*, is a `Byte` or the number of one (#2158).
+
+        A `Byte` is a term of the integer sort, and no proof is told its
+        range (`byte_range`), so a model may give it 256, and a refutation
+        over that names a value no `Byte` has.  The range goes with the
+        premises of a refutation instead (`_unstated`).  Every expression of
+        the type is translated by `translate_expr`, wherever its value comes
+        from, so this is the one place.  A `Byte` with no term (an array's
+        element, a generic's result) is read through `byte_to_int` alone,
+        whose call is then the stand-in, so that call is held too."""
+        if (term.sort() != z3.IntSort() or z3.is_int_value(term)
+                or term.get_id() in self._byte_ids):
+            return
+        if not (isinstance(node, ast.FnCall) and node.name == "byte_to_int"):
+            hook = self._recorded_type_hook
+            ty = hook(node) if hook is not None else None
+            if ty is None or strip_refinements(ty) != BYTE:
+                return
+        self._byte_ids.add(term.get_id())
+        self._id_holders.append(term)
+        self._unstated.extend(byte_range(term))
 
     def _inherit_disclosure(self, node: object, stand_in: z3.ExprRef) -> bool:
         """A stand-in term inherits the disclosure of the value it replaces.
@@ -8028,7 +8119,8 @@ class SmtContext:
             premises = self.solver.assertions() if keep_premises else None
             self.solver.add(z3.Not(goal))
             result = self.solver.check()
-            # Whether the query below holds every unstated branch entered.
+            # Whether the query below holds what no proof is told: every
+            # unstated branch entered, and every `Byte` in its range.
             entered = result == z3.sat and bool(self._unstated)
             if entered:
                 # #2072: the model may say that a branch whose condition
@@ -8037,7 +8129,9 @@ class SmtContext:
                 # `match` runs, and which one is what nothing says.  So the
                 # refutation is asked again with every such branch entered,
                 # as one question: held one at a time, a second branch left
-                # out stands for the first.  What does not survive is
+                # out stands for the first.  #2158: likewise the model may
+                # give a `Byte` a number no `Byte` holds, so it is asked with
+                # every one in its range.  What does not survive is
                 # undecided, and the model read below is the one that did.
                 # These are premises of no proof, here or where the
                 # remainder search below leaves no model.
@@ -8071,7 +8165,8 @@ class SmtContext:
         if result == z3.unsat:
             if entered:
                 # The remainder search left no model with every unstated
-                # branch entered, so the goal is proved only if it leaves
+                # branch entered and every `Byte` in its range, so the goal
+                # is proved only if it leaves
                 # none without that either.
                 with self._premises(
                         goal, assumptions, offered, in_range=in_range):
@@ -8619,6 +8714,7 @@ class SmtContext:
         self._no_run_past.clear()
         self._not_stated.clear()
         self._unstated.clear()
+        self._byte_ids.clear()
         self._id_holders.clear()
         self._path_conditions.clear()
         self._call_bindings.clear()  # #1706: empty between calls already
