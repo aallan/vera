@@ -438,12 +438,50 @@ def test_a_run_asks_for_the_macos_runners_there_are_and_no_more(event: str) -> N
 
 def test_no_cell_waits_in_a_concurrency_group() -> None:
     """A group keeps one job waiting and cancels it for a third arrival, and
-    matrix-gate fails on a cancelled cell: no job that runs in parts has one.
-    A Linux or Windows cell of the full matrix has no limit at all."""
+    matrix-gate fails on a cancelled cell: no job that runs in parts has one."""
     jobs = _load(CI)["jobs"]
     for job_id in (*FULL_MATRIX, "watch"):
         assert "concurrency" not in jobs[job_id], job_id
-    assert "max-parallel" not in jobs["test"]["strategy"]
+
+
+#: The jobs GitHub runs at once for this account, the macOS ones among them.
+RUNNERS = 20
+
+#: The jobs of the nightly mutation sweep, which can still be running when the
+#: nightly matrix starts, as scripts/mutate_sweep.py states them.
+SWEEP = int(re.findall(r"^JOBS = ([0-9]+)$", (ROOT / "scripts" / "mutate_sweep.py").read_text(encoding="utf-8"), re.M)[0])
+
+#: The runner-hours of the full matrix's Linux and Windows cells and of its
+#: macOS cells, every class-instrument cell in them, on v0.2.12's push run
+#: (52488201741).
+LINUX_WINDOWS_HOURS, MACOS_HOURS = 46.4, 35.7
+
+
+@pytest.mark.parametrize("event", EVENTS)
+def test_the_linux_and_windows_cells_leave_the_macos_cells_their_runners(event: str) -> None:
+    """GitHub has no job priority, so the Linux and Windows cells' own
+    `max-parallel` is what keeps them off the runners the macOS cells wait
+    for.  Beside the macOS and the watched cells, it leaves room for the long
+    jobs that run at the same time: a push's coverage shards, the nightly
+    sweep's jobs.  A release pull request's shards do not all fit, but they
+    end within the hour, and no waiting cell takes a runner that they free."""
+    jobs = _load(CI)["jobs"]
+    if not _runs(jobs["test"], event):
+        return
+    held = sum(
+        int(str(evaluate(str(jobs[job_id]["strategy"]["max-parallel"]), EVENTS[event])))
+        for job_id in (*FULL_MATRIX, "watch") if _runs(jobs[job_id], event)
+    )
+    beside = SWEEP if event in NIGHTLY_EVENTS else (
+        len(_matrix_cells(jobs["coverage-shard"])) if _runs(jobs["coverage-shard"], event) else 0)
+    assert held + beside <= RUNNERS, (event, held, beside)
+
+
+def test_the_linux_and_windows_limit_does_not_make_a_run_longer() -> None:
+    """The macOS cells, five at once, are still the run's longest part."""
+    limit = _load(CI)["jobs"]["test"]["strategy"]["max-parallel"]
+    assert limit == 8
+    assert LINUX_WINDOWS_HOURS / limit < MACOS_HOURS / MACOS_RUNNERS
 
 
 # ---------------------------------------------------------------------------
