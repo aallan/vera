@@ -692,6 +692,7 @@ MARKED_FILES = (
     "test_counterexample_result_1707.py",
     "test_cross_namespace_ctor_1436.py",
     "test_data_type_fit_1909.py",
+    "test_data_type_join_1909.py",
     "test_decimal_in_module_1731.py",
     "test_declared_by_the_emitter_1744.py",
     "test_declared_widths_1525.py",

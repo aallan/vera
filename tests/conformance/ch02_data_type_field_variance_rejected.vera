@@ -1,5 +1,5 @@
 -- Conformance: Chapter 2, Section 2.8, rule 5: a data type's fields decide
--- its fit along with its type arguments.
+-- its fit.
 -- Tests: a `Sink<PosInt>`, whose field takes a `PosInt`, passed where a
 -- `Sink<Int>` is expected, which hands its field any `Int` (E190)
 

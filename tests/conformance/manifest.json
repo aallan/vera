@@ -312,6 +312,21 @@
     ]
   },
   {
+    "id": "ch02_data_type_field_variance",
+    "file": "ch02_data_type_field_variance.vera",
+    "chapter": 2,
+    "title": "A data type whose field takes its parameter fits at a narrower argument, and joins there",
+    "level": "run",
+    "spec_ref": "Section 2.8",
+    "features": [
+      "generics",
+      "function_types",
+      "subtyping"
+    ],
+    "expected_stdout": "-3 -6 -3 13\n",
+    "expected_exit": 0
+  },
+  {
     "id": "ch02_data_type_field_variance_rejected",
     "file": "ch02_data_type_field_variance_rejected.vera",
     "chapter": 2,

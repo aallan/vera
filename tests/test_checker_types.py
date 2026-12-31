@@ -3176,6 +3176,7 @@ public fn main(@Unit -> @Int)
         typevar-guarded compat path; user-generic fn params resolve their
         vars from the closure argument itself.)"""
         from vera.checker.calls import _compatible_modulo_typevars
+        from vera.environment import TypeEnv
         from vera.types import (
             INT,
             ConcreteEffectRow,
@@ -3184,6 +3185,7 @@ public fn main(@Unit -> @Int)
             PureEffectRow,
             TypeVar,
         )
+        parts = TypeEnv().parts_at
         io_row = ConcreteEffectRow(
             effects=frozenset({EffectInstance(name="IO", type_args=())}))
         arg = FunctionType(
@@ -3191,15 +3193,15 @@ public fn main(@Unit -> @Int)
         param = FunctionType(
             params=(TypeVar("T$1"),), return_type=INT,
             effect=PureEffectRow())
-        assert not _compatible_modulo_typevars(arg, param, frozenset())
+        assert not _compatible_modulo_typevars(arg, param, frozenset(), parts)
         pure_arg = FunctionType(
             params=(INT,), return_type=INT, effect=PureEffectRow())
-        assert _compatible_modulo_typevars(pure_arg, param, frozenset())
+        assert _compatible_modulo_typevars(pure_arg, param, frozenset(), parts)
         # rigid discrimination: the same bare `T` is a wildcard outside a
         # forall<T> body but opaque inside one
-        assert _compatible_modulo_typevars(TypeVar("T"), INT, frozenset())
+        assert _compatible_modulo_typevars(TypeVar("T"), INT, frozenset(), parts)
         assert not _compatible_modulo_typevars(
-            TypeVar("T"), INT, frozenset({"T"}))
+            TypeVar("T"), INT, frozenset({"T"}), parts)
 
 
 # =====================================================================

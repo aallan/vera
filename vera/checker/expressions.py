@@ -540,7 +540,7 @@ class ExpressionsMixin:
             if part_ty is None:
                 continue  # error already emitted
             # String expressions are fine as-is
-            if is_subtype(part_ty, STRING, self.env.fields_at):
+            if is_subtype(part_ty, STRING, self.env.parts_at):
                 continue
             # Check for auto-convertible primitive types, on the type's
             # RESOLVED form (#1347).  `base_type` unwraps refinement
@@ -963,8 +963,8 @@ class ExpressionsMixin:
         if op in (ast.BinOp.EQ, ast.BinOp.NEQ):
             left_base = base_type(left_ty)
             right_base = base_type(right_ty)
-            if not (is_subtype(left_base, right_base, self.env.fields_at)
-                    or is_subtype(right_base, left_base, self.env.fields_at)):
+            if not (is_subtype(left_base, right_base, self.env.parts_at)
+                    or is_subtype(right_base, left_base, self.env.parts_at)):
                 self._error(
                     expr,
                     f"Cannot compare {pretty_inferred_type(left_ty)} with "
@@ -1014,8 +1014,8 @@ class ExpressionsMixin:
                     spec_ref='Chapter 4, Section 4.5 "Comparison Expressions"',
                     error_code="E143",
                 )
-            elif not (is_subtype(left_base, right_base, self.env.fields_at)
-                      or is_subtype(right_base, left_base, self.env.fields_at)):
+            elif not (is_subtype(left_base, right_base, self.env.parts_at)
+                      or is_subtype(right_base, left_base, self.env.parts_at)):
                 # #797: both operands orderable but mutually incompatible (e.g.
                 # `@Float64 < @Int`).  Vera has no implicit numeric coercion — the
                 # arithmetic (E141) and equality (E142) arms already reject mixed
@@ -1041,7 +1041,7 @@ class ExpressionsMixin:
         if op in (ast.BinOp.AND, ast.BinOp.OR, ast.BinOp.IMPLIES):
             left_base = base_type(left_ty)
             right_base = base_type(right_ty)
-            if not is_subtype(left_base, BOOL, self.env.fields_at):
+            if not is_subtype(left_base, BOOL, self.env.parts_at):
                 self._error(
                     expr,
                     f"Left operand of '{op.value}' must be Bool, found "
@@ -1057,7 +1057,7 @@ class ExpressionsMixin:
                     spec_ref='Chapter 4, Section 4.6 "Logical Expressions"',
                     error_code="E144",
                 )
-            if not is_subtype(right_base, BOOL, self.env.fields_at):
+            if not is_subtype(right_base, BOOL, self.env.parts_at):
                 self._error(
                     expr,
                     f"Right operand of '{op.value}' must be Bool, found "
@@ -1108,8 +1108,8 @@ class ExpressionsMixin:
             return left_ty, right_ty
         left_base = base_type(left_ty)
         right_base = base_type(right_ty)
-        if is_subtype(left_base, right_base, self.env.fields_at) or is_subtype(
-            right_base, left_base, self.env.fields_at
+        if is_subtype(left_base, right_base, self.env.parts_at) or is_subtype(
+            right_base, left_base, self.env.parts_at
         ):
             return left_ty, right_ty  # already compatible — nothing to fix
         left_ctor = isinstance(
@@ -1207,7 +1207,7 @@ class ExpressionsMixin:
         operand_base = base_type(operand_ty)
 
         if expr.op == ast.UnaryOp.NOT:
-            if not is_subtype(operand_base, BOOL, self.env.fields_at):
+            if not is_subtype(operand_base, BOOL, self.env.parts_at):
                 self._error(
                     expr,
                     f"Operator '!' requires Bool operand, found "
@@ -1338,7 +1338,7 @@ class ExpressionsMixin:
             # Index must be Int or Nat
             if idx_ty and not is_unknown_like(idx_ty):
                 idx_base = base_type(idx_ty)
-                if not is_subtype(idx_base, INT, self.env.fields_at):
+                if not is_subtype(idx_base, INT, self.env.parts_at):
                     self._error(
                         expr.index,
                         f"Array index must be Int or Nat, found "
@@ -1526,7 +1526,7 @@ class ExpressionsMixin:
 
         if val_type and not isinstance(val_type, UnknownType):
             if not isinstance(declared_type, UnknownType):
-                if (not is_subtype(val_type, declared_type, self.env.fields_at)
+                if (not is_subtype(val_type, declared_type, self.env.parts_at)
                         and not self._refuse_unfit_function_value(
                             stmt.value, val_type, declared_type,
                             "the `let` binding",
@@ -1800,7 +1800,7 @@ class ExpressionsMixin:
             self._effect_ops_used |= performed
 
         if body_type and not isinstance(body_type, UnknownType):
-            if (not is_subtype(body_type, ret_type, self.env.fields_at)
+            if (not is_subtype(body_type, ret_type, self.env.parts_at)
                     and not self._refuse_unfit_function_value(
                         expr.body.expr, body_type, ret_type,
                         "the closure's declared return type",
@@ -2268,7 +2268,7 @@ class ExpressionsMixin:
         it refuses is E162, at the element.  Returns whether it reported
         an E162."""
         rigid = self._rigid_variable(element_type) is not None
-        if (is_subtype(ty, element_type, self.env.fields_at) if rigid
+        if (is_subtype(ty, element_type, self.env.parts_at) if rigid
                 else self._fits(ty, element_type)):
             self._record_element_target(elem, ty, element_type)
             return False
@@ -2428,7 +2428,7 @@ class ExpressionsMixin:
         """Type-check assert(expr), a predicate held to purity (#1708)."""
         ty = self._check_predicate("assert", self._predicate_owner(), expr.expr)
         if ty and not isinstance(ty, UnknownType):
-            if not is_subtype(base_type(ty), BOOL, self.env.fields_at):
+            if not is_subtype(base_type(ty), BOOL, self.env.parts_at):
                 self._error(
                     expr.expr,
                     f"assert() requires Bool, found "
@@ -2450,7 +2450,7 @@ class ExpressionsMixin:
         """Type-check assume(expr), a predicate held to purity (#1708)."""
         ty = self._check_predicate("assume", self._predicate_owner(), expr.expr)
         if ty and not isinstance(ty, UnknownType):
-            if not is_subtype(base_type(ty), BOOL, self.env.fields_at):
+            if not is_subtype(base_type(ty), BOOL, self.env.parts_at):
                 self._error(
                     expr.expr,
                     f"assume() requires Bool, found "

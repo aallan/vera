@@ -22,7 +22,7 @@ _DUMMY_PRED = ast.BoolLit(value=True, span=ast.Span(0, 0, 0, 0))
 
 def is_subtype(sub: Type, sup: Type) -> bool:
     """The judgement, over the built-in data types' fields."""
-    return vt.is_subtype(sub, sup, TypeEnv().fields_at)
+    return vt.is_subtype(sub, sup, TypeEnv().parts_at)
 
 
 # =====================================================================

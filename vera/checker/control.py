@@ -43,14 +43,17 @@ from vera.types import (
     EffectInstance,
     EffectRowType,
     FunctionType,
+    PartsAt,
     PrimitiveType,
     PureEffectRow,
     RefinedType,
     Type,
     TypeVar,
     UnknownType,
+    argument_accepts,
     base_type,
     contains_typevar,
+    contains_unknown,
     fresh_typevar_origin,
     holds_function,
     is_pair_represented,
@@ -359,6 +362,7 @@ def _constrains(ty: Type, joined_base: Type) -> bool:
 
 def _shared_facts(
     joined: Type, arms: Sequence[tuple[ast.Expr | None, Type]],
+    data_parts: PartsAt,
 ) -> Type:
     """*joined*, stating at each position only the facts every arm that
     yields a value states there (#1716).
@@ -399,10 +403,12 @@ def _shared_facts(
     argument into it is the `Nat` narrowing, obligated where it is bound.
     The side flips at each parameter (a parameter's own parameter holds a
     value again) and carries through a return type and a data type's
-    arguments.  A function type at an accepting position has the effect row
-    every arm accepts there, the effects every row names, a row variable
-    kept only where every row ends in it (`_accepted_row`: a `pure`
-    callback beside an `<IO>` one, or an `<IO, E>` one, is `pure`).  At a
+    argument, unless the type's fields hold that argument the other way
+    round, as a function's parameter (`argument_accepts`, #1909).  A
+    function type at an accepting position has the effect row every arm
+    accepts there, the effects every row names, a row variable kept only
+    where every row ends in it (`_accepted_row`: a `pure` callback beside
+    an `<IO>` one, or an `<IO, E>` one, is `pure`).  At a
     position that holds a value the row is the join's, the wider
     (`_join_either`).  A parameter's refinements are what every arm
     accepts too: where the arms' chains are nested and the arm that owns
@@ -418,17 +424,18 @@ def _shared_facts(
     the join where a refined type is expected is then the narrowing it is,
     obligated by its leaves.
     """
-    return _shared_at(joined, list(arms))
+    return _shared_at(joined, list(arms), data_parts)
 
 
 def _shared_at(
     joined: Type, arms: list[tuple[ast.Expr | None, Type]],
-    accepting: bool = False,
+    data_parts: PartsAt, accepting: bool = False,
 ) -> Type:
     """:func:`_shared_facts` at one position, *arms* the arms' types there,
     each with its expression at the head (where the static-literal exception
     reads it) and ``None`` below; *accepting* where the position accepts a
-    value (a function type's parameter) rather than holds one."""
+    value (a function type's parameter, or a type argument a data type
+    holds that way: `argument_accepts`) rather than holds one."""
     base, predicates = _refinement_chain(joined)
     if isinstance(base, UnknownType):
         return joined
@@ -465,7 +472,9 @@ def _shared_at(
                         and arm_base.name == base.name
                         and len(arm_base.type_args) == len(base.type_args)):
                     parts.append((None, arm_base.type_args[i]))
-            args.append(_shared_at(arg, parts, accepting))
+            args.append(_shared_at(
+                arg, parts, data_parts,
+                accepting != argument_accepts(base, i, data_parts)))
         if any(a is not b for a, b in zip(args, base.type_args)):
             shared_base = AdtType(base.name, tuple(args))
     elif isinstance(base, FunctionType):
@@ -483,8 +492,8 @@ def _shared_at(
                 returns.append((None, arm_base.return_type))
                 rows.append(arm_base.effect)
         for param, parts in zip(base.params, per_param):
-            params.append(_shared_at(param, parts, not accepting))
-        ret = _shared_at(base.return_type, returns, accepting)
+            params.append(_shared_at(param, parts, data_parts, not accepting))
+        ret = _shared_at(base.return_type, returns, data_parts, accepting)
         effect = base.effect
         if accepting:
             effect = _accepted_row(rows, effect)
@@ -534,7 +543,7 @@ class ControlFlowMixin:
 
     def _value_join(
         self, joined: Type, arms: Sequence[tuple[ast.Expr | None, Type]],
-        *, report: bool = True,
+        *, expected: Type | None = None, report: bool = True,
     ) -> Type:
         """The type a value join is recorded at: an `if` over its branches,
         a `match` over its arms, an `Exn` handler over its body and clauses,
@@ -545,12 +554,19 @@ class ControlFlowMixin:
         Where the arms state two refinements at a function type's
         parameter, the join keeps their shared prefix, which no arm accepts
         all of: that arm is refused at the join (E190, #1885), as it is at
-        any other flow into the type.  Without *report* nothing is refused
-        here: an array literal holds each element to the join itself, one
-        report an element (`_judge_element`)."""
-        shared = _shared_facts(joined, arms)
+        any other flow into the type.  An arm that fits *expected*, the type
+        the join's context holds its value to, is not: the value goes there
+        and nowhere else, so it is judged against that type, and what the
+        join's own type owes there is owed where the value binds (#1909).
+        Without *report* nothing is refused here: an array literal holds
+        each element to the join itself, one report an element
+        (`_judge_element`)."""
+        shared = _shared_facts(joined, arms, self.env.parts_at)
         for expr, ty in arms if report else ():
-            if expr is None or is_subtype(ty, shared, self.env.fields_at):
+            if (expr is None or is_subtype(ty, shared, self.env.parts_at)
+                    or (expected is not None
+                        and not contains_unknown(expected)
+                        and is_subtype(ty, expected, self.env.parts_at))):
                 continue
             node = expr.expr if isinstance(expr, ast.Block) else expr
             if self._refuse_unfit_function_value(
@@ -633,7 +649,7 @@ class ControlFlowMixin:
         merged = self._join(ty, onto)
         if merged is None:
             merged = self._join(onto, ty)
-        if merged is None and is_subtype(onto, ty, self.env.fields_at):
+        if merged is None and is_subtype(onto, ty, self.env.parts_at):
             merged = ty
         return merged
 
@@ -669,7 +685,7 @@ class ControlFlowMixin:
         """Type-check if-then-else."""
         cond_ty = self._synth_expr(expr.condition)
         if cond_ty and not isinstance(cond_ty, UnknownType):
-            if not is_subtype(base_type(cond_ty), BOOL, self.env.fields_at):
+            if not is_subtype(base_type(cond_ty), BOOL, self.env.parts_at):
                 self._error(
                     expr.condition,
                     f"If condition must be Bool, found "
@@ -703,14 +719,15 @@ class ControlFlowMixin:
         # the other, so `[]` beside `["abc"]` is an `Array<String>` in
         # either order.
         branches = [(expr.then_branch, then_ty), (expr.else_branch, else_ty)]
-        if is_subtype(then_ty, else_ty, self.env.fields_at):
+        if is_subtype(then_ty, else_ty, self.env.parts_at):
             # Under a subtype the join answers: `_join_parts` gives the
             # onto side where the walk refuses.  The other order (the else
             # branch a subtype of the then branch alone: a function type
             # whose effect row widens) is the general path's below.
             return self._value_join(
                 cast(Type,  # pragma: no mutate — equivalent: `cast` returns its argument; the type it names is read by mypy alone
-                     self._join(then_ty, else_ty)), branches)
+                     self._join(then_ty, else_ty)), branches,
+                expected=expected)
 
         # Each branch was synthesized once, against the `if`'s own
         # `expected`, never against its sibling's type (#1866).  Where one
@@ -737,7 +754,8 @@ class ControlFlowMixin:
             self._complete_arms([(expr.then_branch, then_ty),
                                  (expr.else_branch, else_ty)], joined)
             return self._value_join(joined, [(expr.then_branch, then_ty),
-                                             (expr.else_branch, else_ty)])
+                                             (expr.else_branch, else_ty)],
+                                    expected=expected)
 
         if self._refuse_never_beside(expr.then_branch, then_ty,
                                      [(expr.else_branch, else_ty)],
@@ -850,7 +868,7 @@ class ControlFlowMixin:
         if result_type is None or refused:
             return UnknownType()
         self._complete_arms(arm_types, result_type)
-        return self._value_join(result_type, arm_types)
+        return self._value_join(result_type, arm_types, expected=expected)
 
     def _names_refused_ctor(self, pat: ast.Pattern) -> bool:
         """Whether *pat* names a constructor of a refused declaration.
@@ -1595,7 +1613,7 @@ class ControlFlowMixin:
                    "for each: a binder claims the value has its type, and a "
                    "value of the scrutinee's type has it only at some of "
                    "them.")
-        elif is_subtype(self._read_open(bound), seen, self.env.fields_at):
+        elif is_subtype(self._read_open(bound), seen, self.env.parts_at):
             why = ("A binder claims every value it binds has the type it "
                    "writes, and the body relies on that claim; a value of "
                    "the scrutinee's type need not have it, and no check at "
@@ -2352,7 +2370,7 @@ class ControlFlowMixin:
             init_type = self._synth_expr(
                 expr.state.init_expr, expected=state_type)
             if init_type and not isinstance(init_type, UnknownType):  # pragma: no mutate — equivalent: `_synth_expr` returns a type, never None, and an `UnknownType` init is a subtype of every state type, so `or` enters a branch that reports nothing; with `or` here every cell of the instrument passes
-                if (not is_subtype(init_type, state_type, self.env.fields_at)
+                if (not is_subtype(init_type, state_type, self.env.parts_at)
                         and not self._refuse_unfit_function_value(
                             expr.state.init_expr, init_type, state_type,
                             "the handler's state type",
@@ -2606,7 +2624,7 @@ class ControlFlowMixin:
                         upd_expr, expected=state_type)
                     if (upd_type and state_type
                             and not isinstance(upd_type, UnknownType)
-                            and not is_subtype(upd_type, state_type, self.env.fields_at)
+                            and not is_subtype(upd_type, state_type, self.env.parts_at)
                             and not self._refuse_unfit_function_value(
                                 upd_expr, upd_type, state_type,
                                 "the handler's state type",
@@ -2703,11 +2721,13 @@ class ControlFlowMixin:
         self.env.current_effect_order = saved_effect_order
         self._effect_ops_used = saved_ops
 
-        return self._join_exn_clauses(expr, body_type, clause_types)
+        return self._join_exn_clauses(
+            expr, body_type, clause_types, expected)
 
     def _join_exn_clauses(
         self, expr: ast.HandleExpr, body_type: Type | None,
         clause_types: list[tuple[ast.HandlerClause, Type]],
+        expected: Type | None,
     ) -> Type | None:
         """The type of an `Exn` handler: the join of its handled body's type
         and each `throw` clause body's, as an `if` joins its branches
@@ -2732,7 +2752,7 @@ class ControlFlowMixin:
             if joined is None or yields_no_value(joined):
                 joined = clause_type
             elif (merged := self._join_either(clause_type, joined)) is not None:
-                joined = self._value_join(merged, arms)
+                joined = self._value_join(merged, arms, expected=expected)
             else:
                 self._error(
                     clause.body,

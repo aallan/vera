@@ -939,7 +939,7 @@ class TypeChecker(
         enclosing function's own kept rigid (#1896): the `let`'s judgement,
         which a handler clause's parameter, a `match` binder and a fit the
         join gives are held to as well."""
-        return is_subtype(self._read_open(value_ty), self._read_open(written), self.env.fields_at)
+        return is_subtype(self._read_open(value_ty), self._read_open(written), self.env.parts_at)
 
     def _refuse_unfit_function_value(
         self,
@@ -983,7 +983,7 @@ class TypeChecker(
                                      declare, value_node=value_node,
                                      own_error=own_error):
             return True
-        found = unfit_function_value(value_ty, position_ty, self.env.fields_at)
+        found = unfit_function_value(value_ty, position_ty, self.env.parts_at)
         if found is None:
             return False
         # A type variable the rest of the pair holds (a built-in's lost
@@ -991,7 +991,7 @@ class TypeChecker(
         # erased relation, which takes it for no type but itself.
         if (own_error and not contains_typevar(value_ty)
                 and not contains_typevar(position_ty)
-                and not fits_narrowing_aside(value_ty, position_ty, self.env.fields_at)):
+                and not fits_narrowing_aside(value_ty, position_ty, self.env.parts_at)):
             return False
         i = found.index
         if i is None:
@@ -1038,6 +1038,7 @@ class TypeChecker(
         wrap = (f"  Or wrap the value in a closure of the position's type, "
                 f"where the narrowing is a value's: `{wrapper}`."
                 if wrapper is not None else "")
+        held = self._holder_rewrite(value_ty, position_ty)
         if i is None:
             told = (f"its result is declared `{vp}`, and that type promises "
                     f"`{pp}`, which a result declared `{vp}` does not "
@@ -1047,12 +1048,13 @@ class TypeChecker(
                        f"the position states.  A function value is narrowed "
                        f"nowhere: return a closure of that type, which "
                        f"applies the one the closure has and narrows what "
-                       f"it returns, where there is a value to check.  Or "
-                       f"{other}.")
+                       f"it returns, where there is a value to check.{held}"
+                       f"  Or {other}.")
             else:
                 fix = (f"Declare the closure's result as `@{pp}`, the type "
                        f"the position states; the closure's own return is "
                        f"then proved or checked, where the value is.{wrap}"
+                       f"{held}"
                        f"  Or {other}.")
         else:
             told = (f"its parameter {i} is declared `{vp}`, and that type "
@@ -1063,9 +1065,9 @@ class TypeChecker(
                 f"parameter {j} as `@{self._shown(pt)}`"
                 for j, (pt, vt) in enumerate(zip(found.position.params,
                                                  found.value.params))
-                if not is_formal_subtype(pt, vt, self.env.fields_at)]
+                if not is_formal_subtype(pt, vt, self.env.parts_at)]
             if not is_formal_subtype(found.value.return_type,
-                                     found.position.return_type, self.env.fields_at):
+                                     found.position.return_type, self.env.parts_at):
                 declared.append(
                     f"its result as `@{self._shown(found.position.return_type)}`")
             listed = (declared[0] if len(declared) == 1
@@ -1076,7 +1078,7 @@ class TypeChecker(
                        f"narrowed nowhere: where the closure needs more of "
                        f"it than that type states, apply it inside and "
                        f"narrow what it returns, where there is a value to "
-                       f"check.  Or {other}.")
+                       f"check.{held}  Or {other}.")
             else:
                 gives = ("the type the position hands it"
                          if len(declared) == 1
@@ -1086,7 +1088,7 @@ class TypeChecker(
                        f"check.  Changing a parameter's type and binding the "
                        f"narrowed value both renumber the body's slot "
                        f"references of those two types: rewrite each to the "
-                       f"binding it read before.{wrap}  Or {other}.")
+                       f"binding it read before.{wrap}{held}  Or {other}.")
         if isinstance(node, ast.TypeExpr):
             # A clause parameter's type (#1896): the value is the one the
             # operation is performed with, at the handled effect's type,
@@ -1129,6 +1131,19 @@ class TypeChecker(
         )
         return True
 
+    def _holder_rewrite(self, value_ty: Type, position_ty: Type) -> str:
+        """What else a program changes where a data type *value_ty* holds
+        the function a fix rewrites: every place that writes that
+        type, which the rewritten function no longer fits.  Nothing where no
+        data type holds it, or where *position_ty* leaves a variable open,
+        which no program writes."""
+        if (not isinstance(base_type(value_ty), AdtType)
+                or self._leaves_open(position_ty)):
+            return ""
+        return (f"  Where the program writes the type of the value that "
+                f"holds it, `{self._shown(value_ty)}`, write "
+                f"`{self._shown(position_ty)}`.")
+
     def _refuse_never_result(
         self, node: ast.Expr | ast.Pattern | ast.TypeExpr, value_ty: Type,
         position_ty: Type, gave: str, declare: str, *, value_node: bool,
@@ -1140,18 +1155,19 @@ class TypeChecker(
         `_refuse_unfit_function_value`'s, and so is the condition: where
         the rest of the pair does not fit either, the flow's own mismatch
         is reported instead."""
-        found = never_result(value_ty, position_ty, self.env.fields_at)
+        found = never_result(value_ty, position_ty, self.env.parts_at)
         if found is None:
             return False
         if (own_error and not contains_typevar(value_ty)
                 and not contains_typevar(position_ty)
                 and not fits_narrowing_aside(
-                    value_ty, position_ty, self.env.fields_at,
+                    value_ty, position_ty, self.env.parts_at,
                     never_aside=True)):
             return False
         never = self._shown(found.never.return_type)
         wanted = self._shown(found.valued.return_type)
         nested = base_type(value_ty) is not found.never
+        held = self._holder_rewrite(value_ty, position_ty)
         if isinstance(node, ast.TypeExpr):
             fix = (f"{declare[:1].upper()}{declare[1:]}, "
                    f"`{self._shown(value_ty)}`, named by a type alias where "
@@ -1159,7 +1175,7 @@ class TypeChecker(
         elif found.handed:
             fix = (f"Declare the closure's parameter at the function type "
                    f"the position hands it, whose result is `{never}`: a "
-                   f"call of it fits any type.")
+                   f"call of it fits any type.{held}")
         else:
             wrapper = (self._eta_wrapper(node, found.valued)
                        if value_node and not nested else None)
@@ -1170,7 +1186,7 @@ class TypeChecker(
                       if self._leaves_open(found.valued.return_type)
                       else f"`@{wanted}`, the type the position states")
             fix = (f"Declare the closure's result as {states}: a body that "
-                   f"never returns fits any result.{wrap}")
+                   f"never returns fits any result.{wrap}{held}")
         shown = (f"A function value of type {self._shown(found.never)}"
                  if not nested else
                  f"A value of type {self._shown(value_ty)}")
@@ -1793,7 +1809,7 @@ class TypeChecker(
 
             self._check_state_forms(decl.invariant)
             inv_type = self._synth_expr(decl.invariant)
-            if inv_type and not is_subtype(inv_type, BOOL, self.env.fields_at):
+            if inv_type and not is_subtype(inv_type, BOOL, self.env.parts_at):
                 self._error(
                     decl.invariant,
                     f"Invariant must be Bool, found {pretty_type(inv_type)}.",
@@ -2045,7 +2061,7 @@ class TypeChecker(
         self._check_state_forms(decl.body)
         body_type = self._synth_expr(decl.body, expected=return_type)
         if body_type and not isinstance(body_type, UnknownType):
-            if (not is_subtype(body_type, return_type, self.env.fields_at)
+            if (not is_subtype(body_type, return_type, self.env.parts_at)
                     and not self._refuse_unfit_function_value(
                         decl.body.expr, body_type, return_type,
                         f"the return type of '{decl.name}'",
@@ -2351,7 +2367,7 @@ class TypeChecker(
             self.env.in_contract = True
             ty = self._check_predicate("requires", fn.name, contract.expr)
             self.env.in_contract = False
-            if ty and not is_subtype(ty, BOOL, self.env.fields_at):
+            if ty and not is_subtype(ty, BOOL, self.env.parts_at):
                 self._error(
                     contract.expr,
                     f"requires() predicate must be Bool, found "
@@ -2370,7 +2386,7 @@ class TypeChecker(
             ty = self._check_predicate("ensures", fn.name, contract.expr)
             self.env.in_ensures = False
             self.env.in_contract = False
-            if ty and not is_subtype(ty, BOOL, self.env.fields_at):
+            if ty and not is_subtype(ty, BOOL, self.env.parts_at):
                 self._error(
                     contract.expr,
                     f"ensures() predicate must be Bool, found "
@@ -2661,7 +2677,7 @@ class TypeChecker(
             self.env.in_contract = saved_in_contract
             self.env.restore_scopes(saved_scopes)
 
-        if ty and not is_subtype(ty, BOOL, self.env.fields_at):
+        if ty and not is_subtype(ty, BOOL, self.env.parts_at):
             self._error(
                 te.predicate,
                 f"Refinement predicate must be Bool, found "

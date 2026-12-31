@@ -152,6 +152,15 @@ HOLDERS: dict[str, Holder] = {
         "effects(pure)) }",
         f"H(fn(@Int -> @I<{{A}}>) effects(pure) {{ I({_CALLED}) }})",
         f"H(@IB) -> match apply_fn(@IB.0, 3) {{ I(@RB) -> {_APPLY} }}"),
+    "handed_to_a_parameter": Holder(
+        "formal", _SINK + "private data H<T> { H(fn(I<T> -> Int) "
+        "effects(pure)) }",
+        "H(fn(@I<{A}> -> @Int) effects(pure) { match @I<{A}>.0 { "
+        "I(@{PA}) -> apply_fn(@{PA}.0, {V}) } })",
+        f"H(@FB) -> apply_fn(@FB.0, I({_TAKES}))", gives=47),
+    "value_and_parameter": Holder(
+        "taken", "private data H<T> { H(T, fn(T -> Int) effects(pure)) }",
+        f"H({{V}}, {_TAKES})", f"H(_, @PB) -> {_HAND}", gives=47),
     "recursive": Holder(
         "result", "private data H<T> { Z, H(H<T>, fn(Int -> T) "
         "effects(pure)) }",
@@ -233,54 +242,81 @@ def built(holder: Holder, argument: str) -> str:
     written, value, _ = ARGUMENTS[argument]
     text = (holder.built_empty if argument == "never" and holder.built_empty
             else holder.built)
-    return text.replace("{V}", value).replace("{A}", written)
+    return text.replace("{PA}", takes(argument)).replace(
+        "{V}", value).replace("{A}", written)
 
 
-def program(name: str, a: str, b: str, flow: str) -> str:
-    holder, where = HOLDERS[name], FLOWS[flow]
+def takes(argument: str) -> str:
+    """The name of the function type that takes *argument*."""
+    return "P" + argument.title().replace("_", "")
+
+
+def read(name: str, b: str, value_read: str) -> str:
+    """What *value_read*, of type `H<b>`, holds, applied."""
     written, value, as_int = ARGUMENTS[b]
-    arms = _filled(holder.read.replace("{A}", written), "U",
+    arms = _filled(HOLDERS[name].read.replace("{A}", written), "U",
                    lambda e: as_int.replace("{X}", e)).replace("{V}", value)
+    return f"match {value_read} {{ {arms} }}"
 
-    def finish(text: str) -> str:
-        text = _filled(text.replace("{HB}", f"H<{written}>"), "READ",
-                       lambda e: f"match {e} {{ {arms} }}")
-        for hole, given in {
-                "{HA}": f"H<{ARGUMENTS[a][0]}>", "{MK}": built(holder, a),
-                "{OTHER}": built(holder, b)}.items():
-            text = text.replace(hole, given)
-        return text
 
-    text = ("type Pos = { @Int | @Int.0 > 0 };\n"
+def declared(name: str, b: str, *made: str) -> str:
+    """The holder, the function types *read* names at *b*, and those a value
+    built at each of *made* names."""
+    written = ARGUMENTS[b][0]
+    return ("type Pos = { @Int | @Int.0 > 0 };\n"
             f"type RB = fn(Int -> {written}) effects(pure);\n"
             f"type PB = fn({written} -> Int) effects(pure);\n"
             f"type TB = fn({written} -> {written}) effects(pure);\n"
             f"type AB = fn(Int -> Array<{written}>) effects(pure);\n"
             + (f"type IB = fn(Int -> I<{written}>) effects(pure);\n"
                if name == "result_of_a_data_type" else "")
-            + holder.data + "\n\n" + finish(where.declarations)
-            + fn("fn main(@Unit -> @Int)", finish(where.body), vis="public"))
+            + ("".join(f"type {takes(m)} = fn({ARGUMENTS[m][0]} -> Int) "
+                       "effects(pure);\n" for m in dict.fromkeys(made))
+               + f"type FB = fn(I<{written}> -> Int) effects(pure);\n"
+               if name == "handed_to_a_parameter" else "")
+            + HOLDERS[name].data + "\n\n")
+
+
+def finished(text: str) -> str:
+    """*text* with the effect a `Future` needs and `nothing`."""
     if "Future" in text:
         text = text.replace("effects(pure)", "effects(<Async>)")
     return text + NOTHING
 
 
+def program(name: str, a: str, b: str, flow: str) -> str:
+    holder, where = HOLDERS[name], FLOWS[flow]
+    written = ARGUMENTS[b][0]
+
+    def finish(text: str) -> str:
+        text = _filled(text.replace("{HB}", f"H<{written}>"), "READ",
+                       lambda e: read(name, b, e))
+        for hole, given in {
+                "{HA}": f"H<{ARGUMENTS[a][0]}>", "{MK}": built(holder, a),
+                "{OTHER}": built(holder, b)}.items():
+            text = text.replace(hole, given)
+        return text
+
+    return finished(
+        declared(name, b, a, b) + finish(where.declarations)
+        + fn("fn main(@Unit -> @Int)", finish(where.body), vis="public"))
+
+
 def verdict(kind: str, a: str, b: str) -> str:
     """`fits`, or the code of the rule that refuses the pair: `E193`,
     `E190`, or `other` for a pair no rule of a function type's decides."""
-    if not as_a_value(a, b):
-        return "other"
-    if kind == "value":
+    fits = {"value": as_a_value(a, b),
+            "result": formally(a, b) and not (
+                returns_nothing(a) and not returns_nothing(b)),
+            "formal": formally(a, b),
+            "parameter": formally(b, a),
+            "taken": as_a_value(a, b) and formally(b, a),
+            "both": a == b}[kind]
+    if fits:
         return "fits"
-    if kind == "parameter":
-        return "fits" if formally(b, a) else (
-            "E190" if {a, b} <= NUMBERS else "other")
-    if kind == "both":
-        return "fits" if a == b else (
-            "E190" if {a, b} <= NUMBERS else "other")
-    if kind == "result" and returns_nothing(a) and not returns_nothing(b):
+    if kind == "result" and formally(a, b):
         return "E193"
-    return "fits" if formally(a, b) else "E190"
+    return "E190" if kind != "value" and {a, b} <= NUMBERS else "other"
 
 
 CELLS = [pytest.param(name, a, b, flow, id=f"{name}-{a}-at-{b}-{flow}")
@@ -329,7 +365,8 @@ def test_the_matrix_holds_both_answers() -> None:
         ("formal", "E190"), ("formal", "other"), ("parameter", "fits"),
         ("parameter", "E190"), ("parameter", "other"), ("both", "fits"),
         ("both", "E190"), ("both", "other"), ("result", "fits"),
-        ("result", "E193"), ("result", "E190"), ("result", "other")}
+        ("result", "E193"), ("result", "E190"), ("result", "other"),
+        ("taken", "fits"), ("taken", "E190"), ("taken", "other")}
 
 
 # --- The reported instances -------------------------------------------------
@@ -496,9 +533,150 @@ def test_a_chain_of_declarations_is_one_walk() -> None:
             {f"C{i}": ConstructorInfo(f"C{i}", f"D{i}", ("T",), (held, held))})
 
     def fits(a: AdtType, b: AdtType) -> bool:
-        return is_subtype(a, b, env.fields_at)
+        return is_subtype(a, b, env.parts_at)
 
     top = AdtType("D0", (INT,))
     assert fits(AdtType("D0", (NAT,)), top)
     assert not fits(AdtType("D0", (NEVER,)), top)
     assert fits(AdtType("D0", (NEVER,)), AdtType("D0", (NEVER,)))
+
+
+def test_repro_a_pair_met_as_a_value_is_asked_as_a_function_too() -> None:
+    """`I<Int>` at `I<Nat>` is met first as a value, whose narrowing is
+    checked, and then in a function's result, where none is: -5 came back
+    through a `Nat` when the second was taken as asked."""
+    source = """\
+type FI = fn(Int -> I<Nat>) effects(pure);
+
+private data I<T> { I(T) }
+
+private data H<T> { H(FIELDS) }
+
+""" + fn("fn use(@H<Nat> -> @Int)",
+         "match @H<Nat>.0 { H(READ) -> match apply_fn(@FI.0, 1) { "
+         "I(@Nat) -> @Nat.0 } }") + fn(
+         "fn main(@Unit -> @Int)", "let @H<Int> = H(MADE);\n"
+         "  use(@H<Int>.0)", vis="public")
+    parts = [("fn(Int -> I<T>) effects(pure)", "@FI",
+              "fn(@Int -> @I<Int>) effects(pure) { I(0 - 5) }"),
+             ("I<T>", "_", "I(3)")]
+    for ordered in (parts, parts[::-1]):
+        text = source
+        for hole, given in zip(("FIELDS", "READ", "MADE"), zip(*ordered)):
+            text = text.replace(hole, ", ".join(given))
+        assert codes(text) == ["E190"], text
+
+
+def test_repro_one_type_is_asked_at_each_type_it_meets() -> None:
+    """`J<Nat>` fits `J<Int>` and not `J<Pos>`: the second was taken as
+    asked, and a proved postcondition did not hold."""
+    source = """\
+type Pos = { @Int | @Int.0 > 0 };
+
+private data J<T> { J(fn(Int -> T) effects(pure)) }
+
+private data H<A, B> { H(J<A>, J<B>) }
+
+""" + fn("fn use(@H<FIRST, SECOND> -> @Int)", "1") + fn(
+        "fn main(@H<Nat, Nat> -> @Int)", "use(@H<Nat, Nat>.0)",
+        vis="public")
+    for first, second in (("Pos", "Int"), ("Int", "Pos")):
+        assert codes(source.replace("FIRST", first).replace(
+            "SECOND", second)) == ["E190"]
+    assert codes(source.replace("FIRST", "Int").replace(
+        "SECOND", "Int")) == []
+
+
+def test_the_first_field_that_does_not_fit_is_the_one_named() -> None:
+    source = """\
+type Pos = { @Int | @Int.0 > 0 };
+
+private data D<A, B> { D(fn(A -> Int) effects(pure), fn(B -> Int) effects(pure)) }
+
+""" + fn("fn use(@D<Int, Int> -> @Int)", "1") + fn(
+        "fn main(@D<Nat, Pos> -> @Int)", "use(@D<Nat, Pos>.0)", vis="public")
+    (refused,) = pipeline.check(source).errors
+    assert refused.description.startswith(
+        "A function value of type fn(Nat -> Int) effects(pure), inside")
+
+
+@pytest.mark.parametrize("field", [
+    "R(R<T>), Z", "R(Tag<T>)", "R(Option<R<T>>), Z", "R(Int)"])
+def test_a_parameter_only_passed_along_is_compared(field: str) -> None:
+    """A field that is the type itself, or a type that holds the parameter
+    nowhere, tells no two instances apart."""
+    source = ("private data Tag<T> { Tag(Int) }\n\n"
+              f"private data R<T> {{ {field} }}\n\n") + fn(
+        "fn f(@R<Int> -> @Int)", "1") + fn(
+        "fn main(@R<String> -> @Int)", "f(@R<String>.0)", vis="public")
+    assert codes(source) == ["E202"]
+
+
+def _applied(source: str, old: str, new: str, holder: str, at: str) -> None:
+    """*source* is refused, its fix says to write *at* for *holder*, and
+    the closure rewritten *old* to *new* with that clears it."""
+    (refused,) = pipeline.check(source).errors
+    assert (f"Where the program writes the type of the value that holds it, "
+            f"`{holder}`, write `{at}`.") in refused.fix, refused.fix
+    assert codes(source.replace(old, new)) != []
+    fixed = source.replace(old, new).replace(
+        holder.replace("{ @Int | @Int.0 > 0 }", "Pos"), at)
+    assert codes(fixed) == [], fixed
+
+
+def test_repro_a_fix_names_the_type_that_holds_the_function() -> None:
+    """Each fix rewrote the closure alone, and the type written for the
+    value that holds it was refused in its turn."""
+    _applied(SINK, "fn(@Pos -> @Int) effects(pure) { need(@Pos.0) }",
+             "fn(@Int -> @Int) effects(pure) { let @Pos = 3; need(@Pos.0) }",
+             "Sink<{ @Int | @Int.0 > 0 }>", "Sink<Int>")
+    held = BOX.replace("let @Box<Int>", "let @Box<Never>").replace(
+        "match @Box<Int>.0 { Box(@F) -> apply_fn(@F.0, 3) }",
+        "use(@Box<Never>.0)") + fn(
+        "fn use(@Box<Int> -> @Int)",
+        "match @Box<Int>.0 { Box(@F) -> apply_fn(@F.0, 3) }", "<IO>")
+    _applied(held, "@Int -> @Never", "@Int -> @Int", "Box<Never>", "Box<Int>")
+
+
+CELL = """\
+private data Cell<T> { Cell(fn(Unit -> Unit) effects(<State<T>>)) }
+
+""" + fn("fn use(@Cell<AT> -> @Int)", "1") + fn(
+    "fn main(@Cell<OF> -> @Int)", "use(@Cell<OF>.0)", vis="public")
+
+
+@pytest.mark.parametrize(("of", "at", "refused"), [
+    ("Int", "Int", []), ("String", "Int", ["E202"]),
+    ("Nat", "Int", ["E202"]), ("Int", "Nat", ["E202"]),
+    ("Never", "Int", ["E202"]),
+    # A name nothing declares is reported once for each time it is written.
+    ("Nope", "Int", ["E136", "E136"]),
+    ("Option<Nope>", "Option<Int>", ["E136", "E136"]),
+    ("Option<Int>", "Option<Nope>", ["E136"]),
+])
+def test_a_field_s_effect_row_is_compared_at_the_arguments(
+        of: str, at: str, refused: list[str]) -> None:
+    """Two rows name one effect at two types, so neither function fits the
+    other's type, as the function by itself does not."""
+    source = CELL.replace("AT", at).replace("OF", of)
+    assert codes(source) == refused, source
+
+
+@pytest.mark.parametrize(("one", "two", "refused"), [
+    ("Int", "Int", []), ("Int", "Nat", ["E301"]), ("Nat", "Int", ["E301"])])
+def test_two_that_differ_in_an_effect_row_have_no_join(
+        one: str, two: str, refused: list[str]) -> None:
+    source = CELL.split("private fn")[0] + fn(
+        f"fn f(@Bool, @Cell<{one}>, @Cell<{two}> -> @Int)",
+        f"let @Cell<Int> = if @Bool.0 then {{ @Cell<{one}>.0 }} else {{ "
+        f"@Cell<{two}>.0 }};\n  1")
+    assert codes(source) == refused, source
+
+
+def test_an_unknown_argument_is_no_other_effect_s() -> None:
+    source = CELL.replace("AT", "Int").replace("OF", "Nope").replace(
+        "effects(<State<T>>)) }", "effects(<State<T>>)) }\n"
+        "type S = fn(Unit -> Unit) effects(<State<Nope>>);\n"
+        "type E = fn(Unit -> Unit) effects(<Exn<Int>>);\n") + fn(
+        "fn f(@S -> @Int)", "let @E = @S.0;\n  1")
+    assert codes(source).count("E170") == 1, source

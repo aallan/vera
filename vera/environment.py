@@ -364,9 +364,7 @@ class TypeEnv:
 
     def fields_at(self, ty: AdtType) -> tuple[Type, ...]:
         """The type of each field of each constructor of the data type *ty*,
-        at its type arguments, in declaration order: what every rule that
-        judges a data type by what it holds reads (`is_subtype`, the
-        abilities).
+        at its type arguments, in declaration order.
 
         None for a built-in with no declaration (`Array`, `Map`), nor for a
         declaration whose recursion is not regular, which E129 refuses: it
@@ -375,9 +373,20 @@ class TypeEnv:
         if info is None or not self.regularity_index().is_regular(ty.name):
             return ()
         mapping = dict(zip(info.type_params or (), ty.type_args))
-        return tuple(substitute(field, mapping)
+        return tuple(substitute(field, mapping, rows=True)
                      for ctor in info.constructors.values()
                      for field in ctor.field_types or ())
+
+    def parts_at(self, ty: AdtType) -> tuple[Type, ...]:
+        """What the data type *ty* is compared by (spec §2.8 rule 5): each
+        type argument whose parameter no field holds, then the type of each
+        field (`fields_at`).  A type with no fields to walk is compared by
+        its arguments alone."""
+        fields = self.fields_at(ty)
+        held = (self.regularity_index().held_parameters(ty.name)
+                if fields else frozenset())
+        return (*(arg for i, arg in enumerate(ty.type_args)
+                  if i not in held), *fields)
 
     def next_decl_index(self) -> int:
         """Allocate the next declaration index in this module's index space.
