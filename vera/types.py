@@ -976,12 +976,15 @@ def _data_type_pairs(
 
 def argument_accepts(ty: AdtType, i: int, parts: PartsAt) -> bool:
     """Whether the data type *ty* holds its type argument *i* as a function
-    type holds a parameter's type: at `Int` it then fits itself at `Nat`,
-    and otherwise not.  Asked of the judgement, so that no variance is
-    stated beside it."""
+    type holds a parameter's type: at `Array<Int>` it then fits itself at
+    `Array<Never>`, and otherwise not.  Asked of the judgement, so that no
+    variance is stated beside it.  An array of anything is not one of
+    nothing as a value either, so the fields are asked as a value's are and
+    a function held in a refinement is seen."""
     def at(arg: Type) -> AdtType:
         return ty.with_args((*ty.type_args[:i], arg, *ty.type_args[i + 1:]))
-    return is_formal_subtype(at(INT), at(NAT), parts)
+    return is_subtype(at(AdtType("Array", (INT,))),
+                      at(AdtType("Array", (NEVER,))), parts)
 
 
 def _fits(sub: Type, sup: Type, parts: PartsAt, *, formal: bool,

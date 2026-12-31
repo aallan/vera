@@ -120,6 +120,10 @@ HOLDERS: dict[str, Holder] = {
     "parameter": Holder("parameter",
                         "private data H<T> { H(fn(T -> Int) effects(pure)) }",
                         f"H({_TAKES})", f"H(@PB) -> {_HAND}", gives=47),
+    "refined_parameter": Holder(
+        "parameter", "private data H<T> { H({ @fn(T -> Int) effects(pure) "
+        "| true }) }", f"H({_TAKES})",
+        "H(@QB) -> apply_fn(@QB.0, {V})", gives=47),
     "parameter_and_result": Holder(
         "both", "private data H<T> { H(fn(T -> T) effects(pure)) }",
         "H(fn(@{A} -> @{A}) effects(pure) { @{A}.0 })",
@@ -266,6 +270,7 @@ def declared(name: str, b: str, *made: str) -> str:
     return ("type Pos = { @Int | @Int.0 > 0 };\n"
             f"type RB = fn(Int -> {written}) effects(pure);\n"
             f"type PB = fn({written} -> Int) effects(pure);\n"
+            "type QB = { @PB | true };\n"
             f"type TB = fn({written} -> {written}) effects(pure);\n"
             f"type AB = fn(Int -> Array<{written}>) effects(pure);\n"
             + (f"type IB = fn(Int -> I<{written}>) effects(pure);\n"
@@ -662,6 +667,18 @@ def test_a_field_s_effect_row_is_compared_at_the_arguments(
     assert codes(source) == refused, source
 
 
+@pytest.mark.parametrize("field", [
+    "Option<Act<T>>", "fn(Act<T> -> Int) effects(pure)",
+    "fn(Int -> Act<T>) effects(pure)", "{ @Act<T> | true }"])
+def test_a_row_inside_a_field_s_type_is_compared(field: str) -> None:
+    """The row stands inside the field's type, not at its head."""
+    source = ("type Act<T> = fn(Unit -> Unit) effects(<State<T>>);\n"
+              + CELL.replace("fn(Unit -> Unit) effects(<State<T>>)", field))
+    for of, refused in (("Int", []), ("String", ["E202"]), ("Nat", ["E202"])):
+        at = source.replace("AT", "Int").replace("OF", of)
+        assert codes(at) == refused, at
+
+
 @pytest.mark.parametrize(("one", "two", "refused"), [
     ("Int", "Int", []), ("Int", "Nat", ["E301"]), ("Nat", "Int", ["E301"])])
 def test_two_that_differ_in_an_effect_row_have_no_join(
@@ -680,3 +697,97 @@ def test_an_unknown_argument_is_no_other_effect_s() -> None:
         "type E = fn(Unit -> Unit) effects(<Exn<Int>>);\n") + fn(
         "fn f(@S -> @Int)", "let @E = @S.0;\n  1")
     assert codes(source).count("E170") == 1, source
+
+
+@pytest.mark.parametrize("field", [
+    "Array<fn(T -> Int) effects(pure)>",
+    "fn(Int -> fn(T -> Int) effects(pure)) effects(pure)"])
+def test_a_parameter_held_by_a_nested_function_is_not_compared(
+        field: str) -> None:
+    """The function that takes the parameter stands in an array, or is what
+    another function returns.  The field alone says which way it goes: a
+    function of any `Int` takes a `Nat`, and not the other way round."""
+    source = f"private data H<T> {{ H({field}) }}\n\n" + "".join(
+        f"type Of{at} = fn(Unit -> H<{at}>) effects(pure);\n"
+        for at in ("Int", "Nat"))
+    for of, at, refused in (("Int", "Nat", []), ("Nat", "Int", ["E190"])):
+        program = source + fn(
+            f"fn f(@Of{of} -> @Int)", f"let @Of{at} = @Of{of}.0;\n  1")
+        assert codes(program) == refused, program
+
+
+def test_a_parameter_held_by_a_refinement_is_not_compared() -> None:
+    """Functions of any `Int` are functions of nothing, refined or not."""
+    source = ("private data H<T> { H({ @Array<fn(T -> Int) effects(pure)> "
+              "| true }) }\n\n")
+    for of, at, refused in (
+            ("Int", "Never", []), ("Never", "Int", ["E202"])):
+        program = source + fn(f"fn use(@H<{at}> -> @Int)", "1") + fn(
+            f"fn f(@H<{of}> -> @Int)", f"use(@H<{of}>.0)")
+        assert codes(program) == refused, program
+
+
+def test_a_parameter_held_by_a_row_is_not_compared() -> None:
+    """A function that performs `State<Int>` alone fits where one may
+    perform `State<String>` too, so an `H<Int>` is an `H<String>`."""
+    source = ("private data H<T> { H(fn(Unit -> Unit) "
+              "effects(<State<T>, State<Int>>)) }\n\n")
+    for of, at, refused in (
+            ("Int", "String", []), ("String", "Int", ["E202"])):
+        program = source + fn(f"fn use(@H<{at}> -> @Int)", "1") + fn(
+            f"fn f(@H<{of}> -> @Int)", f"use(@H<{of}>.0)")
+        assert codes(program) == refused, program
+
+
+@pytest.mark.parametrize(("field", "closure", "code"), [
+    ("fn(Int -> A)", "fn(@Int -> @Never) effects(pure) { nothing(())[0] }",
+     "E193"),
+    ("fn(A -> Int)", "fn(@Nat -> @Int) effects(pure) { 1 }", "E190")])
+def test_a_fix_writes_no_type_a_program_cannot(
+        field: str, closure: str, code: str) -> None:
+    """Nothing fixes `X`, so the fix names no type for the `D` value."""
+    source = (f"private data D<A, B> {{ D({field} effects(pure), Option<B>) "
+              "}\n\n" + fn("forall<X> fn g(@D<Int, X> -> @Int)", "1")
+              + fn("fn f(@Unit -> @Int)", f"g(D({closure}, None))") + NOTHING)
+    (refused,) = pipeline.check(source).errors
+    assert refused.error_code == code
+    assert "the type of the value that holds it" not in refused.fix
+    assert "$" not in refused.fix, refused.fix
+
+
+def test_repro_every_form_of_the_fix_names_the_holder_and_clears_it() -> None:
+    """A holder of a function whose result, parameter, result's result or
+    parameter's parameter is unfit (E190), and of one that never returns or
+    takes one that does not (E193).  Writing the type the fix gives, for the
+    value and in the declaration that states it, clears the diagnostic."""
+    for field, of, at, code in (
+            ("fn(Int -> T)", "Int", "Nat", "E190"),
+            ("fn(T -> Int)", "Nat", "Int", "E190"),
+            ("fn(Int -> fn(Int -> T) effects(pure))", "Int", "Nat", "E190"),
+            ("fn(fn(T -> Int) effects(pure) -> Int)", "Int", "Nat", "E190"),
+            ("fn(Int -> T)", "Never", "Int", "E193"),
+            ("fn(fn(Int -> T) effects(pure) -> Int)", "Int", "Never",
+             "E193")):
+        source = (f"private data H<T> {{ H({field} effects(pure)) }}\n\n"
+                  + fn(f"fn use(@H<{at}> -> @Int)", "1")
+                  + fn(f"fn f(@H<{of}> -> @Int)", f"use(@H<{of}>.0)"))
+        (refused,) = pipeline.check(source).errors
+        assert refused.error_code == code, source
+        assert (f"holds it, `H<{of}>`, write `H<{at}>`.") in refused.fix, (
+            field, refused.fix)
+        assert codes(source.replace(f"H<{of}>", f"H<{at}>")) == [], source
+
+
+def test_repro_the_fix_names_the_holder_of_a_function_s_function() -> None:
+    """The result is itself a function type, refined where it is used."""
+    source = ("type Op = fn(Int -> Int) effects(pure);\n"
+              "type Same = { @Op | true };\n\n"
+              "private data H<T> { H(fn(Int -> T) effects(pure)) }\n\n"
+              + fn("fn use(@H<Same> -> @Int)", "1")
+              + fn("fn f(@H<Op> -> @Int)", "use(@H<Op>.0)"))
+    (refused,) = pipeline.check(source).errors
+    assert refused.error_code == "E190"
+    assert "return a closure of that type" in refused.fix
+    assert "holds it, `H<fn(Int -> Int) effects(pure)>`, write `H<{" in (
+        refused.fix), refused.fix
+    assert codes(source.replace("H<Op>", "H<Same>")) == []

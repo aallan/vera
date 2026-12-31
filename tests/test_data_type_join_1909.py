@@ -269,6 +269,8 @@ def _joined(declared: str, one: str, two: str, at: str) -> list[str]:
     ("fn({T} -> Int) effects(pure)", "Result<Never, Never>"),
     ("fn(fn({T} -> Int) effects(pure) -> Int) effects(pure)",
      "Result<Int, String>"),
+    ("fn(fn(Int -> {T}) effects(pure) -> Int) effects(pure)",
+     "Result<Never, Never>"),
     ("Sink<{T}>", "Result<Never, Never>"),
     ("Feed<{T}>", "Result<Int, String>"),
     ("fn(Sink<{T}> -> Int) effects(pure)", "Result<Int, String>"),
@@ -287,3 +289,81 @@ def test_each_turn_of_a_join_is_taken(shape: str, at: str) -> None:
     other = {"Result<Int, String>": "Result<Never, Never>",
              "Result<Never, Never>": "Result<Int, String>"}[at]
     assert _joined(declared, one, two, shape.replace("{T}", other)) != []
+
+
+@pytest.mark.parametrize(("one", "two"), [("Int", "Nat"), ("Nat", "Int")])
+@pytest.mark.parametrize("field", [
+    "{ @Act<T> | true }", "{ @Array<Act<T>> | true }",
+    "Array<{ @Act<T> | true }>",
+    "fn(fn(Int -> T) effects(pure) -> Int) effects(pure)"])
+def test_repro_each_field_that_takes_the_argument_turns_a_join(
+        field: str, one: str, two: str) -> None:
+    """Both are an `H<Nat>`: a function held in a refinement takes the
+    argument as one held bare does, and so does one that takes a function
+    of that result."""
+    declared = ("type Act<T> = fn(T -> Int) effects(pure);\n"
+                f"private data H<T> {{ H({field}) }}\n")
+    source = declared + "\n" + fn(
+        f"fn f(@Bool, @H<{one}>, @H<{two}> -> @Int)",
+        f"match if @Bool.0 then {{ @H<{one}>.0 }} else {{ @H<{two}>.0 }} "
+        "{ H(_) -> 3 }")
+    assert codes(source) == [], source
+
+
+@pytest.mark.parametrize("held", ["Option<{T}>", "Sink<{T}>", "Feed<{T}>"])
+def test_two_functions_that_take_a_data_type_have_a_join(held: str) -> None:
+    """The join takes what both take: an `Option<Nat>`, a `Sink<Int>`, a
+    `Feed<Nat>`, by which way each holds its argument."""
+    declared = ("private data Sink<T> { Sink(fn(T -> Int) effects(pure)) }\n"
+                "private data Feed<T> { Feed(fn(Sink<T> -> Int) "
+                "effects(pure)) }\n" + "".join(
+                    f"type Of{t} = fn({held.replace('{T}', t)} -> Int) "
+                    "effects(pure);\n" for t in ("Int", "Nat"))) + "\n"
+    for one, two in (("Int", "Nat"), ("Nat", "Int")):
+        source = declared + fn(
+            f"fn f(@Bool, @Of{one}, @Of{two} -> @Int)",
+            f"match if @Bool.0 then {{ @Of{one}.0 }} else {{ @Of{two}.0 }} "
+            "{ _ -> 3 }")
+        assert codes(source) == [], source
+
+
+def test_an_unknown_type_asked_for_accepts_no_arm() -> None:
+    """`Nope` has its own error, and the arms' is said beside it: a type
+    nothing declares is no reason to take two that have none together."""
+    source = "private data H<T> { H(T, fn(T -> Int) effects(pure)) }\n\n" + fn(
+        "fn f(@Bool, @H<Int>, @H<Nat> -> @Int)",
+        "let @H<Nope> = if @Bool.0 then { @H<Int>.0 } else { @H<Nat>.0 };\n"
+        "  1")
+    assert codes(source) == ["E136", "E190"], source
+
+
+def test_repro_each_form_judges_its_arms_against_the_type_asked_for() -> None:
+    """Neither an `H<Int>` nor an `H<Nat>` holds both, and the type written
+    for the form does, whichever arm comes first."""
+    forms = {
+        "if @Bool.0 then { FIRST } else { SECOND }",
+        "match @Bool.0 { true -> FIRST, false -> SECOND }",
+        "handle[Exn<Int>] { throw(@Int) -> { FIRST } } in { "
+        "if @Bool.0 then { throw(1) } else { SECOND } }"}
+    for form in sorted(forms):
+        for first, second in (("hi", "hn"), ("hn", "hi")):
+            met = form.replace("FIRST", f"{first}(())").replace(
+                "SECOND", f"{second}(())")
+            source = TAKEN.replace("VALUE", "5") + fn(
+                "fn arm(@Bool -> @Int)",
+                f"let @H<Nat> = {met};\n  use(@H<Nat>.0)", vis="public")
+            assert codes(source) == [], source
+            assert codes(source.replace("let @H<Nat>", "let @H<Int>")) != []
+
+
+def test_repro_a_parameter_is_held_through_types_declared_in_any_order(
+) -> None:
+    chain = ["private data A<T> { A(fn(T -> Int) effects(pure)) }\n",
+             "private data B<T> { B(A<T>) }\n",
+             "private data H<T> { H(B<T>) }\n"]
+    for order in (chain, chain[::-1], [chain[1], chain[2], chain[0]]):
+        source = "".join(order) + "\n" + fn(
+            "fn f(@Bool, @H<Int>, @H<Nat> -> @Int)",
+            "match if @Bool.0 then { @H<Int>.0 } else { @H<Nat>.0 } "
+            "{ H(_) -> 3 }")
+        assert codes(source) == [], source
