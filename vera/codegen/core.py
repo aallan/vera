@@ -51,7 +51,7 @@ from vera.trap_registry import (
     strip_check_markers,
 )
 from vera.wasm import StringPool
-from vera.wasm.closures import CLOSURE_INDEX_RE
+from vera.wasm.closures import CLOSURE_INDEX_RE, ClosureSignatures
 from vera.types import NEVER_REPRESENTATION, FunctionType
 from vera.wasm.helpers import StateCell
 from vera.wasm.inference import _N
@@ -534,7 +534,9 @@ class CodeGenerator(
 
         # Closure compilation state
         self._closure_table: list[str] = []  # lifted fn names for table
-        self._closure_sigs: dict[str, str] = {}  # sig_key -> WAT type decl
+        # The module's one table of closure signatures, which every context
+        # holds by reference (#2154).
+        self._closure_sigs = ClosureSignatures()
         self._closure_fns_wat: list[str] = []  # WAT for lifted closures
         self._needs_table: bool = False
         # #1100: skip-propagation bookkeeping, populated by
@@ -1580,13 +1582,8 @@ class CodeGenerator(
             name for text in (*functions_wat, *closures, *helper_texts)
             for name in _WAT_SIG_RE.findall(text)}
         used = {c for rec in kept for c in rec.closure_sigs_used}
-        sigs = {
-            content: name for content, name in self._closure_sigs.items()
-            if content in used or name in named}
-        self._closure_sig_names = {
-            name: f"$closure_sig_{position}"
-            for position, name in enumerate(sigs.values())}
-        self._closure_sigs = sigs
+        self._closure_sigs, self._closure_sig_names = (
+            self._closure_sigs.kept(used, named))
         for rec in kept:
             self._host_imports_used |= rec.host_imports_used
             self._needs_alloc = self._needs_alloc or rec.needs_alloc
@@ -1623,7 +1620,7 @@ class CodeGenerator(
         """Write each closure's table index token, name and type name as
         `_merge_surviving_records` settled them (#1795), in the module's code
         alone: *functions_wat* (returned rewritten), the lifted closures, the
-        table, the closure types and the generated helpers, before
+        table and the generated helpers, before
         `_assemble_module` joins them to the data segments.  A data segment
         holds the program's strings, which may spell any of the three, so
         the rewrite never sees one: it runs before there is a module text
@@ -1633,9 +1630,6 @@ class CodeGenerator(
         resolve = self._resolve_closure_code
         self._closure_fns_wat = [resolve(w) for w in self._closure_fns_wat]
         self._closure_table = [resolve(e) for e in self._closure_table]
-        self._closure_sigs = {
-            content: resolve(name)
-            for content, name in self._closure_sigs.items()}
         for helpers in (self._adt_eq_helpers, self._coercion_helpers,
                         self._show_hash_helpers, self._collection_helpers,
                         self._dec_rank_helpers):
@@ -2765,7 +2759,17 @@ class CodeGenerator(
         functions_wat = self._prune_unneeded(
             functions_wat, compiled_wat, exports,
             {symbol(m.name) for m in mono_decls})
-        self._merge_surviving_records(functions_wat)
+        try:
+            self._merge_surviving_records(functions_wat)
+        except CodegenInvariantError as exc:
+            # #2154: two closure signatures under one name.
+            self.diagnostics.append(assembly_error(exc.msg, self.file))
+            return CompileResult(
+                wat="",
+                wasm_bytes=b"",
+                exports=exports,
+                diagnostics=self.diagnostics,
+            )
 
         # If any exported function takes String/Array (i32_pair) params, ensure
         # the heap allocator is compiled in so CLI callers can allocate args.

@@ -619,6 +619,7 @@ class FunctionCompilationMixin:
             adt_tp_counts=getattr(self, "_adt_tp_counts", None),
             adt_tp_param_names=getattr(self, "_adt_tp_param_names", None),
             fn_display_names=self._fn_display_names,
+            closure_sigs=self._closure_sigs,
         )
         # A check in a library body names the library function, not a line
         # of the library's source (`OperatorsMixin._at_line`, spec 11.8.5).
@@ -663,7 +664,6 @@ class FunctionCompilationMixin:
             functools.partial(self._emit_boundary_refinement_guard, ctx),
         )
         ctx.set_closure_id_start(self._next_closure_id)
-        ctx.set_closure_sigs(self._closure_sigs)
         env = WasmSlotEnv()
 
         # Allocate parameters and track pointer params for GC prologue

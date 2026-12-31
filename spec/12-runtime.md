@@ -690,7 +690,7 @@ A `State<T>` cell needs no binding, since it is the module's own global (Section
 ### 12.9.2 Public API
 
 ```javascript
-import init, { call, getStdout, getStderr } from './vera-runtime.mjs';
+import init, { call, getStdout, getStderr } from './runtime.mjs';
 
 // Initialize with a WASM module (URL or ArrayBuffer)
 await init('module.wasm');
@@ -757,11 +757,11 @@ The `vera compile --target browser` command produces a ready-to-serve directory:
 ```
 output_dir/
 ├── module.wasm          # Compiled WASM binary
-├── vera-runtime.mjs     # Self-contained JavaScript runtime
+├── runtime.mjs          # Self-contained JavaScript runtime
 └── index.html           # Loads and runs the program
 ```
 
-The `index.html` file uses an ES module script that imports from `vera-runtime.mjs`, initialises the WASM module, calls `main()`, and displays the captured stdout in a `<pre>` element.
+The `index.html` file uses an ES module script that imports from `runtime.mjs`, initialises the WASM module, calls `main()`, and displays the captured stdout in a `<pre>` element.
 
 ### 12.9.6 Parity Testing
 

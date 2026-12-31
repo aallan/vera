@@ -73,7 +73,7 @@ from vera.wasm.calls_markup import CallsMarkupMixin
 from vera.wasm.calls_math import CallsMathMixin
 from vera.wasm.calls_parsing import CallsParsingMixin
 from vera.wasm.calls_strings import CallsStringsMixin
-from vera.wasm.closures import ClosuresMixin
+from vera.wasm.closures import ClosureSignatures, ClosuresMixin
 from vera.wasm.coercion import CoercionMixin
 from vera.wasm.data import DataMixin
 from vera.wasm.local_reuse import finish_function
@@ -148,6 +148,7 @@ class WasmContext(
             dict[str, dict[str, tuple[int | None, ...]]] | None) = None,
         fn_display_names: Mapping[str, str] | None = None,
         obligations: ObligationTable | None = None,
+        closure_sigs: ClosureSignatures | None = None,
     ) -> None:
         self.string_pool = string_pool
         # #1695: the typed program's obligation table, the one source of
@@ -458,8 +459,10 @@ class WasmContext(
             ]
             | None
         ) = None
-        # Closure signature registry: sig_key -> (type_name, param/result WAT)
-        self._closure_sigs: dict[str, str] = {}
+        # The module's closure signatures, by reference (#2154); a context
+        # made without a module has a table of its own.
+        self._closure_sigs: ClosureSignatures = (
+            closure_sigs if closure_sigs is not None else ClosureSignatures())
         # Flags for resource requirements detected during translation
         self.needs_alloc: bool = False
         # Next closure id (may be overwritten by codegen)
@@ -682,17 +685,6 @@ class WasmContext(
     def set_closure_id_start(self, start: int) -> None:
         """Set the starting closure ID for this context."""
         self._next_closure_id = start
-
-    def set_closure_sigs(self, sigs: dict[str, str]) -> None:
-        """Seed with accumulated module-level closure signatures.
-
-        Each context independently numbers ``$closure_sig_N`` from zero.
-        When multiple functions use closures with different signatures,
-        the names collide after module-level merge.  By seeding the
-        context with signatures already registered at module level, new
-        signatures get unique numbers and existing ones reuse their names.
-        """
-        self._closure_sigs = dict(sigs)
 
     def set_result_local(self, local_idx: int) -> None:
         """Set the local index used for @T.result in postconditions."""

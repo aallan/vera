@@ -115,8 +115,8 @@ The release-prep PR must:
    a pull request whose version is higher than its base branch's, and the push
    event its merge produces on `main`, whose version is higher than the commit
    before it (`check_doc_counts.py --release-if-version-raised`).  The same
-   answer runs that push's whole test matrix (ci.yml's `plan` job), which the
-   push event of any other merge skips.  Every other pull request and push
+   answer (ci.yml's `plan` job) holds both to the whole test matrix, which
+   every other pull request and merge skips.  Every other pull request and push
    checks no count.
 5. Reconcile `KNOWN_ISSUES.md`'s Bugs table with the tracker, by running
    `python scripts/check_doc_counts.py --check-bug-issues`.  The convention
@@ -162,12 +162,30 @@ The release-prep PR must:
    updated.
 7. Pass the ordinary protected-branch CI and review process.
 
+Push the release PR once, when everything else in it is final.  Its CI run
+is the one the release is tested on: the full OS × Python matrix with every
+class-instrument cell.  On v0.2.12 a matrix run of every cell took 82
+runner-hours, against 26.6 for one that sampled the class instruments.  Every
+push to the PR cancels the run in progress and starts the matrix again.
+
 The release PR merges by merge commit or squash, the only methods the
 repository allows: the release reads the version rise against the merge
 commit's first parent, which both methods make the pre-merge `main`.
 
-After merge, CI's run on the merge commit runs the full test matrix, and
-`release.yml` starts when that run completes. It then:
+After merge, CI's run on the merge commit does not run the full test matrix
+again when the release PR's own run tested the same files. The run must be a
+successful one of this repository's with every cell of the matrix passed, the
+merge commit must have the git tree of the PR's head, and that head must hold
+the `main` it was merged into. The PR must go into `main`, and the run must have
+been created before the merge commit was committed. A proof is
+refused when its oldest blocking cell finished more than 24 hours before the
+push run's current attempt started (`PROOF_HOURS` in
+`scripts/matrix_gate.py`), because a cell tests the dependency releases it
+installed when it ran. `matrix-gate` finds that run and
+prints its number (`scripts/matrix_gate.py`; TESTING.md § CI Pipeline). When
+nothing proves it, such as a PR merged behind `main` or a day after its cells
+ran, the push run runs the matrix itself, with every cell. `release.yml` starts when the push run completes. It
+then:
 
 1. goes on only when that run succeeded, for the push event on `main`, and
    detects the version increase against the merge commit's first parent.
@@ -192,7 +210,9 @@ After merge, CI's run on the merge commit runs the full test matrix, and
 
 On a version-raising pull request, re-run failed matrix jobs as a set, never
 one cell: `matrix-gate` reads each cell's latest run from the run's job
-listing, so it stays red while any blocking cell is still failed.
+listing, so it stays red while any blocking cell is still failed.  A cell of
+the PR's run that GitHub dropped unrun is re-run by hand too:
+`matrix-rerun.yml` re-runs only the push run and the scheduled nightly run.
 
 Only CI's runs start a release: the nightly full matrix is a run of its
 own workflow, Nightly matrix (`nightly-matrix.yml`, which calls `ci.yml`),
@@ -209,6 +229,11 @@ correct: the run's own commit is `main`'s tip when CI's run completed.
   acquired by Runner of type hosted even after multiple attempts"),
   `matrix-rerun.yml` re-runs its failed jobs by itself, up to twice
   (`scripts/matrix_rerun.py`); nothing is needed but to wait for it.
+  A push run whose matrix stood down has no cells of its own to drop. When
+  its `matrix-gate` fails because it could not find the release PR's run,
+  which `plan` had found, re-run the failed jobs, and the gate looks again.
+  If the run is gone for good, or the proof is too old by then, re-run all
+  the jobs of the push run: `plan` then finds no run, and the matrix runs.
   When it fails any other way, or is still red after the second re-run,
   fix the cause or re-run its failed jobs by hand. matrix-gate fails when it
   cannot read the run's job listing whole, and its message says so; it makes

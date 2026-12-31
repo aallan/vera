@@ -803,6 +803,7 @@ def _serve(
 
     monkeypatch.setattr(subprocess, "run", run)
     monkeypatch.setattr("time.sleep", lambda _seconds: None)
+    monkeypatch.delenv("PROVED", raising=False)
 
 
 def _environment(
@@ -1155,6 +1156,7 @@ class TestTheWorkflow:
             "RELEASE": "${{ needs.plan.outputs.release }}",
             "TEST_RESULT": "${{ needs.test.result }}",
             "MACOS_RESULT": "${{ needs.test-macos.result }}",
+            "PROVED": "${{ needs.plan.outputs.proved }}",
             "MATRIX_CELLS": "${{ needs.test.outputs.cells }}+${{ needs.test-macos.outputs.cells }}",
             "GH_TOKEN": "${{ github.token }}",
             "GH_REPO": "${{ github.repository }}",
@@ -1172,3 +1174,8 @@ class TestTheWorkflow:
         for job_id, size in (("test", 28), ("test-macos", 24)):
             assert jobs[job_id]["outputs"] == {"cells": "${{ strategy.job-total }}"}
             assert len(_matrix_cells(jobs[job_id])) == len(_cell_names(job_id)) == size
+
+    def test_a_proving_run_is_held_to_the_matrix_s_size(self) -> None:
+        """A run whose matrix stood down states no size, so the gate carries
+        the number of cells ci.yml's two matrices run."""
+        assert len(_full_names()) == mg.FULL_CELLS
