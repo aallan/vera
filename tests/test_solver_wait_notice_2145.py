@@ -20,8 +20,8 @@ takes.  Four layers:
    every question is said to be about the kind of obligation that asked it.
    The kinds are the verifier's own list, and the places that ask are read
    from the source, so a new one of either fails here until it has its label.
-   A question about an obligation also names the function, file and line of a
-   record the verifier makes.
+   A question about an obligation also names the function, file, line and column
+   of a record the verifier makes.
 3. **The wiring**: one place asks the solver, one listens, and the language
    server, which listens nowhere, writes nothing and starts no thread.
 4. **The process**: the real solver, in a process of its own, whose
@@ -251,7 +251,7 @@ def _line(command: str, path: str, fn: str, line: int, seconds: str) -> str:
     setter = "--timeout-ms" if command == "verify" else "VERA_Z3_TIMEOUT_MS"
     return (
         f"still working: the solver has spent {seconds} s on the "
-        f"postcondition of '{fn}' ({path}, line {line}). No action "
+        f"postcondition of '{fn}' ({path}, line {line}, column 3). No action "
         f"is needed. It can take several questions of up to 10 s each; `{setter}` sets that "
         f"limit.\n")
 
@@ -347,7 +347,7 @@ def test_repro_2145_an_obligation_is_named_while_the_solver_has_it(
     key = ("cubes", "ensures")
     line = (
         "still working: the solver has spent 2.0 s on the postcondition of "
-        f"'cubes' ({path}, line 3). No action is needed. It can take several "
+        f"'cubes' ({path}, line 3, column 3). No action is needed. It can take several "
         "questions of up to 4 s each; `--timeout-ms` sets that limit.\n")
     for newline in NEWLINES.values():
         run, clock = _scripted(
@@ -362,6 +362,102 @@ def test_repro_2145_an_obligation_is_named_while_the_solver_has_it(
             line.replace("\n", newline).encode())
 
 
+#: Two obligations of one kind on one line, three times: two divisions (line
+#: 5), and two calls with a precondition, side by side (17) and piped (23),
+#: where both calls' spans begin at the pipe's and each stands at its stage.
+_ONE_LINE = """\
+public fn divides(@Int, @Int -> @Int)
+  requires(@Int.0 > 0 && @Int.1 > 0)
+  ensures(true)
+  effects(pure)
+{ 10 / @Int.1 + 20 / @Int.0 }
+
+public fn positive(@Int -> @Int)
+  requires(@Int.0 > 0)
+  ensures(@Int.result > 0)
+  effects(pure)
+{ @Int.0 }
+
+public fn calls(@Int, @Int -> @Bool)
+  requires(@Int.0 > 0 && @Int.1 > 0)
+  ensures(true)
+  effects(pure)
+{ positive(@Int.1) == positive(@Int.0) }
+
+public fn pipes(@Int -> @Int)
+  requires(@Int.0 > 0)
+  ensures(true)
+  effects(pure)
+{ @Int.0 |> positive() |> positive() }
+"""
+
+#: Each pair above: its kind, its function, the command line's words for it, its line,
+#: and the two columns.
+_TWO_PLACES = (
+    ("div_zero", "divides", "a division in", 5, (3, 17)),
+    ("call_pre", "calls", "the precondition of a call in", 17, (3, 23)),
+    ("call_pre", "pipes", "the precondition of a call in", 23, (13, 27)),
+)
+
+
+def _told(run: pipeline.CliResult) -> list[str]:
+    """What each line of *run* says the solver has spent its time on."""
+    return [line.partition(" s on ")[2].partition(". No action")[0]
+            for line in run.stderr.splitlines()
+            if line.startswith("still working")]
+
+
+def test_repro_2145_two_obligations_on_one_line_are_two(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """They were one, told apart by their line alone: the second was never
+    named, and two of 1.5 s each were named as one of two seconds."""
+    path = tmp_path / "main.vera"
+    path.write_text(_ONE_LINE, encoding="utf-8")
+    for kind, fn, words, line, columns in _TWO_PLACES:
+        long, clock = _scripted(
+            monkeypatch, Script({(fn, kind): [2.5, 2.5]}),
+            "verify", str(path))
+        assert clock.asked[fn, kind] >= 2
+        assert _told(long) == [
+            f"{words} '{fn}' ({path}, line {line}, column {column})"
+            for column in columns]
+        short, clock = _scripted(
+            monkeypatch, Script({(fn, kind): [1.5, 1.5]}),
+            "verify", str(path))
+        assert clock.asked[fn, kind] >= 2
+        assert _told(short) == []
+
+
+def test_repro_2145_an_obligation_asked_again_is_still_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two instances of a generic ask about each division and each call of
+    its body, and one body asks about a call twice; every one is named once."""
+    path = tmp_path / "main.vera"
+    path.write_text(_ONE_LINE.replace(
+        "fn divides(@Int, @Int", "forall<T> fn divides(@T, @Int, @Int"
+    ).replace(
+        "fn calls(@Int, @Int", "forall<T> fn calls(@T, @Int, @Int"
+    ).replace("public forall", "private forall") + """
+public fn main(-> @Bool)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  divides(true, 1, 2) == divides("a", 1, 2) && calls(true, 1, 2) == calls("a", 1, 2)
+}
+""", encoding="utf-8")
+    for kind, fn, words, line, columns in _TWO_PLACES:
+        run, clock = _scripted(
+            monkeypatch, Script({(fn, kind): [2.5]}, frozenset({(fn, kind)})),
+            "verify", str(path))
+        assert clock.asked[fn, kind] >= 4, run
+        assert _told(run) == [
+            f"{words} '{fn}' ({path}, line {line}, column {column})"
+            for column in columns]
+
+
 def test_repro_the_search_for_test_inputs_is_named(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -374,7 +470,7 @@ def test_repro_the_search_for_test_inputs_is_named(
     run, _ = _scripted(monkeypatch, script, "test", str(path))
     assert [t for t in run.stderr.splitlines() if "still" in t] == [
         "still working: the solver has spent 2.0 s on finding test inputs for "
-        f"'first' ({path}, line 1). No action is needed. It can take several "
+        f"'first' ({path}, line 1, column 8). No action is needed. It can take several "
         "questions of up to 5 s each."]
 
 
@@ -432,7 +528,7 @@ def test_repro_no_collection_runs_and_no_thread_is_left(
     would release Z3 terms in the context the solver is using (#1673), so
     none can run, and the waiter is gone before the solver's caller goes on.
     The collector is as it was after, whichever way it was."""
-    asked = waiting.Asked("f", "ensures", None, 1, 10)
+    asked = waiting.Asked("f", "ensures", None, 1, 1, 10)
     during: list[bool] = []
 
     def solve(solver: z3.Solver, *a: Any) -> z3.CheckSatResult:
@@ -465,7 +561,7 @@ def test_repro_a_solver_that_raises_leaves_no_waiter(
     monkeypatch.setattr(waiting, "_ended_within", _until_it_ends)
     was, told = gc.isenabled(), []
     with waiting.watching(told.append), waiting.asking(
-            waiting.Asked("f", "ensures", None, 1, 10)):
+            waiting.Asked("f", "ensures", None, 1, 1, 10)):
         with pytest.raises(z3.Z3Exception):
             waiting.WatchedSolver().check()
     assert _waiters() == [] and told == [] and gc.isenabled() is was
@@ -490,7 +586,7 @@ def test_repro_the_time_adds_up_over_every_question(
     monkeypatch.setattr(waiting, "_ended_within", ended_within)
     monkeypatch.setattr(z3.Solver, "check", solve)
     with waiting.watching(lambda wait: None), waiting.asking(
-            waiting.Asked("f", "ensures", None, 1, 10)):
+            waiting.Asked("f", "ensures", None, 1, 1, 10)):
         for _ in range(4):
             waiting.WatchedSolver().check()
     assert waits == [2.0, 1.5, 1.0, 0.5]
@@ -510,7 +606,7 @@ def test_repro_a_waiter_that_wakes_late_says_the_time_it_is(
     monkeypatch.setattr(waiting, "_now", lambda: clock[0])
     monkeypatch.setattr(waiting, "_ended_within", ended_within)
     monkeypatch.setattr(z3.Solver, "check", lambda solver, *a: z3.unknown)
-    asked = waiting.Asked("f", "ensures", None, 1, 10)
+    asked = waiting.Asked("f", "ensures", None, 1, 1, 10)
     with waiting.watching(told.append), waiting.asking(asked):
         waiting.WatchedSolver().check()
     assert told == [waiting.Wait(asked, pytest.approx(2.4))]
@@ -653,7 +749,7 @@ class Labels:
 
     seen: list[tuple[str | None, waiting.Asked, int]] = field(
         default_factory=list)
-    recorded: set[tuple[str, str, str | None, int]] = field(
+    recorded: set[tuple[str, str, str | None, int, int]] = field(
         default_factory=set)
     #: The questions no caller in the tables accounts for.
     unplaced: list[str] = field(default_factory=list)
@@ -663,17 +759,18 @@ class Labels:
         assert self.seen and not self.unplaced, self.unplaced
         for expected, asked, line in self.seen:
             assert asked.fn_name and "$" not in asked.fn_name, asked
-            assert asked.line > 0 and asked.budget_ms > 0, asked
+            assert asked.line > 0 and asked.column > 0
+            assert asked.budget_ms > 0, asked
             if asked.kind in _KINDS:
                 assert (asked.fn_name, asked.kind, asked.file,
-                        asked.line) in self.recorded, asked
+                        asked.line, asked.column) in self.recorded, asked
             if expected is None:
                 assert asked.kind == "body" or asked.kind in _KINDS, asked
             elif expected == "call_pre" != asked.kind:
                 # A call in a callee's contract has no record here.
                 assert not any(
                     (fn, kind, at) == (asked.fn_name, "call_pre", line)
-                    for fn, kind, _file, at in self.recorded), (asked, line)
+                    for fn, kind, _file, at, _column in self.recorded), (asked, line)
             else:
                 assert asked.kind == expected, (expected, asked)
 
@@ -691,7 +788,8 @@ def _labels(
         record(self, *a, **k)
         made = self.obligations[-1]
         [name] = display_link_names([made.fn_name], self._fn_source_names())
-        labels.recorded.add((name, made.kind, made.file, made.line))
+        labels.recorded.add(
+            (name, made.kind, made.file, made.line, made.column))
 
     def spy(solver: z3.Solver, *a: Any) -> z3.CheckSatResult:
         asked = waiting._asked.get()
@@ -952,7 +1050,7 @@ def _could_be_named(path: Path) -> dict[str, str]:
     answers, so the budget is the least there is."""
     return {
         f"{cli._WAITING_ON[row.kind]} '{row.fn_name}' "
-        f"({path}, line {row.line})": row.kind
+        f"({path}, line {row.line}, column {row.column})": row.kind
         for row in pipeline.verify(path, timeout_ms=1).obligations
         if row.kind not in NOT_ASKED}
 

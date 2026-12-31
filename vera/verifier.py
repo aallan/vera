@@ -2400,6 +2400,12 @@ class ContractVerifier:
             return at.call
         return node
 
+    def _located_at(self, node: ast.Node) -> ast.Span | None:
+        """THE place of the obligation about *node*: its record's location
+        (:meth:`_record_obligation`), and which obligation the solver is said
+        to be working on (:meth:`_about`)."""
+        return _site_span(self._evaluation_site(node))
+
     def _evaluation_note(self) -> str:
         """The sentence saying where a check outside the body is evaluated.
 
@@ -2507,8 +2513,7 @@ class ContractVerifier:
         shares a site with — and, for an imported clone, named a line the
         entry file does not have.
         """
-        site = _site_span(self._evaluation_site(
-            span_node if span_node is not None else node))
+        site = self._located_at(span_node if span_node is not None else node)
         line = site.line if site else 0
         column = site.column if site else 0
         end_line = site.end_line if site else 0
@@ -10574,10 +10579,9 @@ class ContractVerifier:
     ) -> contextlib.AbstractContextManager[None]:
         """The scope of what the solver is asked of the *kind* obligation at
         *node* (#2145), which stands where its record does
-        (:meth:`_record_obligation`)."""
-        site = _site_span(self._evaluation_site(node))
+        (:meth:`_located_at`)."""
         return waiting.about(
-            kind, self._current_file, site.line if site else 0)
+            kind, self._current_file, self._located_at(node))
 
     def _about_call(
         self, precondition: ast.Contract, call: ast.Node,
@@ -10599,10 +10603,9 @@ class ContractVerifier:
         if self._linked is not None and "$" in name:
             from vera.binding import display_link_names
             [name] = display_link_names([name], self._fn_source_names())
-        span = _site_span(node)
         with waiting.asking(waiting.Asked(
-                name, "body", self._current_file, span.line if span else 0,
-                self.timeout_ms)):
+                name, "body", self._current_file, 0, 0, self.timeout_ms).at(
+                "body", self._current_file, _site_span(node))):
             yield
 
     def _check_subtraction_obligation(

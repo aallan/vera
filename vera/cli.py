@@ -667,13 +667,14 @@ def _say_still_working(
 
     def tell(wait: waiting.Wait) -> None:
         asked = wait.asked
+        place = locate(asked.file or "<unknown>", "", asked.line,
+                       asked.column)["location"]
         setter = "" if asked.kind == "inputs" else f"; `{set_by}` sets that limit"
         line = (
             f"still working: the solver has spent {wait.seconds:.1f} s on "
             f"{_WAITING_ON[asked.kind]} '{asked.fn_name}' "
-            f"({asked.file or '<unknown>'}, line {asked.line}). No action "
-            f"is needed. It can take several questions of up to "
-            f"{asked.budget_ms / 1000:g} s each{setter}.")
+            f"({place}). No action is needed. It can take several questions "
+            f"of up to {asked.budget_ms / 1000:g} s each{setter}.")
         buffer = getattr(sys.stderr, "buffer", None)
         if buffer is not None:
             # Unbuffered, or a stream in memory, which holds nothing back.

@@ -10,7 +10,7 @@ import z3
 
 from vera import smt, waiting
 
-ASKED = waiting.Asked("f", "ensures", None, 1, 1000)
+ASKED = waiting.Asked("f", "ensures", None, 1, 1, 1000)
 
 
 @pytest.mark.parametrize("make", [

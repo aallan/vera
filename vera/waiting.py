@@ -25,11 +25,14 @@ import time
 from collections.abc import Callable, Iterator
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 import z3
 
 from vera.obligations.core import ObligationKind
+
+if TYPE_CHECKING:
+    from vera.ast import Span
 
 #: How long an obligation is with the solver before a listener is told, in
 #: seconds.  Two seconds is long enough that a run whose questions are
@@ -52,16 +55,28 @@ AskedKind = ObligationKind | Literal["body", "premises", "inputs"]
 class Asked:
     """What the solver is being asked about.
 
-    It is the obligation's identity as a reader has it, so an obligation
-    asked again (on a later pass of the disclosure fixpoint, or for another
-    instance of a generic) is the same one."""
+    It is the obligation's identity as a reader has it: its function, its
+    kind and the place its record is located at.  So an obligation asked
+    again (on a later pass of the disclosure fixpoint, or for another
+    instance of a generic) is the same one, and two on one line are two.
+    Obligations of one kind that start at one place are one here: two
+    preconditions of one call, or the two divisions of `a / b / c`."""
 
     fn_name: str
     kind: AskedKind
     file: str | None
     line: int
+    column: int
     #: The budget of one question, in milliseconds.
     budget_ms: int
+
+    def at(self, kind: AskedKind, file: str | None, site: Span | None) -> Asked:
+        """This function's *kind* obligation at *site* of *file*.  The line
+        and the column are read off one span, or are both 0 without one, as
+        an obligation's record has them."""
+        return replace(
+            self, kind=kind, file=file, line=site.line if site else 0,
+            column=site.column if site else 0)
 
 
 @dataclass(frozen=True)
@@ -168,27 +183,28 @@ def asking(asked: Asked) -> Iterator[None]:
 
 @contextlib.contextmanager
 def about(
-    kind: AskedKind, file: str | None, line: int,
+    kind: AskedKind, file: str | None, site: Span | None,
 ) -> Iterator[None]:
-    """The questions of the block are about the *kind* obligation at *line*
+    """The questions of the block are about the *kind* obligation at *site*
     of *file*, one of the function in scope (:func:`asking`)."""
     outer = _asked.get()
     if outer is None:  # an `SmtContext` driven by no verifier
         yield
         return
-    with asking(replace(outer, kind=kind, file=file, line=line)):
+    with asking(outer.at(kind, file, site)):
         yield
 
 
 @contextlib.contextmanager
-def about_inputs_of(fn_name: str, line: int) -> Iterator[None]:
+def about_inputs_of(fn_name: str, site: Span | None) -> Iterator[None]:
     """The questions of the block look for inputs of *fn_name*, declared at
-    *line* of the program whose test run is in scope (:func:`asking`)."""
+    *site* of the program whose test run is in scope (:func:`asking`)."""
     outer = _asked.get()
     if outer is None:  # a helper called outside a test run
         yield
         return
-    with asking(replace(outer, fn_name=fn_name, kind="inputs", line=line)):
+    with asking(replace(outer, fn_name=fn_name).at(
+            "inputs", outer.file, site)):
         yield
 
 

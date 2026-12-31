@@ -319,7 +319,7 @@ class _TestEngine:
         # What the solver is asked here is about inputs (#2145), but for the
         # verifier's questions, each of which says what it is about.
         with waiting.asking(waiting.Asked(
-                "", "inputs", self.file, 0, _INPUTS_TIMEOUT_MS)):
+                "", "inputs", self.file, 0, 0, _INPUTS_TIMEOUT_MS)):
             return self._run()
 
     def _run(self) -> TestResult:
@@ -1972,8 +1972,7 @@ def _about_inputs_of(
     decl: ast.FnDecl,
 ) -> contextlib.AbstractContextManager[None]:
     """The scope of what the solver is asked to find *decl*'s inputs."""
-    return waiting.about_inputs_of(
-        decl.name, decl.span.line if decl.span else 0)
+    return waiting.about_inputs_of(decl.name, decl.span)
 
 
 def _declare_param_vars(
