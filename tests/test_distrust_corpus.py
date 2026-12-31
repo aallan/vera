@@ -63,6 +63,7 @@ import pytest
 from vera.tester import FunctionTestResult, TestResult, TrialResult
 
 from tests import pipeline
+from tests.injected_false_proof import injected_false_proof as inject
 
 ROOT = Path(__file__).resolve().parent.parent
 CONFORMANCE = ROOT / "tests" / "conformance"
@@ -295,6 +296,19 @@ def test_repro_the_false_proof_is_refused_without_the_injection() -> None:
     errors = [d for d in checked.diagnostics if d.severity == "error"]
     assert [d.error_code for d in errors] == ["E190"], errors
     assert "parameter 0 of 'apply_nat'" in errors[0].description, errors
+
+
+def test_the_injection_admits_the_false_proof_while_it_lasts() -> None:
+    """The injection reaches the relation the check asks: inside it the
+    program has no error, and once it ends the program is refused again.  An
+    injection that relaxes nothing fails here, by name, before the tests that
+    rest on a refutation do."""
+    with inject():
+        inside = pipeline.check(_FALSE_PROOF, file="false_proof.vera")
+    after = pipeline.check(_FALSE_PROOF, file="false_proof.vera")
+    assert [d for d in inside.diagnostics if d.severity == "error"] == []
+    assert [d.error_code for d in after.diagnostics
+            if d.severity == "error"] == ["E190"]
 
 
 @pytest.mark.usefixtures("injected_false_proof")
