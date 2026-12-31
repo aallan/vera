@@ -843,8 +843,8 @@ def test_a_literal_probe_runs_under_the_per_query_budget(
         asked_under.append(held.get(solver))
         return check(solver, *extra)
 
-    ctx = smt_mod.SmtContext(timeout_ms=1234)
+    ctx = smt_mod.SmtContext(timeout_ms=123_456)
     monkeypatch.setattr(z3.Solver, "set", given)
     monkeypatch.setattr(z3.Solver, "check", asked)
     assert ctx._literal_satisfies(ast.IntLit(value=3), _types()["pos"])
-    assert asked_under == [1234]
+    assert asked_under == [123_456]

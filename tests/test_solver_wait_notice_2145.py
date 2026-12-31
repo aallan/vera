@@ -24,7 +24,7 @@ takes.  Four layers:
    record the verifier makes.
 3. **The wiring**: one place asks the solver, one listens, and the language
    server, which listens nowhere, writes nothing and starts no thread.
-4. **The process**: the real solver, once, in a process of its own, whose
+4. **The process**: the real solver, in a process of its own, whose
    line arrives while the question is still with the solver; and every command
    and mode with a stderr that cannot be written, which ends as it does with
    no line.
@@ -115,11 +115,17 @@ class ScriptedTime:
                 return False
         return True
 
+    def arrive(self) -> None:
+        """Wait until this question's waiter, if it has one, has its
+        deadline, which it reads from the clock: before any time passes, and
+        before the next question's waiter can be taken for it."""
+        if _waiters():
+            assert self._arrived.wait(_STUCK_S)
+        self._arrived.clear()
+
     def work(self, seconds: float) -> None:
         """Let *seconds* pass inside the solver, the waiter keeping up."""
         waiters = _waiters()
-        if waiters:
-            assert self._arrived.wait(_STUCK_S)
         for _ in range(round(seconds / 0.5)):
             self.t += 0.5
             if waiters and self._deadline is not None and (
@@ -127,7 +133,6 @@ class ScriptedTime:
                 waiters[0].join(_STUCK_S)
                 assert not waiters[0].is_alive()
                 waiters = []
-        self._arrived.clear()
 
     def check(
         self, real: Callable[..., z3.CheckSatResult],
@@ -138,12 +143,12 @@ class ScriptedTime:
             key = (asked.fn_name, str(asked.kind))
             n = self.asked[key] = self.asked.get(key, 0) + 1
             costs = self.script.costs.get(key, [])
+            self.arrive()
             if key in self.script.undecided:
                 self.work(costs[0])
             elif n <= len(costs):
                 self.work(costs[n - 1])
             else:
-                self._arrived.clear()
                 return real(solver, *assumptions)
             sys.stderr.flush()
             self.during.append(pipeline.written_text(
@@ -414,6 +419,12 @@ public forall<T> fn same(@T -> @T)
     assert about == {("same", 5, "lib.vera")}
 
 
+def _until_it_ends(over: threading.Lock, seconds: float) -> bool:
+    """`waiting._ended_within` for a question that is never over the
+    threshold, however long the machine takes to run it."""
+    return over.acquire()
+
+
 def test_repro_no_collection_runs_and_no_thread_is_left(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -430,6 +441,7 @@ def test_repro_no_collection_runs_and_no_thread_is_left(
         return z3.unknown
 
     monkeypatch.setattr(z3.Solver, "check", solve)
+    monkeypatch.setattr(waiting, "_ended_within", _until_it_ends)
     was = gc.isenabled()
     try:
         for enabled in (True, False):
@@ -450,6 +462,7 @@ def test_repro_a_solver_that_raises_leaves_no_waiter(
         raise z3.Z3Exception("out of luck")
 
     monkeypatch.setattr(z3.Solver, "check", solve)
+    monkeypatch.setattr(waiting, "_ended_within", _until_it_ends)
     was, told = gc.isenabled(), []
     with waiting.watching(told.append), waiting.asking(
             waiting.Asked("f", "ensures", None, 1, 10)):
@@ -916,20 +929,53 @@ public fn cubes(@Int, @Int, @Int -> @Bool)
 """
 
 
+#: ``vera``, whose solver sleeps on each question of the kind the first
+#: argument names, if it names one.
+_SLOW = """\
+import sys, time
+import z3
+from vera import cli, waiting
+slow, check = sys.argv.pop(1), z3.Solver.check
+def slowed(solver, *assumptions):
+    if waiting._asked.get().kind == slow:
+        time.sleep(600)
+    return check(solver, *assumptions)
+z3.Solver.check = slowed
+cli.main()
+"""
+
+
+def _could_be_named(path: Path) -> dict[str, str]:
+    """What a notice may say it is working on in the program at *path*, and
+    the kind of obligation that is: the verifier's own records, each in the
+    command line's words for its kind.  A record is made whatever the solver
+    answers, so the budget is the least there is."""
+    return {
+        f"{cli._WAITING_ON[row.kind]} '{row.fn_name}' "
+        f"({path}, line {row.line})": row.kind
+        for row in pipeline.verify(path, timeout_ms=1).obligations
+        if row.kind not in NOT_ASKED}
+
+
+@pytest.mark.parametrize("slow", ["", "int_overflow"])
 def test_repro_2145_the_line_arrives_during_the_real_wait(
-    tmp_path: Path,
+    slow: str, tmp_path: Path,
 ) -> None:
     """The solver's ``check`` blocks in native code.  The line is read while
-    the process still works on a question whose budget is far off, with
-    nothing else written yet.  Nothing here depends on how long the machine
-    takes: the seconds in the line are at least the threshold, and below the
-    budget, at which the question ends.  The exact figure is held where the
-    clock is the test's (`test_repro_2145_an_obligation_is_named_...`), and
-    so is that a whole run says it once."""
+    the process still works on a question whose budget is far off.
+
+    WHICH obligation is the first to reach the threshold is the machine's to
+    say: the postcondition is never decided, and on a slow runner the
+    arithmetic before it took two seconds of its own.  So each line names
+    some obligation of the program, and *slow* makes that second order
+    happen on any machine.  The exact figure and the count are held where
+    the clock is the test's (`test_repro_2145_an_obligation_is_named_...`)."""
     path = tmp_path / "cubes.vera"
     path.write_text(_CUBES, encoding="utf-8")
+    could = _could_be_named(path)
+    assert {"ensures", "int_overflow"} <= set(could.values()), could
     process = subprocess.Popen(
-        [sys.executable, "-m", "vera.cli", "verify", "--no-reconcile",
+        [sys.executable, "-c", _SLOW, slow, "verify", "--no-reconcile",
          "--timeout-ms", "600000", str(path)],
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
         encoding="utf-8", cwd=ROOT,
@@ -943,16 +989,21 @@ def test_repro_2145_the_line_arrives_during_the_real_wait(
     finally:
         stuck.cancel()
         process.kill()
-    rest = process.communicate(timeout=_STUCK_S)
-    said = re.fullmatch(
-        r"still working: the solver has spent (\d+\.\d) s on the "
-        r"postcondition of 'cubes' \((.*), line 3\)\. No action is needed\. "
-        r"It can take several questions of up to 600 s each; "
-        r"`--timeout-ms` sets that limit\.\n", first)
-    assert said is not None, first
-    assert waiting.NOTICE_AFTER_S <= float(said[1]) < 600
-    assert said[2] == str(path)
-    assert running and rest == ("", "")
+    stdout, more = process.communicate(timeout=_STUCK_S)
+    assert running and stdout == ""
+    named = []
+    # The next obligation's line may come before the process is stopped.
+    for line in [first, *more.splitlines(keepends=True)]:
+        said = re.fullmatch(
+            r"still working: the solver has spent (\d+\.\d) s on (.*)\. "
+            r"No action is needed\. It can take several questions of up to "
+            r"600 s each; `--timeout-ms` sets that limit\.\n", line)
+        assert said is not None, line
+        assert waiting.NOTICE_AFTER_S <= float(said[1]) < 600
+        assert said[2] in could, (line, could)
+        named.append(said[2])
+    assert len(set(named)) == len(named), named
+    assert not slow or could[named[0]] == slow
 
 
 #: ``vera`` with every question outlasting the threshold, and, where the
