@@ -674,6 +674,56 @@ def _bound(pattern: pyast.pattern) -> set[str | None]:
                                  pyast.MatchMapping))}
 
 
+def _measures(definition: pyast.FunctionDef | pyast.AsyncFunctionDef,
+              ) -> set[str]:
+    """The names that hold the accessor's clause wherever *definition* reads
+    them: it binds each from the accessor, and nothing else in it binds one.
+    A name with any other binding is none of them, whatever the order, and
+    whichever scope inside the definition the binding is in."""
+    chosen: set[str] = set()
+    declared: set[pyast.AST] = set()
+
+    def visit(node: pyast.AST, own: bool) -> None:
+        if isinstance(node, (pyast.Assign, pyast.AnnAssign, pyast.NamedExpr)):
+            targets = (node.targets if isinstance(node, pyast.Assign)
+                       else [node.target])
+            names = [t for t in targets if isinstance(t, pyast.Name)]
+            if node.value is None:
+                declared.update(names)  # `measure: T` binds nothing
+            elif own and _is_accessor(node.value):
+                declared.update(names)
+                chosen.update(name.id for name in names)
+        own = own and not isinstance(node, (*_DEFINITIONS, pyast.ClassDef))
+        for child in pyast.iter_child_nodes(node):
+            visit(child, own)
+
+    for part in definition.body:
+        visit(part, True)
+    others: set[str | None] = set()
+    for part in (definition.args, *definition.body):
+        for node in pyast.walk(part):
+            if isinstance(node, pyast.Name):
+                if (not isinstance(node.ctx, pyast.Load)
+                        and node not in declared):
+                    others.add(node.id)
+            elif isinstance(node, pyast.arg):
+                others.add(node.arg)
+            elif isinstance(node, pyast.alias):
+                others.add((node.asname or node.name).split(".")[0])
+            elif isinstance(node, (pyast.Global, pyast.Nonlocal)):
+                others.update(node.names)
+            elif isinstance(node, (*_DEFINITIONS, pyast.ClassDef,
+                                   pyast.ExceptHandler)):
+                others.add(node.name)
+            elif isinstance(node, pyast.pattern):
+                others |= _bound(node)
+    return chosen - others
+
+
+def _is_accessor(node: pyast.expr) -> bool:
+    return isinstance(node, pyast.Attribute) and node.attr == "decreases"
+
+
 def _either(paths: list[Ruled | None]) -> Ruled | None:
     """What is ruled out where any of *paths* may have been taken."""
     taken = [p for p in paths if p is not None]
@@ -697,12 +747,10 @@ class _Eliminations:
         self, definition: pyast.FunctionDef | pyast.AsyncFunctionDef,
     ) -> None:
         self.lines: list[int] = []
-        #: The names assigned from the accessor.
-        self._measures = {
-            pyast.unparse(target)
-            for node in pyast.walk(definition)
-            if isinstance(node, pyast.Assign) and self._accessor(node.value)
-            for target in node.targets}
+        self._measures = _measures(definition)
+        #: The statement each path so far left by, and what was ruled out
+        #: there: a `finally` around it still runs.
+        self._exits: list[tuple[pyast.stmt, Ruled]] = []
         start: Ruled = {}
         spec = definition.args
         for arg in (*spec.posonlyargs, *spec.args, *spec.kwonlyargs):
@@ -710,10 +758,6 @@ class _Eliminations:
             if covered and ast.Decreases not in covered:
                 start[arg.arg] = KINDS - covered
         self._block(definition.body, start)
-
-    @staticmethod
-    def _accessor(node: pyast.expr) -> bool:
-        return isinstance(node, pyast.Attribute) and node.attr == "decreases"
 
     def _acts(self, node: pyast.AST, ruled: Ruled) -> None:
         if any(ast.Decreases not in kinds for kinds in ruled.values()):
@@ -752,7 +796,7 @@ class _Eliminations:
             return holds, fails
         if (isinstance(node, pyast.Compare) and len(node.ops) == 1
                 and isinstance(node.ops[0], (pyast.Is, pyast.IsNot))
-                and (self._accessor(node.comparators[0])
+                and (_is_accessor(node.comparators[0])
                      or pyast.unparse(node.comparators[0]) in self._measures)):
             chosen = {name: kinds for name, kinds in ruled.items()
                       if name != pyast.unparse(node.left)}
@@ -824,10 +868,20 @@ class _Eliminations:
                 inside = self._without(ruled, node.target)
             else:
                 inside, _ = self._test(node.test, ruled)
+            before = len(self._exits)
             after = self._block(node.body, inside)
+            self._exits[before:] = [  # a jump goes no further than its loop
+                (leaves, at) for leaves, at in self._exits[before:]
+                if not isinstance(leaves, (pyast.Continue, pyast.Break))]
             return self._block(node.orelse, _either([ruled, after]))
         if isinstance(node, (pyast.With, pyast.AsyncWith)):
-            return self._block(node.body, ruled)
+            after = self._block(node.body, ruled)
+            # A suppressed exception goes on after the block, wherever it is
+            # raised.
+            return _either([after, ruled]) if any(
+                isinstance(item.context_expr, pyast.Call)
+                and pyast.unparse(item.context_expr.func).split(".")[-1]
+                == "suppress" for item in node.items) else after
         if isinstance(node, pyast.Match):
             self._value(node.subject, ruled)
             bodies: list[Ruled | None] = []
@@ -848,16 +902,24 @@ class _Eliminations:
                 ruled = fails
             return _either([*bodies, ruled])
         if isinstance(node, (pyast.Try, pyast.TryStar)):
+            before = len(self._exits)
             tried = self._block([*node.body, *node.orelse], ruled)
             ends = [tried, *(self._block(h.body, ruled)
                              for h in node.handlers)]
-            return self._block(node.finalbody, _either(ends))
+            after = _either(ends)
+            if after is not None:
+                return self._block(node.finalbody, after)
+            # Every path has left, and each runs the `finally` on its way.
+            self._block(node.finalbody,
+                        _either([at for _, at in self._exits[before:]]))
+            return None
         if isinstance(node, pyast.Assert):
             holds, _ = self._test(node.test, ruled)
             return holds
         if isinstance(node, (*_DEFINITIONS, pyast.ClassDef)):
             return ruled  # a scope of its own, read as one
         if isinstance(node, (pyast.Raise, pyast.Continue, pyast.Break)):
+            self._exits.append((node, ruled))
             return None
         if isinstance(node, (pyast.Pass, pyast.Import, pyast.ImportFrom,
                              pyast.Global, pyast.Nonlocal, _TYPE_ALIAS)):
@@ -865,6 +927,7 @@ class _Eliminations:
         if isinstance(node, pyast.Return):
             if node.value is not None:
                 self._arm(node.value, ruled)
+            self._exits.append((node, ruled))
             return None
         assert isinstance(node, (pyast.Expr, pyast.Assign, pyast.AnnAssign,
                                  pyast.AugAssign, pyast.Delete)), (
@@ -985,6 +1048,275 @@ _REACHES = {
                             continue
                 record(c)
         """,
+    "a name given another clause": """
+        def read(d):
+            measure = d.decreases
+            measure = d.contracts[-1]
+            for c in d.contracts:
+                if isinstance(c, (ast.Requires, ast.Ensures)):
+                    continue
+                if c is measure:
+                    record(c)
+        """,
+    "a name another clause may be left in": """
+        def read(d):
+            measure = d.decreases
+            if d.contracts:
+                measure = d.contracts[-1]
+            for c in d.contracts:
+                if isinstance(c, (ast.Requires, ast.Ensures)):
+                    continue
+                if c is measure:
+                    record(c)
+        """,
+    "a name given another clause in the loop": """
+        def read(d):
+            measure = d.decreases
+            for c in d.contracts:
+                if isinstance(c, (ast.Requires, ast.Ensures)):
+                    continue
+                if c is measure:
+                    record(c)
+                measure = c
+        """,
+    "a name a loop rebinds": """
+        def read(d):
+            measure = d.decreases
+            for measure in d.contracts:
+                pass
+            for c in d.contracts:
+                if isinstance(c, (ast.Requires, ast.Ensures)):
+                    continue
+                if c is measure:
+                    record(c)
+        """,
+    "a name a with rebinds": """
+        def read(d):
+            measure = d.decreases
+            with last(d) as measure:
+                pass
+            for c in d.contracts:
+                if isinstance(c, (ast.Requires, ast.Ensures)):
+                    continue
+                if c is measure:
+                    record(c)
+        """,
+    "a name a walrus rebinds": """
+        def read(d):
+            measure = d.decreases
+            use(measure := d.contracts[-1])
+            for c in d.contracts:
+                if isinstance(c, (ast.Requires, ast.Ensures)):
+                    continue
+                if c is measure:
+                    record(c)
+        """,
+    "a name added to": """
+        def read(d):
+            measure = d.decreases
+            measure += d.contracts[-1]
+            for c in d.contracts:
+                if isinstance(c, (ast.Requires, ast.Ensures)):
+                    continue
+                if c is measure:
+                    record(c)
+        """,
+    "a name deleted": """
+        def read(d):
+            measure = d.decreases
+            del measure
+            for c in d.contracts:
+                if isinstance(c, (ast.Requires, ast.Ensures)):
+                    continue
+                if c is measure:
+                    record(c)
+        """,
+    "a name a match captures": """
+        def read(d):
+            measure = d.decreases
+            match d.contracts:
+                case [*_, measure]:
+                    pass
+            for c in d.contracts:
+                if isinstance(c, (ast.Requires, ast.Ensures)):
+                    continue
+                if c is measure:
+                    record(c)
+        """,
+    "a name a handler rebinds": """
+        def read(d):
+            measure = d.decreases
+            try:
+                pass
+            except E as measure:
+                pass
+            for c in d.contracts:
+                if isinstance(c, (ast.Requires, ast.Ensures)):
+                    continue
+                if c is measure:
+                    record(c)
+        """,
+    "a name an import rebinds": """
+        def read(d):
+            measure = d.decreases
+            import measure.last
+            for c in d.contracts:
+                if isinstance(c, (ast.Requires, ast.Ensures)):
+                    continue
+                if c is measure:
+                    record(c)
+        """,
+    "a name a definition rebinds": """
+        def read(d):
+            measure = d.decreases
+            def measure(): pass
+            for c in d.contracts:
+                if isinstance(c, (ast.Requires, ast.Ensures)):
+                    continue
+                if c is measure:
+                    record(c)
+        """,
+    "a name a nested function rebinds": """
+        def read(d):
+            measure = d.decreases
+            def last():
+                nonlocal measure
+                measure = d.contracts[-1]
+            for c in d.contracts:
+                if isinstance(c, (ast.Requires, ast.Ensures)):
+                    continue
+                if c is measure:
+                    record(c)
+        """,
+    "a name another function may rebind": """
+        def read(d):
+            global measure
+            measure = d.decreases
+            for c in d.contracts:
+                if isinstance(c, (ast.Requires, ast.Ensures)):
+                    continue
+                if c is measure:
+                    record(c)
+        """,
+    "a parameter the accessor may not reach": """
+        def read(d, measure):
+            if d.recursive:
+                measure = d.decreases
+            for c in d.contracts:
+                if isinstance(c, (ast.Requires, ast.Ensures)):
+                    continue
+                if c is measure:
+                    record(c)
+        """,
+    "a name only a nested function gives the accessor": """
+        def read(d):
+            def inner():
+                measure = d.decreases
+            for c in d.contracts:
+                if isinstance(c, (ast.Requires, ast.Ensures)):
+                    continue
+                if c is measure:
+                    record(c)
+        """,
+    "an attribute given the accessor": """
+        def read(d):
+            self.measure = d.decreases
+            for c in d.contracts:
+                if isinstance(c, (ast.Requires, ast.Ensures)):
+                    continue
+                if c is self.measure:
+                    record(c)
+        """,
+    "a finally after a return": """
+        def read(d):
+            for c in d.contracts:
+                if isinstance(c, (ast.Requires, ast.Ensures)):
+                    continue
+                try:
+                    return None
+                finally:
+                    record(c)
+        """,
+    "a finally after a continue": """
+        def read(d):
+            for c in d.contracts:
+                if isinstance(c, (ast.Requires, ast.Ensures)):
+                    continue
+                try:
+                    continue
+                finally:
+                    record(c)
+        """,
+    "a finally after a break": """
+        def read(d):
+            for c in d.contracts:
+                if isinstance(c, (ast.Requires, ast.Ensures)):
+                    continue
+                try:
+                    break
+                finally:
+                    record(c)
+        """,
+    "a finally after a raise": """
+        def read(d):
+            for c in d.contracts:
+                if isinstance(c, (ast.Requires, ast.Ensures)):
+                    continue
+                try:
+                    raise E
+                finally:
+                    record(c)
+        """,
+    "a finally after an else and a handler that leave": """
+        def read(d):
+            for c in d.contracts:
+                if isinstance(c, (ast.Requires, ast.Ensures)):
+                    continue
+                try:
+                    pass
+                except E:
+                    raise
+                else:
+                    return None
+                finally:
+                    record(c)
+        """,
+    "a finally around another": """
+        def read(d):
+            for c in d.contracts:
+                if isinstance(c, (ast.Requires, ast.Ensures)):
+                    continue
+                try:
+                    try:
+                        return None
+                    finally:
+                        pass
+                finally:
+                    record(c)
+        """,
+    "a finally after a loop's own break": """
+        def read(d):
+            for c in d.contracts:
+                if isinstance(c, (ast.Requires, ast.Ensures)):
+                    continue
+                try:
+                    while d.name:
+                        match d:
+                            case c:
+                                break
+                    return None
+                finally:
+                    record(c)
+        """,
+    "what follows a suppressed return": """
+        def read(d):
+            for c in d.contracts:
+                if isinstance(c, (ast.Requires, ast.Ensures)):
+                    continue
+                with contextlib.suppress(E):
+                    return None
+                record(c)
+        """,
 }
 
 #: Code beside those that is right.
@@ -1089,6 +1421,83 @@ _STANDS = {
                         record(c)
                     case c:
                         record(c)
+        """,
+    "the accessor's clause, bound to it twice": """
+        def rows(d):
+            measure: ast.Decreases | None
+            measure = d.decreases
+            if d.instance:
+                measure = d.instance.decreases
+            for c in d.contracts:
+                if isinstance(c, (ast.Requires, ast.Ensures)):
+                    continue
+                if c is measure:
+                    record(c)
+        """,
+    "the accessor's clause, bound by each form": """
+        def rows(d):
+            measure: ast.Decreases | None = d.decreases
+            if (measure := d.decreases) is None:
+                return
+            for c in d.contracts:
+                if isinstance(c, (ast.Requires, ast.Ensures)):
+                    continue
+                if c is measure:
+                    record(c)
+        """,
+    "a finally that leaves the clause alone": """
+        def read(d):
+            for c in d.contracts:
+                if isinstance(c, (ast.Requires, ast.Ensures)):
+                    continue
+                try:
+                    return None
+                finally:
+                    pass
+        """,
+    "a finally every kind reaches": """
+        def read(d):
+            for c in d.contracts:
+                try:
+                    if isinstance(c, (ast.Requires, ast.Ensures)):
+                        continue
+                    raise E
+                finally:
+                    record(c)
+        """,
+    "a finally every kind reaches through another": """
+        def read(d):
+            for c in d.contracts:
+                try:
+                    try:
+                        if isinstance(c, (ast.Requires, ast.Ensures)):
+                            continue
+                    finally:
+                        pass
+                    raise E
+                finally:
+                    record(c)
+        """,
+    "a finally every kind reaches from a loop": """
+        def read(d):
+            for c in d.contracts:
+                try:
+                    while d.name:
+                        if isinstance(c, (ast.Requires, ast.Ensures)):
+                            return None
+                    assert not isinstance(c, (ast.Requires, ast.Ensures))
+                    raise E
+                finally:
+                    record(c)
+        """,
+    "what follows a return in another with": """
+        def read(d):
+            for c in d.contracts:
+                if isinstance(c, (ast.Requires, ast.Ensures)):
+                    continue
+                with open_file(d):
+                    return None
+                record(c)
         """,
 }
 
