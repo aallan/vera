@@ -281,8 +281,8 @@ jobs:
       # Full per-run results also make real cross-platform breakage
       # (one OS red, others green) legible at a glance.
       fail-fast: false
-      # Eight at once, so that the macOS cells of the test-macos job get
-      # their runners from the start.  The account runs twenty jobs at once,
+      # Eight at once, so that runners are left for the macOS cells of the
+      # test-macos job.  The account runs twenty jobs at once,
       # GitHub gives none of them a priority, and a macOS cell that waits too
       # long in its queue is dropped unrun.  With no limit here, v0.2.12's
       # push run held 13 to 19 of the twenty with Linux and Windows jobs for
