@@ -866,6 +866,7 @@ class _Builder:
 
     def _function(self, d: ast.FnDecl) -> None:
         ret_ty = self.sem(d.return_type)
+        decreases = d.decreases
         measure: tuple[ast.Decreases, Guard] | None = None
         #: Whether an `ensures` of *d* has a check of its own, which runs
         #: after the body.
@@ -887,10 +888,10 @@ class _Builder:
                 ensures_checked = ensures_checked or guard.check
                 self.add("ensures", c, guard=guard)
                 self._walk_clause(c.expr, d, guard)
-            elif isinstance(c, ast.Decreases) and c.exprs:
-                guard = self._decreases_guard(d, c)
-                self.add("decreases", c, guard=guard)
-                measure = (c, guard)
+            elif decreases is not None and c is decreases:
+                guard = self._decreases_guard(d, decreases)
+                self.add("decreases", decreases, guard=guard)
+                measure = (decreases, guard)
         for p in d.params:
             self._entry_rows(p, self.sem(p))
         if d.body is not None:

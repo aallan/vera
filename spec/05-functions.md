@@ -30,8 +30,9 @@ private fn function_name(@ParamType1, @ParamType2 -> @ReturnType)
 
 The clause order is fixed by the grammar (Chapter 10): the signature, then the
 contract clauses (`requires`, `ensures` and `decreases`, in any order among
-themselves, each permitted more than once, with repeated clauses conjoined), then
-exactly one `effects` clause, then the body. A contract clause written after
+themselves), then exactly one `effects` clause, then the body. `requires` and
+`ensures` may each appear more than once, and repeated clauses are conjoined. A
+function has at most one `decreases` clause (Section 5.6.1). A contract clause written after
 `effects` is rejected with **E032**, which names the clause and the move;
 `decreases` is optional (Section 5.6) but takes its place among the contract
 clauses when present. `invariant` belongs to `data` declarations (Section
@@ -200,6 +201,8 @@ private fn ackermann(@Nat, @Nat -> @Nat)
 ```
 
 The tuple `(@Nat.1, @Nat.0)` decreases lexicographically on each recursive call.
+
+**One clause.** A function MUST NOT have more than one `decreases` clause, whether or not it is recursive. Each clause after the first is rejected with `E194`. A recursive call compares the callee's one measure with the caller's (Section 5.6.2), so two clauses would leave it unsaid which measures are compared. A measure of several components is one clause that holds a lexicographic tuple.
 
 **Runtime checking.** Whenever the backend can generate a supported guard (the exclusions, listed below, are a parameterised or indirectly parameterised ADT measure, a function declaring `Exn`, and a measure the backend cannot translate), a `decreases` clause is also enforced at run time, for every function regardless of its static tier: for a Tier 3 obligation (`E525`) the guard is the promised fallback, and for a proved obligation it is belt-and-braces against any divergence between the proof and the machine. The measure is evaluated with machine 64-bit arithmetic and compared signed, while the proof reasons over unbounded integers, so the two agree exactly while the measure's value is an i64 (which every `@Int` and `@Nat` component is, §2.2), and an ADT component is ranked by a structural size bounded by the heap. For a guarded function, on each re-entry, the measure (an ADT component through its structural size) is compared with the previous activation's. A scalar measure MUST be strictly less than the previous value and non-negative. For a lexicographic tuple, the first component that differs MUST be strictly less than its previous value and non-negative, with every earlier component equal; later components are unconstrained on that hop; each is checked on the hop where it becomes the deciding component. A violating re-entry traps through the contract-violation channel with a message naming the function, so a non-terminating recursion in a guarded function fails loudly instead of hanging; an excluded function's obligation remains disclosed by the static tier only. Consequences of the mechanism:
 

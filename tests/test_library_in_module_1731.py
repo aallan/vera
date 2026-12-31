@@ -1615,8 +1615,8 @@ LIBRARY_VERIFIED: dict[str, dict[tuple[str, str], int]] = {
     "json_array_get": {("verified", "requires"): 1, ("verified", "ensures"): 1,
                        ("tier3", "index_bounds"): 1},
     "json_array_length": {("verified", "requires"): 1, ("tier3", "ensures"): 1},
-    "json_as_int": {("verified", "requires"): 1, ("verified", "ensures"): 1,
-                    ("tier3", "float_to_int_domain"): 1},
+    "json_as_int": {("verified", "requires"): 1, ("tier3", "ensures"): 2,
+                    ("tier3", "float_to_int_domain"): 2},
     # A function's `where` helpers count as the function's.  #1731: one
     # helper each fewer than before, the three-cell constructor json_parse
     # and json_stringify each held, now the library's `vera_json_cell`.

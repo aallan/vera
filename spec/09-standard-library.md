@@ -2556,7 +2556,10 @@ private fn json_as_bool(@Json -> @Option<Bool>)
   requires(true) ensures(true) effects(pure)
 
 private fn json_as_int(@Json -> @Option<Int>)
-  requires(true) ensures(true) effects(pure)
+  requires(true)
+  ensures(match @Json.0 { JNumber(@Float64) -> @Float64.0 % 1.0 == 0.0 && @Float64.0 >= -9223372036854776000.0 && @Float64.0 < 9223372036854776000.0, _ -> false } == match @Option<Int>.result { Some(@Int) -> true, None -> false })
+  ensures(match @Option<Int>.result { Some(@Int) -> match @Json.0 { JNumber(@Float64) -> @Int.0 == float_to_int(@Float64.0), _ -> false }, None -> true })
+  effects(pure)
 
 private fn json_as_array(@Json -> @Option<Array<Json>>)
   requires(true) ensures(true) effects(pure)
@@ -2565,16 +2568,24 @@ private fn json_as_object(@Json -> @Option<Map<String, Json>>)
   requires(true) ensures(true) effects(pure)
 ```
 
-Each `json_as_*` returns `Some(value)` when the Json's constructor matches the requested type, `None` otherwise. The accessors are disjoint. At most one returns `Some` for any given Json value.
+Each `json_as_*` but `json_as_int` returns `Some(value)` when the Json's constructor matches the requested type, `None` otherwise. `JNull` matches none of them.
 
-`json_as_int` is the one asymmetric case: it applies `float_to_int` to the underlying `Float64`, truncating toward zero. `float_to_int` (aka WASM's `i64.trunc_f64_s`) traps on NaN, ±infinity, and any finite float outside the closed-open i64 range `[-2^63, 2^63)`, that is, `f < -2^63` or `f >= 2^63`. The range is asymmetric because two's-complement i64 can represent `-2^63 = INT64_MIN` exactly but not `+2^63`. A `JNumber` is finite by its type (Section 9.7.1), so the NaN and infinity paths cannot be reached; `json_as_int` guards the other two with explicit bounds (`f >= 9223372036854775808.0` and `f < -9223372036854775808.0`) and returns `None` for every finite value outside the `Int` range. At the inclusive lower bound, `json_as_int(JNumber(-9223372036854775808.0))` returns `Some(INT64_MIN)`.
+`json_as_int` gives `Some(n)` exactly when the JSON value is a number equal to the `Int` `n`, and `None` otherwise. It never traps and never converts: no clamp, no truncation, no NaN to 0. So `json_as_int` and `json_as_number` both return `Some` for `JNumber(42.0)`, and only `json_as_number` does for `JNumber(42.7)`. The rule is `json_as_int`'s postcondition, above, and it has two parts:
+
+- **Whole.** `f % 1.0 == 0.0`. A number with a fractional part gives `None`. A program that wants the fraction dropped writes the conversion, `json_as_number` and then `float_to_int`. `float_to_int` traps on a number outside the range of `Int` (Section 9.6.11), so where a document may hold one, the program tests the number or clamps it first. The number is the `Float64`, not its spelling in a document, so `42`, `42.0` and `4.2e1` all give `Some(42)`. Every finite `Float64` of magnitude `2^52` or more is whole, and `-0.0` gives `Some(0)`.
+- **In range.** `-2^63 <= f < 2^63`, the closed-open range of `Int`. The contract writes `2^63` as `9223372036854776000.0`, the shortest decimal that reads as it. The range is asymmetric because `Int` holds `-2^63` and not `2^63`, so `json_as_int(JNumber(-9223372036854775808.0))` is `Some(-9223372036854775808)` and `json_as_int(JNumber(9223372036854775808.0))` is `None`.
+
+NaN and the infinities equal no `Int`, so the rule gives `None` for each. A `JNumber` is finite by its type (Section 9.7.1), so none of them reaches an accessor.
+
+`None` means either that the value is not a number or that no `Int` equals it. A program that must tell these apart matches on the JSON value first. A JSON number is a `Float64`, so an integer above `2^53` in JSON text is rounded to the nearest `Float64` when the text is parsed, before `json_as_int` reads it: `9007199254740993` is read as `Some(9007199254740992)`.
 
 <!-- vera:skip-parse category="FRAGMENT" reason="bare json_as_string, json_as_int calls with their results in comments" -->
 ```vera
 json_as_string(JString("hi"))              -- Some("hi")
 json_as_string(JNumber(1.0))               -- None
-json_as_int(JNumber(42.7))                 -- Some(42)
-json_as_int(JNumber(-3.9))                 -- Some(-3)   -- toward-zero truncation
+json_as_int(JNumber(42.0))                 -- Some(42)
+json_as_int(JNumber(42.7))                 -- None       -- a fractional part
+json_as_int(JNumber(-3.9))                 -- None
 json_as_int(JNumber(10000000000000000000.0)) -- None     -- above the Int range
 ```
 
@@ -2598,22 +2609,24 @@ private fn json_get_array(@Json, @String -> @Option<Array<Json>>)
   requires(true) ensures(true) effects(pure)
 ```
 
-Each `json_get_X(j, key)` is definitionally equivalent to chaining `json_get(j, key)` with the matching `json_as_X` coercion: it returns `None` both when the field is missing and when the field is present but of the wrong type. This shape puts field lookup and type coercion in one call.
+Each `json_get_X(j, key)` is definitionally equivalent to chaining `json_get(j, key)` with the matching `json_as_X` coercion: it returns `None` both when the field is missing and when the field is present but `json_as_X` returns `None` for it. That is a field of the wrong type and, for `json_get_int`, a number that is not a whole number an `Int` holds. This shape puts field lookup and type coercion in one call.
 
 There is no `json_get_object`. Chained field access is handled by `json_get` returning `Option<Json>`, then letting the caller recurse.
 
 <!-- vera:skip-parse category="FRAGMENT" reason="bare json_get_string, json_get_int, json_get_bool calls with their results in comments" -->
 ```vera
--- Assume parsed: {"name":"Alice","age":30,"active":true,"tags":[1,2,3]}
+-- Assume parsed: {"name":"Alice","age":30,"active":true,"tags":[1,2,3],"score":82.5}
 json_get_string(obj, "name")               -- Some("Alice")
 json_get_int(obj, "age")                   -- Some(30)
 json_get_bool(obj, "active")               -- Some(true)
 json_get_array(obj, "tags")                -- Some([JNumber(1), ...])
 json_get_int(obj, "nope")                  -- None (missing)
 json_get_int(obj, "name")                  -- None (wrong type)
+json_get_int(obj, "score")                 -- None (a fractional part)
+json_get_number(obj, "score")              -- Some(82.5)
 ```
 
-**Verification:** all of these functions have Tier-1-verifiable signatures; their bodies fall to Tier 3 runtime verification because the SMT encoding does not model the `Json` ADT match expressions or `Map<String, Json>` operations.
+**Verification:** the SMT encoding does not model the `Json` ADT match expressions or `Map<String, Json>` operations, so the bodies fall to Tier 3 runtime verification. So do `json_as_int`'s two postconditions, which are checked when it returns; every other contract here is `true` and is proved.
 
 ## 9.7 Built-in Types
 
