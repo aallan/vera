@@ -104,8 +104,10 @@ read or refused:
   styled as code are refused;
 - inline code is no block: a backtick span, or a ``<code>`` of one line with
   no ``language-`` class;
-- a comment that is no marker goes through the same reader, and is refused
-  where that finds code: no page shows it, and an agent reads the file.
+- a Markdown comment that is no marker goes through the same reader, and is
+  refused where that finds code: no page shows it, and an agent reads the file;
+- a tag in HTML that the parser gave no element for, whatever hides it, is
+  read by itself, and refused where it is code (:func:`_unread_code`).
 
 GitHub reads some Markdown otherwise than CommonMark does.  A document whose
 code could depend on the difference is refused (:func:`_readings_differ` and
@@ -267,7 +269,8 @@ ANNOTATION_HINT_RE = re.compile(
 )
 
 # scripts/render_lists.py's block markers, which are repo tooling too.
-_RENDER_LISTS_RE = re.compile(r"^<!--\s*render_lists:(?:begin|end)\b.*-->$")
+_RENDER_LISTS_RE = re.compile(
+    r"^<!--\s*render_lists:(?:begin|end)\s+[a-z][a-z0-9-]*\s*-->$")
 
 
 class TextLine(NamedTuple):
@@ -438,11 +441,18 @@ _RAW_TEXT_TAGS = (
 )
 _CODE_STYLE_RE = re.compile(r"monospace|white-space", re.IGNORECASE)
 _COMMENT_RE = re.compile(r"<!--(?:-?>|.*?--!?>)", re.DOTALL)
+_TAG_OPEN_RE = re.compile(r"<[a-zA-Z]")
 _OPEN_COMMENT_RE = re.compile(r"<!--\s*vera:template(?![\w-])")
 
 
 class _HtmlReader(HTMLParser):
-    """The code elements and comments of some HTML, by tag."""
+    """The code elements and comments of some HTML, by tag.
+
+    ``read`` holds the offset of each start tag the parser gave, and
+    ``markers`` the span of each marker, which has a reader of its own.  A tag
+    in the text that is in neither is text this reader did not read as markup,
+    whatever the parser took it for (:func:`_unread_code`).
+    """
 
     def __init__(self, markup: str, line: int, raw_text: Sequence[str]) -> None:
         super().__init__()
@@ -454,6 +464,9 @@ class _HtmlReader(HTMLParser):
         self._first = line
         self._open: tuple[str, int, str, int] | None = None
         self._text: list[str] = []
+        self.read: set[int] = set()
+        self.markers: list[tuple[int, int]] = []
+        self._at = 0
         self.feed(markup + "\n")
         if self._open is not None:
             tag, at, _lang, _line = self._open
@@ -473,7 +486,12 @@ class _HtmlReader(HTMLParser):
     def _refuse(self, why: str, line: int | None = None) -> None:
         self.refused.append(f"line {self._line() if line is None else line}: {why}")
 
+    def parse_starttag(self, i: int) -> int:
+        self._at = i
+        return super().parse_starttag(i)
+
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self.read.add(self._at)
         if self._open is None and tag != "pre":
             self.events.append(Break(self._line()))
         classes = [v or "" for name, v in attrs if name == "class"]
@@ -542,6 +560,8 @@ class _HtmlReader(HTMLParser):
         if self._open is not None:
             self._refuse(f"a comment inside a <{self._open[0]}>")
         self.events.append(Comment(self._line(), m.group()))
+        if _is_marker(m.group()):
+            self.markers.append(m.span())
         return m.end()
 
     def parse_html_declaration(self, i: int) -> int:
@@ -568,27 +588,64 @@ def _read_html(markup: str, line: int, *, page: bool) -> Document:
         refused.append(
             f"line {line}: HTML whose code depends on whether what a <script>, "
             f"<style> or <title> holds is read as markup")
-    for event in reader.events:
-        if isinstance(event, Comment) and not _is_marker(event.source):
-            refused += _refused_comment(event, page=page)
+    if not page:
+        for event in reader.events:
+            if isinstance(event, Comment) and not _is_marker(event.source):
+                refused += _refused_comment(event)
+    if not refused:
+        refused += _unread_code(markup, line, reader)
     return Document(tuple(reader.events), tuple(refused))
 
 
+def _unread_code(markup: str, line: int, reader: _HtmlReader) -> Iterator[str]:
+    """Why some HTML is refused for the tags that *reader* did not read.
+
+    A tag can stand in an attribute's value, a comment, a declaration, a
+    script, or anything else that a parser gives no element for.  No page shows
+    it as code, and an agent reads the file.  So the text from such a tag to
+    the next one that was read is read by itself, and may hold no code, and
+    nothing that a reader refuses.  The tags that this leaves unread in turn
+    are treated the same, until every tag in the text has been read.  A tag
+    that cannot be read even by itself is refused, so each step reads one.
+    """
+    pending = [(markup, line, reader.read, reader.markers)]
+    while pending:
+        text, line, read, markers = pending.pop()
+        upto = 0
+        for tag in _TAG_OPEN_RE.finditer(text):
+            at = tag.start()
+            if at < upto or at in read or any(a <= at < b for a, b in markers):
+                continue
+            upto = min((n for n in read if n > at), default=len(text))
+            first = line + text.count("\n", 0, at)
+            held = _HtmlReader(text[at:upto], first, ())
+            if 0 not in held.read or held.refused or any(
+                isinstance(e, FencedBlock) for e in held.events
+            ):
+                yield (
+                    f"line {first}: code in a comment, an attribute or another "
+                    f"place where HTML has no tag — write it as an element of "
+                    f"its own")
+                return
+            pending.append((text[at:upto], first, held.read, []))
+
+
 def _is_marker(comment: str) -> bool:
-    """Whether *comment* is one of this repository's markers whole, which has a
-    reader of its own: ``vera:skip`` and the others, a template, or one of
-    scripts/render_lists.py's."""
-    return _COMMENT_RE.fullmatch(comment) is not None and any(
+    """Whether *comment* is one comment, whole, and one of this repository's
+    markers, which has a reader of its own: ``vera:skip`` and the others, a
+    template, or one of scripts/render_lists.py's."""
+    one = _COMMENT_RE.match(comment)
+    return one is not None and one.end() == len(comment) and any(
         pattern.match(comment.split("\n")[0])
         for pattern in (MARKER_RE, _TEMPLATE_OPEN_RE, _RENDER_LISTS_RE))
 
 
-def _refused_comment(comment: Comment, *, page: bool) -> Iterator[str]:
-    """Why a comment is refused.  No page shows its text, and an agent reads
-    the file, so the text goes through the reader its document does and may
-    hold no code, and nothing that reader refuses."""
+def _refused_comment(comment: Comment) -> Iterator[str]:
+    """Why a Markdown document's comment is refused.  No page shows its text,
+    and an agent reads the file, so the text goes through the reader its
+    document does and may hold no code, and nothing that reader refuses."""
     text = re.sub(r"--!?>$", "", comment.source.removeprefix("<!--"))
-    held = _read_html(text, 1, page=True) if page else _read_markdown(text)
+    held = _read_markdown(text)
     first = next((e for e in held.events if isinstance(e, FencedBlock)), None)
     if first is not None or held.refused:
         yield (

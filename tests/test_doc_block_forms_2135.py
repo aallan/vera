@@ -11,6 +11,12 @@ shows, each planting one Vera line that does not parse:
   block, and where it does the gate must have something to say.  CI reads the
   file and has no pandoc; after a change to the generator, write it again with
   ``python -m tests.test_doc_block_forms_2135``;
+- a second generator puts a block in each region of HTML that a parser gives
+  no element for, or that a browser reads as text.
+  tests/fixtures/doc_block_regions_main.json names the documents in which the
+  reader before the parser (main at 1cc152c0) saw the block, and the gate must
+  see it in each.  ``python -m tests.test_doc_block_forms_2135 TREE`` writes it
+  from a checkout of that commit;
 - a matrix of every form a block opens in, after every context that could hide
   it, in Markdown and in HTML.
 """
@@ -21,6 +27,8 @@ import json
 import re
 import shutil
 import subprocess
+import sys
+import tempfile
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -303,6 +311,57 @@ GENERATED = generated()
 VERDICTS = ROOT / "tests" / "fixtures" / "doc_block_forms_pandoc.json"
 
 
+# A region of HTML round a block, by what a parser makes of the region.
+_TEMPLATE = '<!-- vera:template name="t" sample="1"\n{}\n$fence\n-->\n\n' \
+    '<!-- vera:in template="t" -->\n```vera\n1\n```'
+REGIONS = {
+    "pi": "<?\n{}\n?>", "pi1": "<? {} ?>",
+    "doctype": "<!DOCTYPE html {} >", "doctype2": "<!DOCTYPE\n{}\n>",
+    "cdata": "<![CDATA[\n{}\n]]>", "cdata1": "<![CDATA[ {} ]]>",
+    "decl": "<!X\n{}\n>", "bogus-end": "</ {}", "end": "</b {}>",
+    "attr": "<div title='{}'>x</div>", "attr-on-a-closed-tag": "<br title='{}'/>",
+    **{tag: f"<{tag}>\n{{}}\n</{tag}>" for tag in (
+        "script", "style", "textarea", "div", "details", "iframe", "svg")},
+    **{f"{tag}-comment": f"<{tag}>\n<!--\n{{}}\n-->\n</{tag}>" for tag in (
+        "script", "style", "title", "noscript", "details", "iframe")},
+    "comment": "<!--\n{}\n-->", "comment-bang": "<!--\n{}\n--!>\n\n-->",
+    "empty1": "<!-->\n{}\n-->", "empty2": "<!--->\n{}\n-->",
+    "unclosed": "<!--\n{}", "past": "<!-- a --!>\n{}\n-->",
+    "same-line": "text <!-- {} -->", "after-text": "text\n<!--\n{}\n-->",
+    "cell": "| a |\n|---|\n| <!-- {} --> |",
+    "comment-pi": "<!--\n<?\n{}\n?>\n-->",
+    "comment-cdata": "<!--\n<![CDATA[\n{}\n]]>\n-->",
+    "comment-script": "<!--\n<script>\n{}\n</script>\n-->",
+    "comment-attr": "<!--\n<div title='{}'>x</div>\n-->",
+    "attr-comment": "<div title='<!-- {} -->'>x</div>",
+    "render": "<!-- render_lists:begin {} -->",
+    "render-ml": "<!-- render_lists:begin\n{}\n-->",
+    "render-after": "<!-- render_lists:begin a -->\n<!--\n{}\n-->",
+    "render-between": "<!-- render_lists:begin a --> {} <!-- n -->",
+    "no-run-ml": '<!-- vera:no-run category="network" reason="r"\n{}\n-->\n\n```vera\n1\n```',
+    "diagnostic": "<!-- vera:diagnostic\n{}\n-->",
+    "template": _TEMPLATE,
+    "template-comment": _TEMPLATE.replace("{}", "{{-\n{}\n-}}"),
+}
+REGION_BLOCKS = {
+    "pre": f'<pre class="language-vera">{BAD}</pre>',
+    "pre-code": f'<pre><code class="language-vera">{BAD}</code></pre>',
+    "pre-no-class": f"<pre>{BAD}</pre>",
+    "pre-upper-case": f'<PRE class="language-vera">{BAD}</PRE>',
+    "pre-never-closed": f'<pre class="language-vera">{BAD}',
+    "samp": f"<samp>{BAD}</samp>",
+    "fence": f"```vera\n{BAD}\n```",
+    "indented": f"\n    {BAD}",
+}
+REGION_DOCUMENTS = {
+    region: {
+        f"{block}{suffix}": wrapper.format(text) + "\n"
+        for block, text in REGION_BLOCKS.items() for suffix in (".md", ".html")
+    } for region, wrapper in REGIONS.items()
+}
+SEEN_BY_MAIN = ROOT / "tests" / "fixtures" / "doc_block_regions_main.json"
+
+
 def _pandoc_shows_code(text: str) -> bool:
     """Whether pandoc's GitHub reader has the planted line in a code block.
     GitHub drops a byte-order mark that opens the file and pandoc does not."""
@@ -318,6 +377,13 @@ def _pandoc_shows_code(text: str) -> bool:
         return isinstance(node, list) and any(map(held, node))
 
     return held(json.loads(read.stdout))
+
+
+def _is_seen(reader: Any, path: Path) -> bool:
+    """Whether *reader* gives a problem, or a block that holds the line."""
+    scan = reader.scan_html if path.suffix == ".html" else reader.scan_markdown
+    blocks, problems = scan(path)
+    return bool(problems) or any(BAD in block.content for block in blocks)
 
 
 def _is_silent(path: Path) -> bool:
@@ -368,6 +434,32 @@ def test_no_code_in_a_comment_is_passed_over(container: str, tmp_path: Path) -> 
     assert silent == ([
         "bare-indented", "apart-indented", "after-another-indented"]
         if container == "tight-quote" else [])
+
+
+def test_what_main_saw_is_of_the_documents_of_the_regions() -> None:
+    seen = json.loads(SEEN_BY_MAIN.read_text(encoding="utf-8"))
+    assert list(seen) == list(REGION_DOCUMENTS)
+    for region, documents in REGION_DOCUMENTS.items():
+        assert set(seen[region].split()) <= set(documents), region
+    assert sum(len(names.split()) for names in seen.values()) > 200
+
+
+@pytest.mark.parametrize("region", REGIONS)
+def test_no_block_that_main_saw_is_passed_over(region: str, tmp_path: Path) -> None:
+    """And no tag of code at all, whichever region it is in."""
+    seen = json.loads(SEEN_BY_MAIN.read_text(encoding="utf-8"))[region].split()
+    silent = []
+    for name, text in REGION_DOCUMENTS[region].items():
+        path = tmp_path / name
+        path.write_text(text, encoding="utf-8")
+        tag = "fence" not in name and "indented" not in name
+        if (name in seen or tag) and not _is_seen(READER, path):
+            silent.append(name)
+    # A template is a program: its parser reads this text, and main's problem
+    # was that it knew no such marker.
+    if region.startswith("template"):
+        silent = [name for name in silent if not name.endswith(".md")]
+    assert silent == []
 
 
 # ---------------------------------------------------------------------------
@@ -528,6 +620,92 @@ def test_repro_code_in_a_comment_is_refused(tmp_path: Path) -> None:
         path = tmp_path / name
         path.write_text(text, encoding="utf-8")
         assert any("comment" in why for why in READER.refused_blocks(path)), text
+
+
+def test_repro_a_tag_the_reader_did_not_read_is_refused(tmp_path: Path) -> None:
+    """Whatever kind of text hides it, at the line it is on."""
+    pre = f'<pre class="language-vera">{BAD}</pre>'
+    for name, text, line in (
+        ("doc.md", f"Text.\n\n<?\n{pre}\n?>\n", 4),
+        ("doc.md", f"Text.\n\n<![CDATA[\n{pre}\n]]>\n", 4),
+        ("doc.md", f"Text.\n\n<!DOCTYPE\n{pre}\n>\n", 4),
+        ("doc.md", f"Text.\n\n<div\ntitle='{pre}'>x</div>\n", 4),
+        ("page.html", f"<p>Text.\n<script>\n<!--\n{pre}\n-->\n</script>\n", 4),
+        ("page.html", f"<p>Text.\n</ {pre}\n", 2),
+        ("page.html", f"<p title='<PRE>{BAD}</PRE>'>Text.\n", 1),
+        ("page.html", f"<p title='<pre>{BAD}'>Text.\n", 1),
+        ("page.html", f"<!--\n{pre}\n-->\n<!-- render_lists:begin a -->\n", 2),
+        ("page.html", "<script>\n'<b>'\n<!-- vera:template name=\"t\" sample=\"1\"\n"
+         f"{pre}\n-->\n</script>\n", 4),
+        ("page.html", f"<p>Text.\n<!--\n<b>x</b> <i\ntitle='{pre}'>x</i>\n-->\n", 4),
+    ):
+        path = tmp_path / name
+        path.write_text(text, encoding="utf-8")
+        refused = READER.refused_blocks(path)
+        assert [why.split(":")[0] for why in refused] == [f"line {line}"], (text, refused)
+    path = tmp_path / "doc.md"
+    path.write_text(f"Text.\n\n<!--\n<?\n{pre}\n?>\n-->\n", encoding="utf-8")
+    assert READER.refused_blocks(path)
+
+
+def test_a_tag_that_no_reader_reads_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The parser may give a tag as text.  Such a tag is refused, and the
+    search for the others ends."""
+    path = tmp_path / "page.html"
+    path.write_text("<p>Text.\n<odd x='1'>\n", encoding="utf-8")
+    assert READER.refused_blocks(path) == []
+    whole = READER._HtmlReader.parse_starttag
+
+    def as_text(self: Any, i: int) -> int:
+        if self.rawdata.startswith("<odd", i):
+            return int(self.rawdata.index(">", i)) + 1
+        return int(whole(self, i))
+
+    monkeypatch.setattr(READER._HtmlReader, "parse_starttag", as_text)
+    assert [why.split(":")[0] for why in READER.refused_blocks(path)] == ["line 2"]
+
+
+def test_markup_that_hides_no_code_is_not_refused(tmp_path: Path) -> None:
+    path = tmp_path / "page.html"
+    for text in (
+        "<p title='a <b>'>x</p>\n<pre class='language-text'>x</pre>\n",
+        "<!DOCTYPE html>\n<p title='Array<Int>, a <b>'>x\n",
+        "<script>\nif (a < b) { x.innerHTML = '<div>' + y + '</div>'; }\n</script>\n",
+        "<!-- a <b>note</b> -->\n<?xml version='1.0'?>\n",
+        "<p>the word pre, 1 < 2, &lt;pre>\n",
+        '<!-- vera:run fn="main" stdout="<pre>" -->\n<pre class="language-text">x</pre>\n',
+    ):
+        path.write_text(text, encoding="utf-8")
+        assert READER.refused_blocks(path) == [], text
+
+
+def test_repro_a_marker_is_one_whole_comment(tmp_path: Path) -> None:
+    path = tmp_path / "doc.md"
+    path.write_text(
+        f'<!-- render_lists:begin <pre class="language-vera">{BAD}</pre> -->\n',
+        encoding="utf-8")
+    assert READER.refused_blocks(path)
+    pre = '<pre class="language-text">kept</pre>'
+    for text in (
+        f"<!-- render_lists:begin a --> {pre} <!-- n -->\n",
+        f'<!-- vera:run fn="f" --> {pre} <!-- n -->\n',
+        f"<!-- render_lists:begin a b --> {pre}\n",
+    ):
+        assert pre in READER.strip_annotations(text), text
+    for text in ("<!-- render_lists:begin a -->\n", "<!--render_lists:end key-types-->\n"):
+        assert READER.strip_annotations(text).strip() == "", text
+
+
+def test_a_refused_comment_says_where_it_is_and_what_it_holds(tmp_path: Path) -> None:
+    path = tmp_path / "doc.md"
+    path.write_text("Text.\n\n<!--\n\n[^1]: a note\n-->\n", encoding="utf-8")
+    (why,) = READER.refused_blocks(path)
+    assert why.startswith("line 3: a comment that holds what the gate refuses outside one, ")
+    path.write_text("Text.\n\n<!--\n\n```text\nx\n```\n-->\n", encoding="utf-8")
+    assert READER.refused_blocks(path)[0].startswith(
+        "line 3: a comment that holds a code block")
 
 
 def test_a_comment_of_prose_or_a_marker_is_not_refused(tmp_path: Path) -> None:
@@ -743,5 +921,30 @@ def write_verdicts() -> None:
     print(f"{len(documents)} documents, {sum(shown)} with the line in a code block")
 
 
+def write_what_main_saw(tree: Path) -> None:
+    """Ask the reader of *tree*, a checkout of main at 1cc152c0."""
+    sys.path.insert(0, str(tree / "scripts"))
+    for name in ("doc_annotations", "check_doc_examples"):
+        sys.modules.pop(name, None)
+    import doc_annotations as main
+    assert Path(main.__file__).is_relative_to(tree)
+    seen = {}
+    with tempfile.TemporaryDirectory() as directory:
+        for region, documents in REGION_DOCUMENTS.items():
+            names = []
+            for name, text in documents.items():
+                path = Path(directory) / name
+                path.write_text(text, encoding="utf-8")
+                if _is_seen(main, path):
+                    names.append(name)
+            seen[region] = " ".join(names)
+    SEEN_BY_MAIN.write_text(json.dumps(seen, indent=1) + "\n", encoding="utf-8")
+    print(f"{sum(map(len, REGION_DOCUMENTS.values()))} documents, "
+          f"{sum(len(names.split()) for names in seen.values())} seen")
+
+
 if __name__ == "__main__":
-    write_verdicts()
+    if len(sys.argv) > 1:
+        write_what_main_saw(Path(sys.argv[1]).resolve())
+    else:
+        write_verdicts()
