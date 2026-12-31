@@ -4196,7 +4196,7 @@ def test_e506_a_nested_refinement(tmp_path: Path) -> None:
           'source_line': '  Some(float_to_int(@Float64.0))',
           'rationale': 'It was not discharged statically: the only '
                        'countermodel ran over an opaque stand-in for a value '
-                       'the verifier cannot translate, or over a Byte outside '
+                       'the verifier cannot translate, or over a value outside '
                        'its type, which refutes nothing '
                        'the program produces.  No runtime check guards this '
                        'site because a refinement over a refinement has no '
@@ -4371,8 +4371,8 @@ def test_e522_a_generic_helper_family(tmp_path: Path) -> None:
                          'instantiated at ginner<Int>: Cannot statically '
                          "verify postcondition in 'ginner'. It depends on a "
                          'value the verifier cannot translate, which it models '
-                         "as a stand-in, or on what a Byte's type states, "
-                         'which no proof is told. '
+                         'as a stand-in, or on what a type states that no '
+                         'proof is told. '
                          'Contract will be checked at runtime.',
           'location': {'line': 25,
                        'column': 5,
@@ -4383,9 +4383,10 @@ def test_e522_a_generic_helper_family(tmp_path: Path) -> None:
                        'generic call) is modelled as a stand-in that carries '
                        "only its type's facts, so a postcondition that depends "
                        'on it can be neither proven nor refuted statically.  '
-                       'Nor can one that only a Byte outside its type breaks, '
-                       'since no proof is told its range of 0 to 255 or its '
-                       'refinement.',
+                       'Nor can one that only a value outside its type breaks, '
+                       "where no proof is told what the type states: a Byte's "
+                       'range of 0 to 255, or a refinement over a Byte or a '
+                       'function type.',
           'spec_ref': 'Chapter 6, Section 6.8 "Summary of Verification Tiers"',
           'error_code': 'E522',
           'tier': 3},
@@ -4394,8 +4395,8 @@ def test_e522_a_generic_helper_family(tmp_path: Path) -> None:
                          'outer<Int>: Cannot statically verify postcondition '
                          "in 'outer'. It depends on a value the "
                          'verifier cannot translate, which it models as a '
-                         "stand-in, or on what a Byte's type states, which no "
-                         'proof is told. '
+                         'stand-in, or on what a type states that no proof '
+                         'is told. '
                          'Contract will be checked at runtime.',
           'location': {'line': 17,
                        'column': 3,
@@ -4406,9 +4407,10 @@ def test_e522_a_generic_helper_family(tmp_path: Path) -> None:
                        'generic call) is modelled as a stand-in that carries '
                        "only its type's facts, so a postcondition that depends "
                        'on it can be neither proven nor refuted statically.  '
-                       'Nor can one that only a Byte outside its type breaks, '
-                       'since no proof is told its range of 0 to 255 or its '
-                       'refinement.',
+                       'Nor can one that only a value outside its type breaks, '
+                       "where no proof is told what the type states: a Byte's "
+                       'range of 0 to 255, or a refinement over a Byte or a '
+                       'function type.',
           'spec_ref': 'Chapter 6, Section 6.8 "Summary of Verification Tiers"',
           'error_code': 'E522',
           'tier': 3}])
@@ -4431,7 +4433,7 @@ def test_e506_an_imported_generic_clone(tmp_path: Path) -> None:
                          'effects(pure) { @Int.0 }, @Int.0)); @Option<Int>.0',
           'rationale': 'It was not discharged statically: the only '
                        'countermodel ran over an opaque stand-in for a value '
-                       'the verifier cannot translate, or over a Byte outside '
+                       'the verifier cannot translate, or over a value outside '
                        'its type, which refutes nothing '
                        'the program produces.  No runtime check guards this '
                        'site because a refinement inside a constructor payload '

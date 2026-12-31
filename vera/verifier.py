@@ -2922,7 +2922,8 @@ class ContractVerifier:
         return smt.declare_int(z3_name)
 
     def _declared_type_facts(
-        self, smt: SmtContext, ty: Type, var: z3.ExprRef,
+        self, smt: SmtContext, ty: Type, var: z3.ExprRef, *,
+        checked: bool = False,
     ) -> list[object]:
         """What a value's DECLARED type says about it, as solver facts.
 
@@ -2931,8 +2932,10 @@ class ContractVerifier:
         sub-expression the solver has no term for states its translatable
         part, and the value is then one no refutation may rest on (#1696):
         sound, never over-assumed.  A predicate over a base the solver does
-        not model is asked of a refutation alone (#2158).  Which is which,
-        for every base, is `SmtContext._type_facts`'s to say.
+        not model is asked of a refutation alone, and there only where the
+        value is *checked* against it at run time (#2158), which a caller
+        reads from the obligation table.  Which base is which is
+        `SmtContext._type_facts`'s to say.
 
         #1430: and the refinements written INSIDE the type — an
         `Array<PosInt>` element, an ADT payload — under the same R1 licence.
@@ -2951,7 +2954,7 @@ class ContractVerifier:
         it is a bug, and a term can acquire a disclosed site through
         cross-module widening.
         """
-        premise = self._parameter_premise(smt, ty, var)
+        premise = self._parameter_premise(smt, ty, var, checked=checked)
         # #1696: the head refinement's predicates over any base, and the
         # value registered as one no refutation may rest on where a
         # predicate of its type holds a stand-in (#1470).
@@ -2970,7 +2973,7 @@ class ContractVerifier:
 
     def _parameter_premise(
         self, smt: SmtContext, ty: Type, term: z3.ExprRef, *,
-        standing: bool = True,
+        standing: bool = True, checked: bool = False,
     ) -> ParameterPremise:
         """What a function's proof assumes of a parameter of type *ty* whose
         value is *term* (#1928): THE source of both the function's own
@@ -2980,12 +2983,13 @@ class ContractVerifier:
         head of :py:meth:`_type_invariant`'s walk.  A guard's facts stand
         under an implication, not as premises of their own, so they are
         built with *standing* False: the same facts, no element tagged for
-        the premise screen, and no predicate that only a refutation is asked
-        (`SmtContext._type_facts`), as neither proof rests on one."""
+        the premise screen.  Nor is a guard *checked*, which would add the
+        predicates only a refutation is asked (`SmtContext._type_facts`),
+        since the callee's proof rests on none."""
         nested, _ = self._nested_refinement_facts(smt, ty, term)
         ranges: set[int] = set()
         return ParameterPremise(
-            head=smt.head_facts(term, ty, standing=standing),
+            head=smt.head_facts(term, ty, checked=checked),
             nested=list(nested),
             invariant=list(self._type_invariant(
                 smt, ty, term, standing=standing, ranges=ranges)),
@@ -3063,6 +3067,9 @@ class ContractVerifier:
         # #2013: and answer a question an earlier pass of the disclosure
         # fixpoint refuted as it was answered, where that still holds.
         smt.refutations = self._refutations
+        # #2158: and let a refutation hold a call's result to a refinement
+        # the solver does not model where the module checks it.
+        smt._checked_result_hook = self._table.checks_result
         # #1468: and let a generic call's precondition be read off the clone
         # it calls, at its instantiation.  Stateless (reads the typed
         # program), so safe on the warm (shared) smt too.
@@ -5211,8 +5218,9 @@ class ContractVerifier:
             var = self._declare_value(smt, z3_name, param_ty)
             smt.declare_input(z3_name, var, param_ty)
             slot_env = slot_env.push(type_name, var)
-            refined_param_assumptions.extend(
-                self._declared_type_facts(smt, param_ty, var))
+            refined_param_assumptions.extend(self._declared_type_facts(
+                smt, param_ty, var,
+                checked=self._table.checks_parameter(param_te)))
             entry_params.append((z3_name, var))
         # #1928: what a call's guard may omit, being held already: these
         # premises are asserted into the base context below (step 4), and
@@ -5339,9 +5347,11 @@ class ContractVerifier:
                     self._warning(
                         contract,
                         f"Precondition in '{decl.name}' uses constructs "
-                        f"outside the decidable fragment. "
+                        f"outside the decidable fragment, or reads a value "
+                        f"whose type does. "
                         f"Contract will be checked at runtime.",
-                        rationale="The contract expression contains constructs "
+                        rationale="The contract expression, or a predicate of "
+                                  "a refined type it reads, contains constructs "
                                   "that cannot be translated to SMT (e.g., "
                                   "pattern matching, effect operations, "
                                   "quantifiers).",
@@ -5609,8 +5619,8 @@ class ContractVerifier:
                         f"Cannot statically verify postcondition in "
                         f"'{decl.name}'. It depends on a value the verifier "
                         f"cannot translate, which it models as a stand-in, or "
-                        f"on what a Byte's type states, which no proof is "
-                        f"told. Contract will be checked at runtime.",
+                        f"on what a type states that no proof is told. "
+                        f"Contract will be checked at runtime.",
                         rationale="An expression outside the decidable "
                                   "fragment (an effect operation's result, "
                                   "a closure applied, a generic call) is "
@@ -5618,9 +5628,10 @@ class ContractVerifier:
                                   "its type's facts, so a postcondition that "
                                   "depends on it can be neither proven "
                                   "nor refuted statically.  Nor can one that "
-                                  "only a Byte outside its type breaks, since "
-                                  "no proof is told its range of 0 to 255 or "
-                                  "its refinement.",
+                                  "only a value outside its type breaks, where "
+                                  "no proof is told what the type states: a "
+                                  "Byte's range of 0 to 255, or a refinement "
+                                  "over a Byte or a function type.",
                         spec_ref='Chapter 6, Section 6.8 "Summary of Verification Tiers"',
                         error_code="E522",
                         tier=3,
@@ -13417,7 +13428,7 @@ class ContractVerifier:
         if status == "opaque":
             return (
                 "the only countermodel ran over an opaque stand-in for a "
-                "value the verifier cannot translate, or over a Byte outside "
+                "value the verifier cannot translate, or over a value outside "
                 "its type, which refutes nothing the program produces"
             )
         if status == "unknown":
@@ -16885,8 +16896,7 @@ class ContractVerifier:
                 f"Cannot statically verify the precondition of "
                 f"'{d.callee_name}' at this call site in '{decl.name}'. "
                 f"The call uses constructs outside the decidable fragment, "
-                f"or depends on what a Byte's type states, which no proof is "
-                f"told. "
+                f"or depends on what a type states that no proof is told. "
                 f"The precondition will be checked at runtime.",
                 rationale="An argument or the callee's precondition contains "
                           "constructs that cannot be translated to SMT (e.g. "
@@ -16901,9 +16911,11 @@ class ContractVerifier:
                           "(an effect operation's result, or a let, "
                           "destructure or match binder whose value does not "
                           "translate), and the precondition holds for some "
-                          "value it could take; or only a Byte outside its "
-                          "type breaks the precondition, and no proof is told "
-                          "its range of 0 to 255 or its refinement.",
+                          "value it could take; or only a value outside its "
+                          "type breaks the precondition, where no proof is "
+                          "told what the type states: a Byte's range of 0 to "
+                          "255, or a refinement over a Byte or a function "
+                          "type.",
                 spec_ref='Chapter 6, Section 6.8 "Summary of Verification Tiers"',
                 error_code="E532",
                 tier=3,

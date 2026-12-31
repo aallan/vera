@@ -219,6 +219,12 @@ class Row:
     #: column.  The file is the function's module, which the session adds.
     content_key: tuple[str, str, str, int, int] = ("", "", "", 0, 0)
 
+    @property
+    def emits(self) -> bool:
+        """Whether code generation emits a check for this row: one of its
+        own, not one another row's check answers."""
+        return self.guard.check and self.answered_by is None
+
 
 @dataclass
 class ObligationTable:
@@ -230,6 +236,9 @@ class ObligationTable:
     #: generic, which keeps the body): what the verifier discharges when it
     #: has verified that function.
     by_body: dict[int, list[int]] = field(default_factory=dict)
+    #: The function each call of a declared function calls, by the call's
+    #: key: the one whose `requires` its ``call_pre`` rows name.
+    callees: dict[object, ast.FnDecl] = field(default_factory=dict)
     #: The bodies, by the key the rows are indexed by (a node's id in the
     #: program, which the copy of a function code generation lowers keeps),
     #: of the functions whose return runs a check after the body: a
@@ -263,6 +272,24 @@ class ObligationTable:
         if not isinstance(ty, RefinedType) or self._refinement_guard is None:
             return unguarded(REASON_NOT_REFINED)
         return self._refinement_guard(ty)
+
+    def checks_parameter(self, te: ast.TypeExpr) -> bool:
+        """Whether the module checks a parameter written *te* against the
+        refinement it is declared at, on entry (#2158): the row code
+        generation emits that check by."""
+        row = self.row(te, "refine_bind", evaluation=ENTRY)
+        return row is not None and row.emits
+
+    def checks_result(self, call: ast.Node) -> bool:
+        """Whether the module checks the result of *call* against the
+        refinement its callee returns, in the callee (#2158): the row code
+        generation emits that check by.  A callee whose body yields no value
+        has none, whatever its return type."""
+        callee = self.callees.get(self._key(call))
+        if callee is None or callee.body is None:
+            return False
+        row = self.row(callee.body, "refine_bind", evaluation=RETURN)
+        return row is not None and row.emits
 
     @staticmethod
     def _key(node: ast.Node) -> object:
@@ -335,7 +362,7 @@ class ObligationTable:
         return {
             id(node) for node in fold.walk(body)
             if id(node) in sites and not any(
-                row.guard.check and row.answered_by is None
+                row.emits
                 for row in self.rows_at(node))}
 
     def is_split(self, decl: ast.FnDecl) -> bool:
@@ -357,6 +384,7 @@ def build(typed: TypedProgram) -> ObligationTable:
     builder = _Builder(typed)
     builder.build()
     table = ObligationTable(builder.finished(), by_body=builder.by_body,
+                            callees=builder.callees,
                             epilogue=builder.epilogue, split=builder.split,
                             _refinement_guard=builder._refinement_guardable,
                             written=builder.written())
@@ -547,6 +575,7 @@ class _Builder:
         self.typed = typed
         self.rows: list[Row] = []
         self.by_body: dict[int, list[int]] = {}
+        self.callees: dict[object, ast.FnDecl] = {}
         #: The bodies of the functions that run a check after the body.
         self.epilogue: set[object] = set()
         #: Those of them compiled as an entry and a body (#1851).
@@ -1646,6 +1675,7 @@ class _Builder:
         inside an `assume`, which is never lowered)."""
         if callee is None:
             return
+        self.callees[ObligationTable._key(e)] = callee
         # a refined formal's check is the callee's entry guard
         for arg, p in zip(e.args, callee.params):
             if self._boundary_formal(self.sem(p)):

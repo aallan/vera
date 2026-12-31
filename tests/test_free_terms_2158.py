@@ -378,9 +378,11 @@ def test_repro_2158_an_operation_and_a_call_over_a_refined_byte() -> None:
     assert rows(calls, "call_pre") == [("tier3", "E532")]
 
 
-def test_repro_2158_every_level_of_a_refined_byte() -> None:
+def test_repro_2158_a_refinement_over_a_refined_byte() -> None:
+    """No check stands for a refinement over a refinement, so a refutation is
+    held to the `Byte`'s range alone (`test_held_predicates_2158.py`)."""
     declared = DIGIT + "type Low = { @Digit | byte_to_int(@Digit.0) < 5 };\n\n"
-    for most, status in (("5", AT_RUN_TIME), ("4", REFUTED)):
+    for most, status in (("256", AT_RUN_TIME), ("5", REFUTED)):
         program = declared + fn(
             "f(@Low -> @Int)", "byte_to_int(@Low.0)",
             ensures=f"@Int.result < {most}")
@@ -498,6 +500,30 @@ def test_repro_2158_a_remainder_beside_a_byte_proves_nothing_of_it() -> None:
         assert rows(program, "ensures") == status, claim
 
 
+def test_repro_2158_a_predicate_the_solver_cannot_read() -> None:
+    """A refutation rests on no value whose type is not read whole (spec
+    §6.4.2), so a claim about one is undecided, for a `Byte` as for an `Int`."""
+    for base, number in (("Byte", "byte_to_int({})"), ("Int", "{}")):
+        program = (
+            f"type D = {{ @{base} | string_length(int_to_string("
+            f"{number.format(f'@{base}.0')})) < 2 }};\n\n") + fn(
+            "f(@D -> @Int)", number.format("@D.0"), ensures="@Int.result < 5",
+            visibility="public ")
+        assert rows(program, "ensures") == AT_RUN_TIME, base
+
+
+def test_repro_2158_an_arguments_guard_keeps_a_modelled_predicate() -> None:
+    """What a callee promises holds where its argument met the refinement it
+    is declared at.  Without that condition both claims below are proved."""
+    program = "type Pos = { @Int | @Int.0 > 0 };\n\n" + fn(
+        "g(@Pos -> @Int)", "@Pos.0",
+        ensures="@Int.result > 0 && @Int.result == @Pos.0") + fn(
+        "f(@Int -> @Int)", "g(@Int.0)", ensures="@Int.result > 0") + fn(
+        "h(@Int -> @Int)", "let @Int = g(@Int.0); 1 / @Int.1")
+    assert rows(program, "ensures") == REFUTED
+    assert rows(program, "div_zero", "h") == [("violated", "E526")]
+
+
 def test_repro_2158_what_the_user_reads_is_true_of_a_byte() -> None:
     """Each program holds nothing the verifier cannot translate, so a text
     that names only that is false of it."""
@@ -505,13 +531,17 @@ def test_repro_2158_what_the_user_reads_is_true_of_a_byte() -> None:
     for program, code, says in (
             (fn("f(@Byte -> @Int)", "byte_to_int(@Byte.0)",
                 ensures="@Int.result <= 255"), "E522",
-             "or on what a Byte's type states, which no proof is told"),
+             "or on what a type states that no proof is told"),
             (low + fn("f(@Byte -> @Low)", "byte_to_int(@Byte.0)"), "E506",
-             "or over a Byte outside its type"),
+             "or over a value outside its type"),
             (fn("g(@Int -> @Int)", "@Int.0", requires="@Int.0 <= 255")
              + fn("f(@Byte -> @Int)", "g(byte_to_int(@Byte.0))"), "E532",
-             "or depends on what a Byte's type states, which no proof is "
-             "told")):
+             "or depends on what a type states that no proof is told"),
+            ("type D = { @Byte | string_length(int_to_string("
+             "byte_to_int(@Byte.0))) < 2 };\n\n"
+             + fn("f(@D -> @Int)", "1",
+                  requires="byte_to_int(@D.0) != 0"), "E521",
+             "or reads a value whose type does")):
         (warning,) = [w for w in pipeline.verify(program).warnings
                       if w.error_code == code]
         assert says in f"{warning.description} {warning.rationale}"
@@ -541,7 +571,7 @@ BYTES: dict[str, tuple[str, str, str]] = {
                 "then { @Array<Byte>.0[0] } else { 7 }"),
     "result": (fn("g(@Int -> @Byte)", "7"), "@Int", "g(@Int.0)"),
     "refined parameter": (MID, "@Mid", "@Mid.0"),
-    "refined twice": (MID + "type Inner = { @Mid | @Mid.0 >= 1 };\n\n",
+    "twice refined": (MID + "type Inner = { @Mid | @Mid.0 >= 1 };\n\n",
                       "@Inner", "@Inner.0"),
     "refined let": (MID, "@Mid", "let @Mid = @Mid.0; @Mid.0"),
     "refined result": (MID + fn("g(@Mid -> @Mid)", "@Mid.0"), "@Mid",
@@ -563,6 +593,8 @@ BYTES: dict[str, tuple[str, str, str]] = {
 
 #: The sources whose `Byte` the verifier has no term for: it reads no `Byte`
 #: out of a data value or an array.  Its stand-in is refuted over nothing.
+#: "twice refined" is a refinement over a refinement, which no check stands
+#: for, so any `Byte` refutes a claim about it.
 UNREAD = {source for source in BYTES if source.split()[-1] in (
     "field", "component", "payload", "element")}
 
@@ -692,6 +724,26 @@ def test_no_built_in_enters_the_path_for_a_users_function(
     assert verified.ran, verified.checked.errors
     assert set(listed_builtins()) <= translated
     assert entered == {"user"}
+
+
+def test_repro_2158_a_modelled_built_in_has_no_stand_in(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A call the model has a term for has that term alone.  A stand-in made
+    beside it brings its range into every query after it, and with it
+    another counterexample."""
+    stood_in: list[str] = []
+    of_node = SmtContext._stand_in
+
+    def stand_in(self, node, *rest, **how):  # type: ignore[no-untyped-def]
+        stood_in.append(getattr(node, "name", ""))
+        return of_node(self, node, *rest, **how)
+
+    monkeypatch.setattr(SmtContext, "_stand_in", stand_in)
+    program = fn("f(@Int -> @Int)", "min(@Int.0, 10)",
+                 ensures="@Int.result <= 10")
+    assert rows(program, "ensures") == PROVED
+    assert stood_in == []
 
 
 def test_a_constant_is_one_value_in_the_solver_and_in_the_run() -> None:

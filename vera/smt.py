@@ -1881,6 +1881,10 @@ class SmtContext:
         # #1468: given a generic callee's info and its call, the info of the
         # clone the call calls (`ContractVerifier._generic_callee_info`).
         self._generic_callee_hook: Callable[[Any, Any], Any] | None = None
+        # #2158: given a call, whether the module checks its result against
+        # the refinement the callee returns
+        # (`ObligationTable.checks_result`).
+        self._checked_result_hook: Callable[[ast.Node], bool] | None = None
         # #1858: given a refuted call's callee info (None for a built-in's
         # domain, whose predicate comes already substituted), the
         # precondition checked, the call, its goal, the caller's env at the
@@ -4441,11 +4445,13 @@ class SmtContext:
             contract = call_contract(call.name)
             arguments = ({} if contract is None
                          else self._check_builtin_clause(contract, call, env))
-            for term in (self._builtin_model(call, env),
-                         self._known_call(call, env, arguments)):
-                if term is not None:
-                    return term
-            return self._library_result(call, env)
+            # One after the other: each states what it says of its own term.
+            term = self._builtin_model(call, env)
+            if term is None:
+                term = self._known_call(call, env, arguments)
+            if term is None:
+                term = self._library_result(call, env)
+            return term
         info = self._fn_lookup(call.name) if self._fn_lookup else None
         if info is None:  # pragma: no cover — such a name is a built-in's
             return None
@@ -6253,7 +6259,10 @@ class SmtContext:
             # no refutation rests on it (R4; #1470 at a refined return).
             with (self._callee_contract_scope(callee_info, call),
                   self._supposing(promised)):
-                facts = self._type_facts(ret_var, callee_info.return_type)
+                checks = self._checked_result_hook
+                facts = self._type_facts(
+                    ret_var, callee_info.return_type,
+                    checked=checks is not None and checks(call_node))
             for fact in facts:
                 take(fact)
             if any(self._mentions_stand_in(fact) for fact in facts):
@@ -6710,7 +6719,7 @@ class SmtContext:
         return self._vera_type_to_z3_sort(ty)
 
     def _type_facts(
-        self, term: z3.ExprRef, ty: Type, *, standing: bool = True,
+        self, term: z3.ExprRef, ty: Type, *, checked: bool = False,
     ) -> list[z3.ExprRef]:
         """What *ty* states about a value *term* of it (#1696, R2): `Nat`'s
         `>= 0`, and each predicate of a refinement chain translated over
@@ -6726,13 +6735,15 @@ class SmtContext:
         assumption, never an obligation, so a part the solver cannot read is
         a weaker fact and not a wrong one.
 
-        A predicate over a base outside `MODELLED_BASES` is stated under a
-        Boolean nothing states (`stated`), as is all that is learned in
-        translating it.  A proof is told nothing by it.  A refutation holds
-        the Boolean true, so its value of *term* is one the type holds
-        (#2158, spec §6.4.2).  Without *standing* the facts are a call's
-        guard on an argument (`ContractVerifier._parameter_premise`), which
-        asks for no such predicate, the callee's proof having used none.
+        A predicate over a base outside `MODELLED_BASES` is stated only
+        where the binding of *term* is *checked* against it at run time,
+        which the obligation table says of a parameter and of a call's
+        result (`ObligationTable.checks_parameter`, `checks_result`).  It is
+        stated under a Boolean nothing states (`stated`), as is all that is
+        learned in translating it, so a proof is told nothing by it.  A
+        refutation holds the Boolean true, because the check stops every run
+        in which the predicate is false (#2158, spec §6.4.2).  Where no check
+        stands, a run goes on with such a value and refutes what it refutes.
         """
         facts = self._base_facts(term, ty)
         chain = naming.refined_type_chain(ty)
@@ -6742,7 +6753,7 @@ class SmtContext:
         held: list[z3.ExprRef] = []
         if not (isinstance(chain_base, AdtType)
                 or chain_base in MODELLED_BASES):
-            if not standing:
+            if not checked:
                 return facts
             held = [self.stated(None)]
         for predicate in predicates:
@@ -6766,13 +6777,13 @@ class SmtContext:
         return []
 
     def head_facts(
-        self, term: z3.ExprRef, ty: Type, *, standing: bool = True,
+        self, term: z3.ExprRef, ty: Type, *, checked: bool = False,
     ) -> list[z3.ExprRef]:
         """A value *term* DECLARED at *ty*: its head refinement's predicates
         over *term*, whatever the base (#1696, R2), as the verifier states
         its base's `>= 0`.  An unrefined value carries nothing here.
-        *standing* is `_type_facts`'s."""
-        return (self._type_facts(term, ty, standing=standing)
+        *checked* is `_type_facts`'s."""
+        return (self._type_facts(term, ty, checked=checked)
                 if isinstance(ty, RefinedType) else [])
 
     def declared_facts(

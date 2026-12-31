@@ -1033,7 +1033,7 @@ class WasmContext(
     def _checked(self, row: Row | None) -> bool:
         """Whether *row* is one code generation emits a check for: a row
         with a check of its own (not one another row's check answers)."""
-        return row is not None and row.guard.check and row.answered_by is None
+        return row is not None and row.emits
 
     def _clause_evaluation(self, call: ast.Node) -> Evaluation:
         """The evaluation of a State clause inlined at the operation *call*
