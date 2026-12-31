@@ -436,6 +436,39 @@ def test_no_code_in_a_comment_is_passed_over(container: str, tmp_path: Path) -> 
         if container == "tight-quote" else [])
 
 
+# What a parser can meet inside a <pre> that is neither text nor a styling tag
+# in strict form.  Each holds the planted line where it can.
+IN_A_PRE = {
+    "comment": f"<!-- {BAD} -->", "end-of-nothing": f"</ {BAD}>", "empty-end": "</>",
+    "declaration": f"<!{BAD}>", "instruction": f"<?{BAD}>", "cdata": f"<![CDATA[{BAD}]]>",
+    "value-with-a-gt": f'<i title="a > {BAD}">b</i>',
+    "value-with-an-lt": f'<i title="a < {BAD}">b</i>',
+    "value-in-single-quotes-with-a-gt": f"<i title='a > {BAD}'>b</i>",
+    "value-in-single-quotes-with-an-lt": f"<i title='a < {BAD}'>b</i>",
+    "value-with-no-quotes": "<i title=a>b</i>", "name-that-is-no-name": "<i @Int>b</i>",
+    "end-with-text": f"<i>b</i {BAD}>", "end-of-the-block-with-text": f"</pre {BAD}>",
+    "slash": "<i/>", "other-tag": "<p>", "other-end": "</p>", "break": "<br>",
+    "never-closed": '<i title="a',
+}
+
+
+@pytest.mark.parametrize("construct", IN_A_PRE)
+@pytest.mark.parametrize("name", ["doc.md", "page.html"])
+def test_a_pre_holds_text_and_strict_styling_alone(
+    name: str, construct: str, tmp_path: Path,
+) -> None:
+    """At each place in the block, and at the line the construct is on."""
+    path = tmp_path / name
+    for at in range(3):
+        lines = ["one", "two", "three"]
+        lines[at] = {0: "{} one", 1: "tw {} o", 2: "three {}"}[at].format(IN_A_PRE[construct])
+        path.write_text(
+            'Text.\n\n<pre class="language-text">\n' + "\n".join(lines) + "</pre>\n",
+            encoding="utf-8")
+        refused = READER.refused_blocks(path)
+        assert any(why.startswith(f"line {4 + at}: ") for why in refused), (at, refused)
+
+
 def test_what_main_saw_is_of_the_documents_of_the_regions() -> None:
     seen = json.loads(SEEN_BY_MAIN.read_text(encoding="utf-8"))
     assert list(seen) == list(REGION_DOCUMENTS)
@@ -634,6 +667,7 @@ def test_repro_a_tag_the_reader_did_not_read_is_refused(tmp_path: Path) -> None:
         ("page.html", f"<p>Text.\n</ {pre}\n", 2),
         ("page.html", f"<p title='<PRE>{BAD}</PRE>'>Text.\n", 1),
         ("page.html", f"<p title='<pre>{BAD}'>Text.\n", 1),
+        ("page.html", f"<p title='<b>'>x</p>\n<p title='{pre}'>y</p>\n", 2),
         ("page.html", f"<!--\n{pre}\n-->\n<!-- render_lists:begin a -->\n", 2),
         ("page.html", "<script>\n'<b>'\n<!-- vera:template name=\"t\" sample=\"1\"\n"
          f"{pre}\n-->\n</script>\n", 4),
@@ -646,6 +680,53 @@ def test_repro_a_tag_the_reader_did_not_read_is_refused(tmp_path: Path) -> None:
     path = tmp_path / "doc.md"
     path.write_text(f"Text.\n\n<!--\n<?\n{pre}\n?>\n-->\n", encoding="utf-8")
     assert READER.refused_blocks(path)
+
+
+def test_repro_nothing_in_a_pre_is_dropped(tmp_path: Path) -> None:
+    """A line of a program that the reader left out of the block, so that the
+    rest of it passed every stage."""
+    path = tmp_path / "page.html"
+    below = GOOD.count("\n") + 3
+    for text, line in (
+        (f'<pre class="language-vera">\n{GOOD}\n-- <i title="a > {BAD}"></i>\n</pre>\n', below),
+        (f'<pre class="language-vera">\n{GOOD}\n</ and then\n{BAD}\n</pre>\n</pre>\n', below),
+        (f'<pre class="language-text">\none <i title="a > {BAD}">two</i>\n</pre>\n', 2),
+        (f'<pre class="language-text">\n<![CDATA[\n{BAD}\n</pre>\n<p>Text.\n</pre>\n', 2),
+        (f'<pre class="language-text">\none </ two\n{BAD}\n</pre>\n</pre>\n', 2),
+        (f'<pre class="language-text">\none <?\n{BAD}\n</pre>\n</pre>\n', 2),
+        (f'<pre class="language-vera">\n-- one <i title="a > {BAD}">two</i>\n</pre>\n', 2),
+        ('<pre class="language-text">\none</>\n</pre>\n', 2),
+        (f'<pre class="language-text">\none\n</pre {BAD}>\n', 3),
+    ):
+        path.write_text(text, encoding="utf-8")
+        refused = READER.refused_blocks(path)
+        assert any(why.startswith(f"line {line}: ") for why in refused), (text, refused)
+
+
+def test_a_pre_holds_text_and_styling(tmp_path: Path) -> None:
+    path = tmp_path / "page.html"
+    path.write_text(
+        '<pre class="language-text">1 < 2 -> &lt;IO&gt; & <span class="kw" hidden\n'
+        "data-x='y'>a</span> <B>b</B\n> <a href=\"x?a=1&amp;b=2\">c</a></pre >\n",
+        encoding="utf-8")
+    ((block,), problems) = READER.scan_html(path)
+    assert (block.content, problems) == ("1 < 2 -> <IO> & a b c", [])
+
+
+def test_a_part_the_parser_gives_no_position_for_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The parser goes on from where it was, or the block is refused."""
+    path = tmp_path / "page.html"
+    whole = READER._HtmlReader.updatepos
+    for text, skipped in (("one <?x> two", "<?"), ("one <b>two</b>", "<b")):
+        path.write_text(f'<pre class="language-text">{text}</pre>\n', encoding="utf-8")
+
+        def skips(self: Any, i: int, j: int, skipped: str = skipped) -> int:
+            return j if self.rawdata.startswith(skipped, i) else int(whole(self, i, j))
+
+        monkeypatch.setattr(READER._HtmlReader, "updatepos", skips)
+        assert READER.refused_blocks(path), text
 
 
 def test_a_tag_that_no_reader_reads_is_refused(

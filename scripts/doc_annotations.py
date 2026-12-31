@@ -442,6 +442,11 @@ _RAW_TEXT_TAGS = (
 _CODE_STYLE_RE = re.compile(r"monospace|white-space", re.IGNORECASE)
 _COMMENT_RE = re.compile(r"<!--(?:-?>|.*?--!?>)", re.DOTALL)
 _TAG_OPEN_RE = re.compile(r"<[a-zA-Z]")
+# A tag in strict form, whose source holds nothing but its name and attributes.
+_STRICT_TAG_RE = re.compile(
+    r"<(?P<start>[a-zA-Z]+)"
+    r"(?:[ \t\n]+[a-zA-Z][\w:.-]*(?:=(?:\"[^\"<>]*\"|'[^'<>]*'))?)*[ \t\n]*>"
+    r"|</(?P<end>[a-zA-Z]+)[ \t\n]*>")
 _OPEN_COMMENT_RE = re.compile(r"<!--\s*vera:template(?![\w-])")
 
 
@@ -452,6 +457,8 @@ class _HtmlReader(HTMLParser):
     ``markers`` the span of each marker, which has a reader of its own.  A tag
     in the text that is in neither is text this reader did not read as markup,
     whatever the parser took it for (:func:`_unread_code`).
+
+    Inside a block, :meth:`_judge` decides every part of the source.
     """
 
     def __init__(self, markup: str, line: int, raw_text: Sequence[str]) -> None:
@@ -467,8 +474,12 @@ class _HtmlReader(HTMLParser):
         self.read: set[int] = set()
         self.markers: list[tuple[int, int]] = []
         self._at = 0
+        self._upto = 0  # the offset up to which the source is judged
+        self._block: str | None = None  # the element that offset is inside of
         self.feed(markup + "\n")
         if self._open is not None:
+            if self.rawdata:
+                self._judge(self.rawdata, self._open[0])
             tag, at, _lang, _line = self._open
             self._refuse(
                 f"unterminated <{tag}> block (no closing </{tag}> where its "
@@ -485,6 +496,29 @@ class _HtmlReader(HTMLParser):
 
     def _refuse(self, why: str, line: int | None = None) -> None:
         self.refused.append(f"line {self._line() if line is None else line}: {why}")
+
+    def updatepos(self, i: int, j: int) -> int:
+        """The parser goes on to *j*, past one part of the source: some text,
+        or one construct, whether or not it gave an event for it."""
+        if self._block is not None:
+            self._judge(self.rawdata[self._upto:j], self._block)
+        self._upto = j
+        self._block = None if self._open is None else self._open[0]
+        return super().updatepos(i, j)
+
+    def _judge(self, part: str, block: str) -> None:
+        """The one rule for what a <pre> or an inline <code> may hold: text, a
+        styling tag in strict form, and its own end tag.  It reads the source
+        and not the event, so what nobody thought of is refused."""
+        if part == "<" or "<" not in part:
+            return
+        tag = _STRICT_TAG_RE.fullmatch(part)
+        if tag is None or (tag["start"] or tag["end"]).lower() not in _STYLING_TAGS and (
+            tag["end"] or "").lower() != block:
+            self._refuse(
+                f"{part.split(chr(10))[0][:40]!r} inside a <{block}> — hold "
+                f"nothing in it but text and styling, each tag written <name "
+                f'attribute="value"> with no < or > in a value')
 
     def parse_starttag(self, i: int) -> int:
         self._at = i
@@ -504,13 +538,10 @@ class _HtmlReader(HTMLParser):
         elif any(name == "style" and _CODE_STYLE_RE.search(v or "") for name, v in attrs):
             self._refuse(f"a <{tag}> styled as code — write a <pre>")
         elif self._open is not None:
-            if tag == "br":
-                self._text.append("\n")
-            elif langs or tag not in _STYLING_TAGS:
+            if langs:
                 self._refuse(
-                    f"a <{tag}>{' with a language- class' if langs else ''} "
-                    f"inside a <{self._open[0]}> — state the language on the "
-                    f"outer <pre>, and hold nothing in it but text and styling")
+                    f"a <{tag}> with a language- class inside a "
+                    f"<{self._open[0]}> — state the language on the outer <pre>")
         elif tag in ("pre", "code") and not (tag == "code" and langs):
             opened = self.get_starttag_text() or ""
             self._open = (
@@ -532,8 +563,6 @@ class _HtmlReader(HTMLParser):
             return
         opened, line, lang, content_line = self._open
         if tag != opened:
-            if tag not in _STYLING_TAGS:
-                self._refuse(f"a </{tag}> inside a <{opened}>")
             return
         self._open = None
         text = "".join(self._text)
@@ -557,8 +586,6 @@ class _HtmlReader(HTMLParser):
         m = _COMMENT_RE.match(self.rawdata, i)
         if m is None:
             return -1
-        if self._open is not None:
-            self._refuse(f"a comment inside a <{self._open[0]}>")
         self.events.append(Comment(self._line(), m.group()))
         if _is_marker(m.group()):
             self.markers.append(m.span())
