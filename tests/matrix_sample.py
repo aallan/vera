@@ -47,7 +47,8 @@ Python version, and the seed is the ISO week: it rotates weekly and is
 stable within a week.  ``--matrix-seed`` names another (a past week's, to
 reproduce its sample).  ``--matrix=full`` runs every cell of every marked
 file and ``--matrix=sample`` samples every one, whatever the variable says;
-the coverage job, the release merge's push, the nightly run and the
+the coverage job, every cell of the full test matrix (a release pull
+request's, the release merge's push's and the nightly run's) and the
 pre-commit hook's run of a staged test file pass ``--matrix=full``.  A test
 named on the command line below the file (``file.py::test_x``) always runs
 in full, and the sample is drawn after ``-k`` and ``-m`` have selected, from

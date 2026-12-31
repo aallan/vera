@@ -39,7 +39,7 @@ from typing import Any
 import pytest
 import yaml
 
-from tests.test_gate_placement import EVENTS, _matrix_cells, evaluate, render
+from tests.test_gate_placement import EVENTS, PROVED_EVENT, _matrix_cells, evaluate, render
 from tests.test_matrix_gate import FULL_MATRIX
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -65,6 +65,10 @@ WATCHED = frozenset({"ubuntu-latest", "windows-latest", "macos-latest", "ubuntu-
 #: The events on which the merge path runs: every pull request and push.
 GATING = tuple(event for event in EVENTS if not event.startswith("nightly"))
 NIGHTLY_EVENTS = ("nightly schedule", "nightly dispatch")
+
+
+#: The events a failed cell files an issue on: every push, and the schedule.
+FILING = {"push of a merge into main", "push of a release merge into main", PROVED_EVENT, "nightly schedule"}
 
 
 def _load(path: Path) -> dict[Any, Any]:
@@ -183,7 +187,8 @@ def test_the_nightly_run_has_a_concurrency_group_of_its_own() -> None:
 def test_the_full_matrix_runs_nightly_and_where_the_version_rises() -> None:
     """The full matrix's jobs run on the nightly run, scheduled or
     dispatched, and on a pull request or push that raises
-    [project].version, and nowhere else."""
+    [project].version, and nowhere else: not on the push of a release merge
+    whose files its pull request's run tested."""
     for job_id in FULL_MATRIX:
         job = _load(CI)["jobs"][job_id]
         running = {event for event in EVENTS if _runs(job, event)}
@@ -199,7 +204,7 @@ def test_a_failed_cell_files_on_the_scheduled_nightly_and_the_push_run() -> None
     job = _load(CI)["jobs"]["matrix-issue"]
     failed = {"needs.test.result": "failure", "needs.matrix-gate.outputs.failed": '["test (macos-15, 3.11)"]'}
     filing = {event for event in EVENTS if evaluate(str(job["if"]), {**EVENTS[event], **failed})}
-    assert filing == {"push of a merge into main", "push of a release merge into main", "nightly schedule"}, filing
+    assert filing == FILING, filing
 
 
 def test_a_failed_watched_cell_alone_files_where_a_failed_cell_does() -> None:
@@ -210,7 +215,7 @@ def test_a_failed_watched_cell_alone_files_where_a_failed_cell_does() -> None:
     job = _load(CI)["jobs"]["matrix-issue"]
     watched = {"needs.matrix-gate.outputs.watched": '["watch (ubuntu-latest, 3.12)"]'}
     filing = {event for event in EVENTS if evaluate(str(job["if"]), {**EVENTS[event], **watched})}
-    assert filing == {"push of a merge into main", "push of a release merge into main", "nightly schedule"}, filing
+    assert filing == FILING, filing
 
 
 def test_a_cell_that_never_started_on_the_last_attempt_files_where_a_failed_cell_does() -> None:
@@ -222,7 +227,7 @@ def test_a_cell_that_never_started_on_the_last_attempt_files_where_a_failed_cell
     dropped = {"needs.test.result": "abandoned",
                "needs.matrix-gate.outputs.dropped": '["test (macos-15, 3.12)"]'}
     filing = {event for event in EVENTS if evaluate(str(job["if"]), {**EVENTS[event], **dropped})}
-    assert filing == {"push of a merge into main", "push of a release merge into main", "nightly schedule"}, filing
+    assert filing == FILING, filing
 
 
 def test_the_release_trigger_and_gate_are_as_they_were() -> None:
