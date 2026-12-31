@@ -3068,8 +3068,8 @@ class ContractVerifier:
         # fixpoint refuted as it was answered, where that still holds.
         smt.refutations = self._refutations
         # #2158: and let a refutation hold a call's result to a refinement
-        # the solver does not model where the module checks it.
-        smt._checked_result_hook = self._table.checks_result
+        # the solver does not model where a check guards the type.
+        smt._guarded_type_hook = self._table_guards_refinement
         # #1468: and let a generic call's precondition be read off the clone
         # it calls, at its instantiation.  Stateless (reads the typed
         # program), so safe on the warm (shared) smt too.
@@ -5220,7 +5220,7 @@ class ContractVerifier:
             slot_env = slot_env.push(type_name, var)
             refined_param_assumptions.extend(self._declared_type_facts(
                 smt, param_ty, var,
-                checked=self._table.checks_parameter(param_te)))
+                checked=self._table_guards_refinement(param_ty)))
             entry_params.append((z3_name, var))
         # #1928: what a call's guard may omit, being held already: these
         # premises are asserted into the base context below (step 4), and

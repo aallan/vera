@@ -679,6 +679,7 @@ MARKED_FILES = (
     "test_builtin_registry.py",
     "test_bytes_1711.py",
     "test_call_facts_after_obligations_1706.py",
+    "test_callee_body_2158.py",
     "test_check_implies_compile.py",
     "test_clone_decreases_1569.py",
     "test_clone_suffix_1774.py",

@@ -1881,10 +1881,9 @@ class SmtContext:
         # #1468: given a generic callee's info and its call, the info of the
         # clone the call calls (`ContractVerifier._generic_callee_info`).
         self._generic_callee_hook: Callable[[Any, Any], Any] | None = None
-        # #2158: given a call, whether the module checks its result against
-        # the refinement the callee returns
-        # (`ObligationTable.checks_result`).
-        self._checked_result_hook: Callable[[ast.Node], bool] | None = None
+        # #2158: whether a check guards a value of a refined type
+        # (`ObligationTable.refinement_guard`).
+        self._guarded_type_hook: Callable[[Type], bool] | None = None
         # #1858: given a refuted call's callee info (None for a built-in's
         # domain, whose predicate comes already substituted), the
         # precondition checked, the call, its goal, the caller's env at the
@@ -6259,10 +6258,14 @@ class SmtContext:
             # no refutation rests on it (R4; #1470 at a refined return).
             with (self._callee_contract_scope(callee_info, call),
                   self._supposing(promised)):
-                checks = self._checked_result_hook
+                guarded = self._guarded_type_hook
                 facts = self._type_facts(
                     ret_var, callee_info.return_type,
-                    checked=checks is not None and checks(call_node))
+                    # Of the type the callee declares, never of its body: no
+                    # verdict reads a body across the call, and a callee that
+                    # returns no value returns none outside its type (#2158).
+                    checked=guarded is not None
+                    and guarded(callee_info.return_type))
             for fact in facts:
                 take(fact)
             if any(self._mentions_stand_in(fact) for fact in facts):
@@ -6736,14 +6739,14 @@ class SmtContext:
         a weaker fact and not a wrong one.
 
         A predicate over a base outside `MODELLED_BASES` is stated only
-        where the binding of *term* is *checked* against it at run time,
-        which the obligation table says of a parameter and of a call's
-        result (`ObligationTable.checks_parameter`, `checks_result`).  It is
-        stated under a Boolean nothing states (`stated`), as is all that is
-        learned in translating it, so a proof is told nothing by it.  A
-        refutation holds the Boolean true, because the check stops every run
-        in which the predicate is false (#2158, spec §6.4.2).  Where no check
-        stands, a run goes on with such a value and refutes what it refutes.
+        where *term* is *checked*: a parameter or a call's result, declared
+        at a type whose values the program checks
+        (`ObligationTable.refinement_guard`).  It is stated under a Boolean
+        nothing states (`stated`), as is all that is learned in translating
+        it, so a proof is told nothing by it.  A refutation holds the Boolean
+        true, because no run reads such a value with the predicate false
+        (#2158, spec §6.4.2).  A type whose values nothing checks lets one
+        through, and it refutes what it refutes.
         """
         facts = self._base_facts(term, ty)
         chain = naming.refined_type_chain(ty)
