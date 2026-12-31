@@ -360,8 +360,8 @@ class CallsMixin:
             return emit(*call.args, env, call)
         if binding is Binding.CALL:
             return emit(call, env)
-        if binding is Binding.NONE:
-            return emit()
+        if binding is Binding.CONSTANT:
+            return emit(lowering.constant)
         raise AssertionError(f"{call.name}: no argument convention {binding}")
 
     #: The prefix of the names a domain call's evaluated arguments are bound

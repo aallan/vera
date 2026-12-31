@@ -338,16 +338,13 @@ public fn main(@Unit -> @Int)
     ) -> None:
         """The caller-side half of the same gate.
 
-        ``SmtContext._translate_call_with_info`` assumes a refined return's
-        predicate only for the five modelled primitive bases, because an
-        unmodelled one has no substitutable binder and (for ``@Unit``) no
-        runtime guard either — assuming it could add ``false`` and discharge
-        the caller's obligations vacuously.  Substituting the application
-        correctly must not smuggle a base past that gate: here a consumer wants
-        the very predicate the refinement states, and must still be REJECTED,
-        even though the runtime is perfectly happy.  Rejecting a program the
-        runtime accepts is the honest price of a base Z3 cannot model, and it
-        is the outcome that flips if the gate is widened.
+        An unmodelled base's predicate is told to no proof (spec §2.6.4), so
+        the consumer that wants the very predicate the refinement states is
+        not proved: its precondition is checked at the call.  It is not
+        refuted either, since `mk`'s own guard stops every run in which the
+        predicate is false (#2158).  A base smuggled past the gate would
+        flip the status to ``verified``.  A consumer that wants more than
+        the predicate states is refuted.
         """
         source = self._BYTE.replace(
             "public fn main(@Unit -> @Int)\n"
@@ -374,6 +371,22 @@ public fn main(@Unit -> @Int)
             "}\n",
         )
         assert "need_small(mk(7))" in source, source
-        codes = _codes(_verify(source))
-        assert "E501" in codes, codes
+        result = _verify(source)
+        assert _codes(result) == set(), _codes(result)
+        assert "E532" in _warn_codes(result), _warn_codes(result)
+        assert [o.status for o in result.obligations
+                if o.kind == "call_pre"] == ["tier3", "verified"]
         assert _run(source) == 7
+        stricter = source.replace(
+            "requires(byte_to_int(@Byte.0) < 100)\n"
+            "  ensures(true)\n"
+            "  effects(pure)\n"
+            "{\n"
+            "  byte_to_int(@Byte.0)",
+            "requires(byte_to_int(@Byte.0) < 99)\n"
+            "  ensures(true)\n"
+            "  effects(pure)\n"
+            "{\n"
+            "  byte_to_int(@Byte.0)")
+        assert stricter != source
+        assert "E501" in _codes(_verify(stricter))

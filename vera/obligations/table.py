@@ -219,6 +219,12 @@ class Row:
     #: column.  The file is the function's module, which the session adds.
     content_key: tuple[str, str, str, int, int] = ("", "", "", 0, 0)
 
+    @property
+    def emits(self) -> bool:
+        """Whether code generation emits a check for this row: one of its
+        own, not one another row's check answers."""
+        return self.guard.check and self.answered_by is None
+
 
 @dataclass
 class ObligationTable:
@@ -335,7 +341,7 @@ class ObligationTable:
         return {
             id(node) for node in fold.walk(body)
             if id(node) in sites and not any(
-                row.guard.check and row.answered_by is None
+                row.emits
                 for row in self.rows_at(node))}
 
     def is_split(self, decl: ast.FnDecl) -> bool:
