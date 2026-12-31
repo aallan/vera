@@ -980,12 +980,12 @@ json_type(@Json.0)                               -- returns String ("null"/"bool
 Pattern match on `Json` constructors to extract values:
 
 ```vera
-match json_parse("{\"x\":42}") {
+match json_parse("{\"x\":42.7}") {
   Err(@String) -> Err(@String.0),
   Ok(@Json) -> match json_get(@Json.0, "x") {
     None -> Err("missing x"),
     Some(@Json) -> match @Json.0 {
-      JNumber(@Float64) -> Ok(float_to_int(@Float64.0)),
+      JNumber(@Float64) -> Ok(@Float64.0),
       _ -> Err("x is not a number")
     }
   }
@@ -1001,7 +1001,7 @@ For the common case of "unwrap `Option<Json>` and match on a specific constructo
 json_as_string(@Json.0)   -- Option<String>
 json_as_number(@Json.0)   -- Option<Float64>
 json_as_bool(@Json.0)     -- Option<Bool>
-json_as_int(@Json.0)      -- Option<Int>     (truncates; None for f < -2^63 or f >= 2^63)
+json_as_int(@Json.0)      -- Option<Int>     (Some(42) for 42.0; None for 42.7, and outside Int's range)
 json_as_array(@Json.0)    -- Option<Array<Json>>
 json_as_object(@Json.0)   -- Option<Map<String, Json>>
 
@@ -1013,14 +1013,28 @@ json_get_int(@Json.0, "age")       -- Option<Int>
 json_get_array(@Json.0, "tags")    -- Option<Array<Json>>
 ```
 
-The Layer-2 accessors return `None` both when the field is missing AND when the field is present but of the wrong type, which is what most API-consuming code wants. The example above collapses to:
+`json_as_int` gives `Some(n)` exactly when the JSON value is a number equal to the `Int` `n`, and `None` otherwise. It never traps and never converts (no clamp, no truncation, no NaN to 0), so `json_get_int` gives `None` for `{"score": 82.5}`. To drop a fraction, write the conversion: `json_get_number`, then `float_to_int`. `float_to_int` traps on a number outside the range of `Int`, such as `1e30` (spec §9.6.11), so where a document may hold one, test the number or clamp it first. `None` means either that the value is not a number or that no `Int` equals it; to tell these apart, match on the JSON value first. A JSON number is a `Float64`, so an integer above 2^53 in JSON text is rounded when the text is parsed, before `json_as_int` reads it.
+
+The Layer-2 accessors return `None` both when the field is missing AND when the field is present but of the wrong type, which is what most API-consuming code wants. With `json_get_number`, the two-level match above becomes one match. For every document the two give the same `Ok`, or both give an `Err`; the short one has a single message for a missing `x` and for an `x` that is not a number:
+
+```vera
+match json_parse("{\"x\":42.7}") {
+  Err(@String) -> Err(@String.0),
+  Ok(@Json) -> match json_get_number(@Json.0, "x") {
+    Some(@Float64) -> Ok(@Float64.0),
+    None -> Err("x missing or not a number")
+  }
+}
+```
+
+`json_get_int` reads a whole number, so this match gives `Ok(42)`. For `{"x":42.7}` it would give its last `Err`:
 
 ```vera
 match json_parse("{\"x\":42}") {
   Err(@String) -> Err(@String.0),
   Ok(@Json) -> match json_get_int(@Json.0, "x") {
     Some(@Int) -> Ok(@Int.0),
-    None -> Err("x missing or not a number")
+    None -> Err("x missing or not an Int")
   }
 }
 ```
@@ -1336,7 +1350,7 @@ byte_to_int(@Byte.0)              -- returns Int (zero-extension)
 int_to_byte(@Int.0)               -- returns Option<Byte> (None if out of 0..255)
 ```
 
-Vera has no implicit numeric conversions; use these functions to convert between numeric types. `int_to_float` and `byte_to_int` are widening conversions that always succeed (a `@Byte` is `0..255`, always in i64 range). `nat_to_int` widens `@Nat → @Int` as the identity, the same no-op as the implicit `@Nat → @Int` coercion, so it is never needed for widening. `float_to_int` truncates toward zero and traps on NaN/Infinity. `int_to_nat` and `int_to_byte` are checked narrowing conversions that return `Option`; pattern match on the result to handle the failure case. The verifier reads `byte_to_int` and `nat_to_int` as the identity (Tier 1), and knows the value of `int_to_float` and `float_to_int` for a constant argument (Tier 1), except that a `float_to_int` constant with no `Int` result is refused (`E529`, spec §6.4.3); a contract that needs the value for any other argument, or the result of `int_to_nat` or `int_to_byte`, is Tier 3 (runtime).
+Vera has no implicit numeric conversions; use these functions to convert between numeric types. `int_to_float` and `byte_to_int` are widening conversions that always succeed (a `@Byte` is `0..255`, always in i64 range). `nat_to_int` widens `@Nat → @Int` as the identity, the same no-op as the implicit `@Nat → @Int` coercion, so it is never needed for widening. `float_to_int` truncates toward zero and traps on NaN, an infinity, or a value outside the range of `Int`. `int_to_nat` and `int_to_byte` are checked narrowing conversions that return `Option`; pattern match on the result to handle the failure case. The verifier reads `byte_to_int` and `nat_to_int` as the identity (Tier 1), and knows the value of `int_to_float` and `float_to_int` for a constant argument (Tier 1), except that a `float_to_int` constant with no `Int` result is refused (`E529`, spec §6.4.3); a contract that needs the value for any other argument, or the result of `int_to_nat` or `int_to_byte`, is Tier 3 (runtime).
 
 `Byte` is excluded from arithmetic operators (`+`, `-`, `*`, `/`, `%`, unary `-`) at type-check time: `@Byte.0 + @Byte.1` produces `E140`. For byte-level math, convert to `Int` via `byte_to_int`, do the arithmetic in `@Int`, and convert back via `int_to_byte` if needed. Direct `@Byte` arithmetic (with verified underflow + overflow guards) is an open design question, [#564](https://github.com/aallan/vera/issues/564); the convention keeps the verifier's range-checking story focused on `@Nat` (where only underflow can occur).
 
