@@ -43,9 +43,9 @@ ObligationKind = Literal[
     "requires",   # precondition clause (assumed for the body; counted
                   # tier-1 when translatable, per verifier bookkeeping)
     "ensures",    # postcondition clause (checked against the body)
-    "decreases",  # termination measure (one record per clause; the
-                  # per-recursive-call-site checks inside
-                  # _verify_decreases aggregate into this record)
+    "decreases",  # termination measure (one record for the function's one
+                  # clause, `FnDecl.decreases`; the per-recursive-call-site
+                  # checks inside _verify_decreases aggregate into it)
     "nat_sub",    # @Nat - @Nat underflow obligation at one site (#520)
     "nat_bind",   # @Int value narrowing into a @Nat slot at a binding
                   # site — let / call-arg / effect-op-arg / ctor-field /

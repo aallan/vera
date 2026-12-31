@@ -26,8 +26,8 @@ to keep in step.  What is left is checked when a release is cut:
   the release PR.
 - ``--print-release-mode <base>`` prints the release-mode answer alone, as a
   ``release=true`` or ``release=false`` line, and checks nothing: ci.yml's
-  plan job reads it to decide whether the push event a merge produces on
-  ``main`` runs the whole test matrix.
+  plan job reads it to decide whether the change is held to the whole test
+  matrix.
 """
 
 import argparse

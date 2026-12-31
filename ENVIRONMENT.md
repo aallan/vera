@@ -84,7 +84,7 @@ The files a change touches, as paths from the repository root, one per line.  By
 VERA_MATRIX_CHANGED=vera/narrowing.py pytest tests/
 ```
 
-On a pull request CI sets it for the shards and the test matrix from the `plan` job's `git diff --name-only`: the files under `vera/`, the `tests/test_*.py` files and `scripts/mutate_diff.py` that the pull request changes since its merge base.  Without it every matrix runs its sample; `--matrix=full` runs every cell and `--matrix=sample` the sample whatever it says.  Phase: dev / CI (read when pytest collects the suite).  See [TESTING.md](TESTING.md) § Where an instrument runs.
+On a pull request CI sets it for the shards from the `plan` job's `git diff --name-only`: the files under `vera/`, the `tests/test_*.py` files and the scripts a matrix decides on, which that step in `ci.yml` lists, that the pull request changes since its merge base.  Without it every matrix runs its sample; `--matrix=full` runs every cell and `--matrix=sample` the sample whatever it says.  Phase: dev / CI (read when pytest collects the suite).  See [TESTING.md](TESTING.md) § Where an instrument runs.
 
 ## `VERA_Z3_TIMEOUT_MS`
 
@@ -105,6 +105,10 @@ A non-integer or non-positive value is a loud error rather than a silent
 fall back to the default, because a mistyped budget that quietly reverted
 would be indistinguishable from the host-sensitivity this setting exists to
 remove.
+
+When the solver has worked on one obligation for more than two seconds,
+`vera verify` and `vera test` name it in one line on stderr while they wait
+([TOOLCHAIN.md](TOOLCHAIN.md#recipe-verify-contracts)).
 
 **When to use it.**  The budget decides more than how long a run takes.  An
 obligation whose proof lands near it is Tier 1 on a fast machine and Tier 3

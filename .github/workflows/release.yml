@@ -1,10 +1,11 @@
 name: Release
 
 on:
-  # The full test matrix runs after the merge, not on the pull request
-  # (ci.yml, the push event the merge produces on main), so a release
-  # starts when CI's run on the commit completes, and the gate below goes
-  # on only when that run succeeded.
+  # A release starts when CI's push run on the merge commit completes, and
+  # the gate below goes on only when that run succeeded.  Its matrix-gate
+  # holds the commit to the full test matrix: to the release pull request's
+  # run of it where that run tested the same files, and otherwise to the
+  # push run's own (ci.yml, scripts/matrix_gate.py).
   workflow_run:
     workflows: ["CI"]
     types: [completed]

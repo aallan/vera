@@ -137,8 +137,27 @@ Vera verifies in two implemented tiers, at every call site:
 - **Tier 3: runtime fallback.** When Z3 returns `unknown` or times out, the
   contract is compiled as a runtime check that traps on violation with the
   contract text.
-- **Unguarded sites.** The few obligations that have no runtime guard are
-  reported as warnings (`E504`, `E506`, `E543`) and counted in neither tier.
+- **Unguarded obligations.** The few obligations that are neither proved nor
+  guarded are disclosed by a diagnostic and counted in neither tier.
+  [Spec §6.8.1](spec/06-contracts.md#681-obligation-vocabulary) lists the codes.
+  All are warnings but `E538`, which refuses a function whose own premises the
+  solver finds contradictory
+  ([spec §6.8.2](spec/06-contracts.md#682-premise-consistency)).
+
+**A long wait on the solver.** When the solver has worked on one obligation for
+more than two seconds, `vera verify` writes one line to stderr, while it waits:
+
+```text
+still working: the solver has spent 2.0 s on the postcondition of 'cubes' (cubes.vera, line 3, column 3). No action is needed. It can take several questions of up to 10 s each; `--timeout-ms` sets that limit.
+```
+
+Each obligation has at most one such line in a run, and obligations of one kind
+that start at the same line and column count as one. The line is not a
+diagnostic: it has no code, it is not in the `--json` envelope, and it does not
+change the exit code. It is written under `--json`, where stdout still holds the
+envelope alone, and not under `--quiet`. `vera test` writes the same line. For
+its search for test inputs it names no setting, because that limit is fixed at
+5 seconds. For anything else it names `VERA_Z3_TIMEOUT_MS`, which sets the limit.
 
 **Checking the Tier 3 claims against the module.** A `tier3` status claims that
 the compiled module checks the property. `vera verify` compiles the program in

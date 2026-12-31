@@ -535,6 +535,13 @@ obligation whose proof lands near the budget is Tier 1 on a fast host and Tier 3
 a slow one, so raising the budget is what distinguishes a claim that needed more
 time from one the solver can never see through.
 
+When the solver has worked on one obligation for more than two seconds, `vera verify`
+and `vera test` write one line to stderr that names the function, what the solver is
+asked about it, the place, and the budget. An obligation has at most one such line in a
+run. Obligations of one kind that start at the same line and column count as one. The
+line is not a diagnostic: it changes neither stdout, the `--json` envelope nor the exit
+code. `vera verify --quiet` writes no such line.
+
 Tier 1 knows two facts of every array's length: it is non-negative, and it times the bytes the verifier takes one element to hold is below the allocator's request limit (Chapter 12, Section 12.5.2). An array that is not empty lies in one block the allocator handed out, of at least its length times the bytes one element takes. An empty array has length 0, and may have no block at all (Chapter 11, Section 11.12.1). So the bound holds of both. The size the verifier takes is the one its model of the array fixes, which for some arrays is one byte, the smallest size any element takes, and smaller than the element's own (Chapter 9, Section 9.6.1 states the bound and which arrays it is stated with one byte for).
 
 A fully Tier 1-verified program has the strongest guarantee: the contracts hold for all inputs. A program with Tier 3 contracts may fail at runtime if the contracts are violated.
@@ -558,7 +565,7 @@ Every obligation this chapter describes ends in exactly one of the first four st
 |------|-----------------|---------|
 | **proved** | `verified` | Tier 1. Z3 discharged the obligation; it holds for every input. Counted in `tier1_verified`. |
 | **runtime-guarded** | `tier3`, `timeout` | Tier 3. Not proved, but the compiler emitted a guard that traps on violation. Counted in `tier3_runtime`. A call precondition over a binder of a closure, a quantifier's predicate or a handler clause lands here (`E532`, Section 6.4.2), as does one refuted only over a stand-in for a value the verifier cannot translate, in every position. |
-| **unguarded** | `tier3_unguarded` | Neither proved nor guarded. Counted in no tier, and reported as a warning (`E504`, `E506`, `E539`, `E540`, `E543`), or, for `E538`, as an error that refuses the program (§6.8.2). An obligation lands here where its site is one no runtime check can evaluate, and the warning's rationale is that site's reason: a `decreases` on an `Exn` row, an `ensures` on a function that returns a `String` or an `Array`, a refinement over a refinement, and the like. |
+| **unguarded** | `tier3_unguarded` | Neither proved nor guarded. Counted in no tier, and reported as a warning (`E504`, `E506`, `E539`, `E540`, `E543`), or, for `E538`, as an error that refuses the program (§6.8.2). An obligation lands here where its site is one no runtime check can evaluate, and the warning's rationale is that site's reason: a `decreases` on an `Exn` row, an `ensures` on a function that returns a `String` or an `Array`, a refinement over a refinement, and the like. So does one whose proof is not counted, because its function's premises contradict one another (`E538`, `E539`) or are not shown to be satisfiable (`E540`): §6.8.2. |
 | **refuted or unprovable** | `violated` | The obligation did not discharge and the compiler refuses the program. Two ways in: Z3 returned a concrete counterexample, or the goal is false for every value a stand-in for a value the verifier cannot translate could take (Section 6.4.2). Both report `violated`, which is why the diagnostic says a call *may* violate the precondition rather than that it does. A compile error (`E500`, `E501`, `E502`, `E505`, …), counted in no tier. |
 | **assumed** | none | An `assume` statement (Section 6.2.6), not an obligation: the fact is taken on trust rather than discharged, so it reaches no tier. It draws a W003 warning and is counted in the `assumptions` field. It is an unsound escape hatch. |
 | **tested** | none | `vera test` generates inputs from the contracts and runs them through WASM. A distinct activity rather than a tier: it samples inputs, it does not quantify over them. |
