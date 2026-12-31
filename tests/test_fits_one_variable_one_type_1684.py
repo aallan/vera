@@ -4,7 +4,7 @@ it, and a function compiled before its variable had a type fits no other
 
 `CallsMixin._fits` held a call argument to its parameter with each type
 variable the argument's type left open a wildcard, one position at a time
-(`_compatible_modulo_typevars`, #993).  A variable standing at two positions
+(#993).  A variable standing at two positions
 took a different type at each, and a closure whose `T` no argument fixes,
 which code generation compiles at a type of its own, fitted any function
 type: the identity `fn(T -> T)` from `mk(())` fitted

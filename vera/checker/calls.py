@@ -69,7 +69,6 @@ from vera.types import (
     substitute,
     substitute_effect,
     types_equal,
-    never_result,
     unfit_function_value,
     written_effect,
     written_effect_instance,
@@ -107,68 +106,6 @@ def _typevar_names(ty: Type) -> set[str]:
     if isinstance(ty, RefinedType):
         return _typevar_names(ty.base)
     return set()
-
-
-def _compatible_modulo_typevars(
-        a: Type, b: Type, rigid: frozenset[str],
-        parts: PartsAt) -> bool:
-    """Structural compatibility treating UNRESOLVED TypeVars as wildcards
-    (#993), one position at a time.
-
-    Used only by `CallsMixin._fits`, and there only where the join failed
-    at a built-in's type variable a failed substitution lost and nothing
-    else (`JoinOutcome.builtin`, #1688): the join neither fills nor refuses
-    such a variable, so the fit keeps the verdict this rule gave before.
-    Everywhere else the join decides (#1684), which binds each open
-    variable once, where this matches each occurrence on its own.
-    An unresolved var on either side matches anything: there EXISTS an
-    instantiation making the two sides agree, so rejecting would be a
-    false E202 (or E162).  Unresolved means a fresh `T$n`, a `#b`-marked
-    builtin var, or a callee forall var leaked raw from an uninferrable call —
-    everything EXCEPT the enclosing function's own declared forall params
-    (*rigid*, passed by name from `env.type_params`).  A rigid var is NOT
-    a wildcard — inside its own body it is an opaque, already-quantified
-    type, so `Option<T>` passed where `Option<Int>` is required must stay
-    E202 (the body must be valid for EVERY `T`, PR #1009 review); two
-    rigid vars agree only by name.  (A callee var leaked under a
-    same-named enclosing forall is conservatively treated as rigid —
-    the safe direction.)  Concrete structure must still line up —
-    `Option<...>` never matches `Result<...>`, a function's effect row
-    must still be permitted by the parameter's (`<IO>` never satisfies
-    `pure`), and a genuinely concrete leaf mismatch (`Int` vs `String`)
-    is rejected via the subtype fallback.
-    """
-    a = base_type(a)
-    b = base_type(b)
-    if isinstance(a, UnknownType) or isinstance(b, UnknownType):
-        return True
-    if isinstance(a, TypeVar) or isinstance(b, TypeVar):
-        a_rigid = (isinstance(a, TypeVar)
-                   and "$" not in a.name and a.name in rigid)
-        b_rigid = (isinstance(b, TypeVar)
-                   and "$" not in b.name and b.name in rigid)
-        if isinstance(a, TypeVar) and not a_rigid:
-            return True
-        if isinstance(b, TypeVar) and not b_rigid:
-            return True
-        # Every TypeVar side is rigid here: only the same var matches.
-        return (isinstance(a, TypeVar) and isinstance(b, TypeVar)
-                and a.name == b.name)
-    if isinstance(a, AdtType) and isinstance(b, AdtType):
-        return (a.name == b.name
-                and len(a.type_args) == len(b.type_args)
-                and all(_compatible_modulo_typevars(x, y, rigid, parts)
-                        for x, y in zip(a.type_args, b.type_args)))
-    if isinstance(a, FunctionType) and isinstance(b, FunctionType):
-        return (len(a.params) == len(b.params)
-                and all(_compatible_modulo_typevars(x, y, rigid, parts)
-                        for x, y in zip(a.params, b.params))
-                and _compatible_modulo_typevars(
-                    a.return_type, b.return_type, rigid, parts)
-                and is_effect_subtype(a.effect, b.effect))
-    # Leaves (primitives): the instantiation direction is unknown, so
-    # accept a subtype relationship either way (Nat vs Int).
-    return is_subtype(a, b, parts) or is_subtype(b, a, parts)
 
 
 def _behaviour_params(
@@ -400,12 +337,16 @@ class _Join:
     and one that disagrees is a conflict.  A variable that is not open
     matches only itself.  The checker's unknown (`?`, an empty literal's
     element type) has no name: it is filled where it stands, except
-    inside a function type, where it is kept."""
+    inside a function type, where it is kept.  With *past_lost* a built-in's
+    lost variable (`_lost_builtin_var`) takes the other side's type where it
+    stands too, so that the rest of the pair is joined as it is anywhere
+    else (#1909)."""
 
     def __init__(self, rigid: frozenset[str],
                  data_types: typing.Mapping[str, AdtInfo],
-                 parts: PartsAt) -> None:
+                 parts: PartsAt, *, past_lost: bool = False) -> None:
         self.rigid = rigid
+        self.past_lost = past_lost
         self.data_types = data_types
         self.parts = parts
         self.kept: tuple[frozenset[str], frozenset[str]] = (
@@ -530,9 +471,12 @@ class _Join:
             if (isinstance(a_base, TypeVar) and isinstance(b_base, TypeVar)
                     and a_base.name == b_base.name):
                 return b
-            self.builtin = any(
+            lost_a, lost_b = (
                 isinstance(t, TypeVar) and _lost_builtin_var(t.name)
                 for t in (a_base, b_base))
+            if self.past_lost and (lost_a or lost_b):
+                return b if lost_a else a
+            self.builtin = lost_a or lost_b
             for side, (var, other) in enumerate(((a_base, b), (b_base, a))):
                 if (self.failure is None and isinstance(var, TypeVar)
                         and var.name in self.behaviour[side]
@@ -709,32 +653,28 @@ class CallsMixin:
             return False
         return self._holds_at(ty, target)
 
-    def _branches_agree(self, ty: Type, other: Type) -> bool:
-        """Whether two branches of an `if` or two arms of a `match`, one of
-        which the join leaves alone at a built-in's type variable a failed
-        substitution lost (#1688), may be given the other's type: a
-        symmetric question, of two values side by side, not of a value
-        flowing to a type, so it keeps the reading it had, each variable a
-        wildcard one position at a time (`_compatible_modulo_typevars`),
-        with no function value fitting only by a narrowing (#1885).  The arm
-        whose type is not taken is held to the one that is (`_value_join`),
-        which refuses it where its own result is `Never`; here the type
-        taken, *other*, is refused where its result is the `Never` and the
-        other arm's has a value (#1909)."""
-        if never_result(other, ty, self.env.parts_at) is not None:
-            return False
-        if is_subtype(ty, other, self.env.parts_at):  # pragma: no mutate — unreached as taken: both callers ask where the join failed at a lost variable, which no subtype holds (0 of 28 calls)
-            return True  # pragma: no mutate — unreached, as above
-        if not (contains_typevar(ty) or contains_typevar(other)):  # pragma: no mutate — unreached as taken: a lost variable is a type variable (0 of 28 calls without one)
-            return False  # pragma: no mutate — unreached, as above
-        outcome = self._join_parts(ty, other)
-        if outcome.joined is not None:
-            return unfit_function_value(ty, other, self.env.parts_at) is None  # pragma: no mutate — unreached: both callers ask only where this join failed, and it is asked again of the same pair (0 of 28 calls joined)
-        return (outcome.builtin
-                and _compatible_modulo_typevars(
-                    ty, other, frozenset(self.env.type_params),
-                    self.env.parts_at)
-                and unfit_function_value(ty, other, self.env.parts_at) is None)
+    def _join_past_lost(self, ty: Type, onto: Type, *,
+                        settled: bool = False) -> Type | None:
+        """The join of two arms (`_join_parts`) that stops only at a
+        built-in's type variable a failed substitution lost (#1688), that
+        variable taking the other arm's type where it stands; None where
+        there is none.
+
+        The variable is a leaf and nothing more: what the join gives is
+        still held to both arms by the one judgement of a fit
+        (`_holds_at`), which reads the variable as unknown (`_read_open`)
+        and asks everything else as it asks it anywhere (#1909).
+
+        Where *ty* does not fit *onto*, two pairs have none, though the same
+        arms with the type written out may: where a function value misfits
+        by a narrowing, and where *onto* is *settled*, the join of an array
+        literal's closed elements."""
+        joined = self._join_parts(ty, onto, past_lost=True).joined
+        if not self._holds_at(ty, onto) and (
+                settled or unfit_function_value(
+                    ty, onto, self.env.parts_at) is not None):
+            return None
+        return joined
 
     def _read_open(self, ty: Type) -> Type:
         """*ty* as `is_subtype` judges it where it binds or flows (#1896):
@@ -742,7 +682,11 @@ class CallsMixin:
         behaviour depends on it, the enclosing function's own kept rigid,
         and a function type or a data type's behaviour position
         (`_behaviour_params`, the positions `_Join._kept` keeps) kept
-        whole."""
+        whole.  A type with no variable is read as it stands, before
+        `_behaviour_params` is asked, whose cost grows with every path
+        through a chain of declarations."""
+        if not contains_typevar(ty):
+            return ty
         data_types = self.env.data_types
         return read_open_as_unknown(
             ty, self.env.type_params,
@@ -869,10 +813,12 @@ class CallsMixin:
         itself comes back where *ty* fills nothing."""
         return self._join_parts(ty, onto).joined
 
-    def _join_parts(self, ty: Type, onto: Type) -> JoinOutcome:
-        """`_join`, with why it failed where it did (`JoinOutcome`)."""
+    def _join_parts(self, ty: Type, onto: Type, *,
+                    past_lost: bool = False) -> JoinOutcome:
+        """`_join`, with why it failed where it did (`JoinOutcome`), past a
+        built-in's lost variable with *past_lost* (`_join_past_lost`)."""
         walk = _Join(frozenset(self.env.type_params), self.env.data_types,
-                     self.env.parts_at)
+                     self.env.parts_at, past_lost=past_lost)
         joined = walk.join(ty, onto)
         if joined is not None:
             # The walk settles each part by itself, and a data type or a
@@ -3267,8 +3213,8 @@ class CallsMixin:
             if (not is_subtype(arg_ty, field_ty, self.env.parts_at)
                     and not self._refuse_unfit_function_value(
                         expr.args[i], arg_ty, field_ty,
-                        f"field {i} of '{expr.name}'",
-                        f"declare field {i} of '{expr.name}' at")):
+                        *self._field_source(ci, i, arg_ty, mapping,
+                                            expected))):
                 self._error(
                     expr.args[i],
                     f"Constructor '{expr.name}' field {i} has type "
@@ -3286,6 +3232,30 @@ class CallsMixin:
 
         return self._ctor_result_type(ci, arg_types, expected=expected,
                                       args=expr.args)
+
+    def _field_source(
+        self, ci: ConstructorInfo, i: int, arg_ty: Type,
+        mapping: dict[str, Type], expected: Type | None,
+    ) -> tuple[str, str]:
+        """What gives field *i* of a call of *ci* its type and what the
+        fix changes, for E190.  Where the argument fits the field at the
+        type *expected* of the call, the call's other arguments gave it
+        another (*mapping*, spec §5.9), and they are what the fix changes."""
+        field = f"field {i} of '{ci.name}'"
+        params = ci.parent_type_params or ()
+        if (isinstance(expected, AdtType) and expected.name == ci.parent_type
+                and ci.field_types is not None
+                and is_subtype(arg_ty, substitute(
+                    ci.field_types[i], dict(zip(params, expected.type_args))),
+                    self.env.parts_at)):
+            made = substitute(AdtType(
+                ci.parent_type, tuple(TypeVar(p) for p in params)), mapping)
+            return (f"{field}, in a call its other arguments give the type "
+                    f"{self._shown(made)},",
+                    f"build the call's other arguments for "
+                    f"`{self._shown(expected)}`, the type asked of "
+                    f"the call, which makes {field}")
+        return field, f"declare {field} at"
 
     def _register_arm_pattern_reads(
         self, scrutinee: ast.Expr, pattern: ast.Pattern,

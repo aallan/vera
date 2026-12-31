@@ -33,6 +33,7 @@ pytestmark = pytest.mark.matrix(decides=[
 
 UNORDERED = [("int", "int"), ("never", "int"), ("never", "string"),
              ("int", "nat"), ("int", "pos"), ("nat", "pos"),
+             ("big", "pos"),
              ("string", "int"), ("future_never", "future_int")]
 PAIRS = [p for a, b in UNORDERED for p in dict.fromkeys([(a, b), (b, a)])]
 
@@ -367,3 +368,28 @@ def test_repro_a_parameter_is_held_through_types_declared_in_any_order(
             "match if @Bool.0 then { @H<Int>.0 } else { @H<Nat>.0 } "
             "{ H(_) -> 3 }")
         assert codes(source) == [], source
+
+
+def test_a_parameter_a_later_constructor_holds_is_held() -> None:
+    """The first constructor of each holds nothing.  A parameter taken for
+    one no field holds would be compared bare as well, and an `Int` is no
+    `Never`."""
+    source = ("private data H<T> { Z, H(fn(T -> Int) effects(pure)) }\n\n"
+              + fn("fn use(@H<Never> -> @Int)", "1")
+              + fn("fn main(@H<Int> -> @Int)", "use(@H<Int>.0)",
+                   vis="public"))
+    assert codes(source) == [], source
+
+
+@pytest.mark.parametrize(("one", "two"), [("Int", "Nat"), ("Nat", "Int")])
+@pytest.mark.parametrize("fields", [
+    "fn(A -> Int) effects(pure), B", "B, fn(A -> Int) effects(pure)"])
+def test_each_argument_turns_a_join_by_itself(
+        fields: str, one: str, two: str) -> None:
+    """A type that accepts one argument and holds the other: the join is a
+    `D<Nat, Int>`, whichever arm is first."""
+    source = f"private data D<A, B> {{ D({fields}) }}\n\n" + fn(
+        f"fn f(@Bool, @D<{one}, Int>, @D<{two}, Int> -> @Int)",
+        f"match if @Bool.0 then {{ @D<{one}, Int>.0 }} else "
+        f"{{ @D<{two}, Int>.0 }} {{ D(_, _) -> 3 }}")
+    assert codes(source) == [], source

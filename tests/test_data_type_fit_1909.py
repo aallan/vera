@@ -43,22 +43,24 @@ ARGUMENTS: dict[str, tuple[str, str, str]] = {
     "int": ("Int", "41", "{X}"),
     "nat": ("Nat", "44", "{X}"),
     "pos": ("Pos", "43", "{X}"),
+    "big": ("Big", "46", "{X}"),
     "string": ("String", '"four"', "string_length({X})"),
     "future_never": ("Future<Never>", f"async({STOP})", "await({X})"),
     "future_int": ("Future<Int>", "async(41)", "await({X})"),
 }
-AS_INT = {"int": 41, "nat": 44, "pos": 43, "string": 4, "future_int": 41}
+AS_INT = {"int": 41, "nat": 44, "pos": 43, "big": 46, "string": 4, "future_int": 41}
 
 #: Built at the first, used at the second.
 PAIRS = [
     ("never", "int"), ("never", "string"), ("never", "never"),
     ("int", "never"), ("int", "int"), ("int", "pos"), ("int", "nat"),
     ("pos", "int"), ("nat", "int"), ("pos", "pos"), ("string", "int"),
+    ("pos", "big"), ("big", "pos"),
     ("future_never", "future_int"), ("future_int", "future_never"),
     ("future_int", "future_int"),
 ]
 
-NUMBERS = {"int", "nat", "pos"}
+NUMBERS = {"int", "nat", "pos", "big"}
 FORMAL = {("nat", "int"), ("pos", "int"), ("future_never", "future_int")}
 
 
@@ -146,6 +148,11 @@ HOLDERS: dict[str, Holder] = {
     "nested_parameter": Holder(
         "parameter", _SINK + "private data H<T> { H(I<T>) }",
         f"H(I({_TAKES}))", f"H(I(@PB)) -> {_HAND}", gives=47),
+    "parameter_in_an_option": Holder(
+        "parameter",
+        "private data H<T> { H(Option<fn(T -> Int) effects(pure)>) }",
+        f"H(Some({_TAKES}))", f"H(Some(@PB)) -> {_HAND}, H(None) -> 5",
+        gives=47),
     "two_deep": Holder(
         "result", _BOX + "private data H<T> { H(Option<Array<I<T>>>) }",
         f"H(Some([I({_CALLED})]))",
@@ -169,6 +176,10 @@ HOLDERS: dict[str, Holder] = {
         "result", "private data H<T> { Z, H(H<T>, fn(Int -> T) "
         "effects(pure)) }",
         f"H(Z, {_CALLED})", f"H(_, @RB) -> {_APPLY}, Z -> 5"),
+    "recursive_parameter": Holder(
+        "parameter", "private data H<T> { Z, H(H<T>, fn(T -> Int) "
+        "effects(pure)) }",
+        f"H(Z, {_TAKES})", f"H(_, @PB) -> {_HAND}, Z -> 5", gives=47),
     "mutually_recursive": Holder(
         "result", "private data I<T> { I(Option<H<T>>, fn(Int -> T) "
         "effects(pure)) }\nprivate data H<T> { H(I<T>) }",
@@ -268,6 +279,7 @@ def declared(name: str, b: str, *made: str) -> str:
     built at each of *made* names."""
     written = ARGUMENTS[b][0]
     return ("type Pos = { @Int | @Int.0 > 0 };\n"
+            "type Big = { @Int | @Int.0 > 9 };\n"
             f"type RB = fn(Int -> {written}) effects(pure);\n"
             f"type PB = fn({written} -> Int) effects(pure);\n"
             "type QB = { @PB | true };\n"
@@ -341,6 +353,10 @@ def test_every_position(name: str, a: str, b: str, flow: str) -> None:
         # A closure written where `H<B>` is expected: the constructor's own
         # argument may be what is refused, in the words it has for that.
         wanted = "other"
+    elif (name, a, b, flow) == ("recursive_parameter", "int", "pos", "built"):
+        # The closure makes the call an `H<Int>`, and its `Z` was read at the
+        # `H<Pos>` asked for (#1952): the pair fits, and this call does not.
+        wanted = "E190"
     found = codes(source)
     if wanted != "fits":
         assert found, source
@@ -621,8 +637,9 @@ def _applied(source: str, old: str, new: str, holder: str, at: str) -> None:
     """*source* is refused, its fix says to write *at* for *holder*, and
     the closure rewritten *old* to *new* with that clears it."""
     (refused,) = pipeline.check(source).errors
-    assert (f"Where the program writes the type of the value that holds it, "
-            f"`{holder}`, write `{at}`.") in refused.fix, refused.fix
+    assert (f"Where the program writes a type for the value that holds it, "
+            f"`{holder}` here, or for an arm or an element that value comes "
+            f"from, write `{at}`.") in refused.fix, refused.fix
     assert codes(source.replace(old, new)) != []
     fixed = source.replace(old, new).replace(
         holder.replace("{ @Int | @Int.0 > 0 }", "Pos"), at)
@@ -773,7 +790,8 @@ def test_repro_every_form_of_the_fix_names_the_holder_and_clears_it() -> None:
                   + fn(f"fn f(@H<{of}> -> @Int)", f"use(@H<{of}>.0)"))
         (refused,) = pipeline.check(source).errors
         assert refused.error_code == code, source
-        assert (f"holds it, `H<{of}>`, write `H<{at}>`.") in refused.fix, (
+        assert (f"holds it, `H<{of}>` here, or for an arm or an element "
+                f"that value comes from, write `H<{at}>`.") in refused.fix, (
             field, refused.fix)
         assert codes(source.replace(f"H<{of}>", f"H<{at}>")) == [], source
 
@@ -788,6 +806,7 @@ def test_repro_the_fix_names_the_holder_of_a_function_s_function() -> None:
     (refused,) = pipeline.check(source).errors
     assert refused.error_code == "E190"
     assert "return a closure of that type" in refused.fix
-    assert "holds it, `H<fn(Int -> Int) effects(pure)>`, write `H<{" in (
+    assert ("holds it, `H<fn(Int -> Int) effects(pure)>` here, or for an arm "
+            "or an element that value comes from, write `H<{") in (
         refused.fix), refused.fix
     assert codes(source.replace("H<Op>", "H<Same>")) == []

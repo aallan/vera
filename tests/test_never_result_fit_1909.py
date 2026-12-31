@@ -388,7 +388,7 @@ def test_repro_a_join_read_at_either_type(
 def test_repro_arms_beside_a_lost_variable(
         form: str, never_first: bool) -> None:
     """Where a built-in's variable is lost (#1688) the arms are compared
-    part by part (`_branches_agree`), and neither order holds the two."""
+    by the one walk (`_join_past_lost`), and neither order holds the two."""
     pair = ["fn(@Int -> @Never) effects(pure) { nothing(())[@Int.0] }",
             "fn(@Int -> @Int) effects(pure) { 2 }"]
     if not never_first:

@@ -736,7 +736,7 @@ def test_a_clause_parameter_at_an_undeclared_type_binds_the_operation_s(
 
 def test_a_match_arm_beside_a_lost_variable_is_judged_both_ways_round(
         ) -> None:
-    """`_branches_agree` asks of two arms side by side, the earlier arm's
+    """`_join_past_lost` joins two arms side by side, the earlier arm's
     holding a built-in's lost variable (#1688): a function value narrower
     than its neighbour's in either arm draws E302 there, not a join at the
     later arm's type.  The refused `match` is typed `Unknown`, which the
@@ -826,7 +826,7 @@ def test_the_open_variable_fix_writes_a_let_only_where_one_type_fixes_it(
 #: A function value in each arm beside a built-in's lost variable (#1688):
 #: (the first arm's, the second's) -> whether the arms are refused (E301 at
 #: an `if` whose branches lose two variables, E302 at a `match` whose first
-#: arm loses one).  `_branches_agree` asks the symmetric question: a
+#: arm loses one).  `_join_past_lost` answers for both arms: a
 #: narrower parameter, or a row the first arm's type would drop, either way.
 _SIBLING_FNS = {
     "nat": "fn(@Nat -> @Int) effects(pure) { 1 }",
@@ -1069,8 +1069,8 @@ def _clause_over(op_ty: str, written: str) -> str:
 _E190_CLAUSE_DESCRIPTION = (
     "A function value of type fn(Int -> Int) effects(pure) is used where the "
     "parameter of the 'throw' clause gives it the type fn(Int -> Nat) "
-    "effects(pure): its result is declared `Int`, and that type promises "
-    "`Nat`, which a result declared `Int` does not guarantee.")
+    "effects(pure): its result is `Int`, and that type promises "
+    "`Nat`, which a result of `Int` does not guarantee.")
 #: The parameter is the one rewrite: the value is the operation's, at the
 #: handled effect's type, which no rewrite of a closure changes.
 _E190_CLAUSE_FIX = (

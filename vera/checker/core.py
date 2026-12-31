@@ -28,7 +28,7 @@ from typing import TYPE_CHECKING, NamedTuple
 if TYPE_CHECKING:
     from vera.resolver import ResolvedModule
 
-from vera import ast, naming
+from vera import ast, fold, naming
 from vera.formatter import format_expr_canonical
 from vera.binding import Binding, DeclId, display_type_names
 from vera.callgraph import CallGraph
@@ -36,12 +36,14 @@ from vera.errors import (
     Diagnostic,
     attach_partial_diagnostics,
     locate_at,
+    span_text,
 )
 from vera.lowering import ability_lowerable
 from vera.naming import AliasEnv
 from vera.registration import NamespaceAliases, where_helper_parents
 from vera.environment import (
     AdtInfo,
+    ConstructorInfo,
     FunctionInfo,
     TypeEnv,
 )
@@ -993,6 +995,9 @@ class TypeChecker(
                 and not contains_typevar(position_ty)
                 and not fits_narrowing_aside(value_ty, position_ty, self.env.parts_at)):
             return False
+        if self._refuse_call_instance(node, value_ty, position_ty, found,
+                                      gave):
+            return True
         i = found.index
         if i is None:
             value_part, position_part = (found.value.return_type,
@@ -1038,10 +1043,11 @@ class TypeChecker(
         wrap = (f"  Or wrap the value in a closure of the position's type, "
                 f"where the narrowing is a value's: `{wrapper}`."
                 if wrapper is not None else "")
-        held = self._holder_rewrite(value_ty, position_ty)
+        held = (self._holder_rewrite(value_ty, position_ty)
+                + self._holder_argument(value_ty, position_ty))
         if i is None:
-            told = (f"its result is declared `{vp}`, and that type promises "
-                    f"`{pp}`, which a result declared `{vp}` does not "
+            told = (f"its result is `{vp}`, and that type promises "
+                    f"`{pp}`, which a result of `{vp}` does not "
                     f"guarantee.")
             if function_part:
                 fix = (f"Declare the closure's result at `{pp}`, the type "
@@ -1057,7 +1063,7 @@ class TypeChecker(
                        f"{held}"
                        f"  Or {other}.")
         else:
-            told = (f"its parameter {i} is declared `{vp}`, and that type "
+            told = (f"its parameter {i} is `{vp}`, and that type "
                     f"hands it any `{pp}`, not only a `{vp}`.")
             # Every parameter of the pair the position narrows, and its
             # result where that is wider, each at the position's type.
@@ -1134,15 +1140,138 @@ class TypeChecker(
     def _holder_rewrite(self, value_ty: Type, position_ty: Type) -> str:
         """What else a program changes where a data type *value_ty* holds
         the function a fix rewrites: every place that writes that
-        type, which the rewritten function no longer fits.  Nothing where no
+        type, which the rewritten function no longer fits, or the type of an
+        arm or an element whose join it is.  Nothing where no
         data type holds it, or where *position_ty* leaves a variable open,
         which no program writes."""
         if (not isinstance(base_type(value_ty), AdtType)
                 or self._leaves_open(position_ty)):
             return ""
-        return (f"  Where the program writes the type of the value that "
-                f"holds it, `{self._shown(value_ty)}`, write "
+        return (f"  Where the program writes a type for the value that "
+                f"holds it, `{self._shown(value_ty)}` here, or for an arm or "
+                f"an element that value comes from, write "
                 f"`{self._shown(position_ty)}`.")
+
+    def _holder_argument(self, value_ty: Type, position_ty: Type) -> str:
+        """What else a program changes where the data type of
+        :meth:`_holder_rewrite` holds a value of the argument the rewrite
+        changes beside the function: a constructor call takes its type from
+        that value, so the value is bound at the new type first
+        (:meth:`_refuse_call_instance`).  Nothing where the holder's own
+        type, turned round, fits: it then holds functions alone."""
+        value, position = base_type(value_ty), base_type(position_ty)
+        if (not isinstance(value, AdtType) or self._leaves_open(position_ty)
+                or is_formal_subtype(position, value, self.env.parts_at)):
+            return ""
+        return (f"  Where a constructor call builds that value from an "
+                f"argument that makes it `{self._shown(value_ty)}`, bind the "
+                f"argument with a `let` first, at the type "
+                f"`{self._shown(position_ty)}` holds there.")
+
+    def _refuse_call_instance(
+        self, node: ast.Expr | ast.Pattern | ast.TypeExpr, value_ty: Type,
+        position_ty: Type, found: UnfitFunctionValue, gave: str,
+    ) -> bool:
+        """E190 where the function's own type fits *position_ty* and the
+        type of the constructor call that holds it does not: the call has
+        the type another of its arguments gives it (spec §5.9), as
+        `Pair(@Nat.0, fn(@Int -> @Int) ...)` is a `Pair<Nat>`.  Said of the
+        call, whose argument is what the fix changes; True where it
+        reported."""
+        if isinstance(node, ast.TypeExpr):
+            return False
+        within: ast.Expr | None
+        if isinstance(node, ast.Pattern):
+            within = (self._match_scrutinee[0]
+                      if self._match_scrutinee is not None else None)
+        else:
+            within = node
+        types = self.node_semantic_types or {}
+        for call in fold.walk(within) if within is not None else ():
+            if not isinstance(call, ast.ConstructorCall):
+                continue
+            info = self.env.lookup_constructor(call.name)
+            made = types.get(call.node_id or -1)
+            if (info is None or not info.field_types
+                    or not isinstance(made, AdtType)):
+                continue
+            has = dict(zip(info.parent_type_params or (), made.type_args))
+            for wants in self._instances_met(
+                    info, made, value_ty, position_ty, found):
+                fields = [(arg, types.get(arg.node_id or -1),
+                           substitute(ty, has), substitute(ty, wants))
+                          for arg, ty in zip(call.args, info.field_types)]
+                own = next((ty for _, ty, held, wanted in fields
+                            if ty is not None and holds_function(held)
+                            and unfit_function_value(
+                                held, wanted, self.env.parts_at) is not None
+                            and is_subtype(ty, wanted, self.env.parts_at)),
+                           None)
+                other = next(((arg, held, wanted)
+                              for arg, _, held, wanted in fields
+                              if not holds_function(held) and held != wanted
+                              and is_subtype(held, wanted, self.env.parts_at)
+                              and self._writes_as(wanted) is not None), None)
+                if own is None or other is None:
+                    continue
+                arg, held, wanted = other
+                text = span_text(self.source, arg.span)
+                if text is None:
+                    text = format_expr_canonical(arg)
+                self._error(
+                    node,
+                    f"The constructor call that holds a function value of "
+                    f"type {self._shown(own)} has type "
+                    f"{self._shown(made)}: its argument `{text}` has "
+                    f"type {self._shown(held)}, which gives the call that "
+                    f"type, so the function is held as a "
+                    f"{self._shown(found.value)}.  Where it is used, {gave} "
+                    f"gives it the type {self._shown(found.position)}, and "
+                    f"the one does not fit the other.",
+                    rationale=(
+                        "A constructor call takes its type from its "
+                        "arguments, not from where its value goes.  A "
+                        "function type is contravariant in its parameters "
+                        "and covariant in its result (spec §2.8 rule 5), "
+                        "so a function held at one type is not taken at "
+                        "one that hands it more values or promises a "
+                        "narrower result."),
+                    fix=(f"Bind the argument at `{self._shown(wanted)}` "
+                         f"before the call, `let @{self._shown(wanted)} = "
+                         f"{text};`, and pass the slot it binds in place of "
+                         f"`{text}`.  The binding renumbers the slots of its "
+                         f"type that the rest of the block reads."),
+                    spec_ref='Chapter 2, Section 2.8 "Subtyping Rules"',
+                    error_code="E190",
+                )
+                return True
+        return False
+
+    def _instances_met(
+        self, info: ConstructorInfo, made: AdtType, value_ty: Type,
+        position_ty: Type, found: UnfitFunctionValue,
+    ) -> Iterator[dict[str, Type]]:
+        """The type arguments the constructor *info*'s data type is wanted
+        at, where a call of it of type *made* stands in a pair of types: at
+        each place *value_ty* holds *made*, what *position_ty* has there,
+        and, where the pair is the function's own, what gives the field
+        that holds it the position's type."""
+        params = info.parent_type_params or ()
+        pairs = [(value_ty, position_ty)]
+        while pairs:
+            a, b = map(base_type, pairs.pop())
+            if not (isinstance(a, AdtType) and isinstance(b, AdtType)
+                    and a.name == b.name):
+                continue
+            if a == made:
+                yield dict(zip(params, b.type_args))
+            pairs.extend(zip(a.type_args, b.type_args))
+        if isinstance(base_type(value_ty), FunctionType):
+            for ty in info.field_types or ():
+                if isinstance(base_type(ty), FunctionType):
+                    met: dict[str, Type] = {}
+                    self._unify_for_inference(ty, found.position, met)
+                    yield {**dict(zip(params, made.type_args)), **met}
 
     def _refuse_never_result(
         self, node: ast.Expr | ast.Pattern | ast.TypeExpr, value_ty: Type,

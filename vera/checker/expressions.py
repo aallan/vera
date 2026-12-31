@@ -2096,7 +2096,7 @@ class ExpressionsMixin:
             # An open element is filled from a join that closes, as an
             # open arm first in a `match` is from the arms after it.
             fill = k >= len(closed) and self._closes(joined)
-            step = (self._join_step(ty, joined) if fill
+            step = (self._join_step(ty, joined, settled=True) if fill
                     else self._join_step(joined, ty))
             if step is not None:
                 joined = step

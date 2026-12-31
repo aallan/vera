@@ -563,7 +563,7 @@ class ControlFlowMixin:
         (`_judge_element`)."""
         shared = _shared_facts(joined, arms, self.env.parts_at)
         for expr, ty in arms if report else ():
-            if (expr is None or is_subtype(ty, shared, self.env.parts_at)
+            if (expr is None or self._holds_at(ty, shared)
                     or (expected is not None
                         and not contains_unknown(expected)
                         and is_subtype(ty, expected, self.env.parts_at))):
@@ -575,6 +575,20 @@ class ControlFlowMixin:
                     own_error=False,  # pragma: no mutate — equivalent: a join that forms has every arm fitting its shared type with narrowings aside; False so an arm is never accepted for want of an error of its own
             ):
                 break
+            # An arm no E190 or E193 explains is refused all the same: a
+            # value is never given a type it does not fit (#1909).
+            self._error(
+                node,
+                f"This value has type {pretty_inferred_type(ty)}, which "
+                f"does not fit {pretty_inferred_type(shared)}, the type it "
+                f"and its sibling arms have together.",
+                rationale="A join has one type, which every one of its "
+                          "arms fits.",
+                fix=self._arm_fix(shared),
+                spec_ref='Chapter 4, Section 4.8 "Conditional Expressions"',
+                error_code="E302",
+            )
+            return UnknownType()
         return shared
 
     def _complete_arms(self, arms: list[tuple[ast.Expr, Type]],
@@ -653,7 +667,8 @@ class ControlFlowMixin:
             merged = ty
         return merged
 
-    def _join_step(self, onto: Type, ty: Type) -> Type | None:
+    def _join_step(self, onto: Type, ty: Type, *,
+                   settled: bool = False) -> Type | None:
         """The structure of a value join of a value of type *ty* with what
         the values before it give, *onto*: a `match`'s arms (spec §4.9) and
         an array literal's elements with nothing expected of the literal
@@ -664,19 +679,17 @@ class ControlFlowMixin:
         leaves unknown given by them; otherwise it is theirs, with each
         position they leave open given by this value (`_join_either`).
         The facts the join states are `_value_join`'s, read over every
-        value at once."""
+        value at once.  *settled* is `_join_past_lost`'s."""
         if isinstance(onto, UnknownType) or yields_no_value(onto):
             return ty
         if isinstance(ty, UnknownType) or yields_no_value(ty):
             return onto
         if contains_typevar(onto) and not contains_typevar(ty):
             outcome = self._join_parts(onto, ty)
-            if (outcome.joined is None and outcome.builtin
-                    and self._branches_agree(onto, ty)):
-                # A built-in's type variable the join leaves alone (one a
-                # failed substitution left, #1688): this value's type, as
-                # an arm after an open arm always gave.
-                return ty
+            if outcome.joined is None and outcome.builtin:
+                # The join stops at a built-in's type variable a failed
+                # substitution lost (#1688), and at nothing else.
+                return self._join_past_lost(onto, ty, settled=settled)
             return outcome.joined
         return self._join_either(ty, onto)
 
@@ -745,11 +758,10 @@ class ControlFlowMixin:
         else:
             outcome = self._join_parts(else_ty, then_ty)
             joined = outcome.joined or self._join(then_ty, else_ty)
-            if (joined is None and outcome.builtin
-                    and self._branches_agree(else_ty, then_ty)):
-                # A built-in's type variable the join leaves alone: the
-                # then branch, as two open branches always gave.
-                joined = then_ty
+            if joined is None and outcome.builtin:
+                # The join stops at a built-in's type variable a failed
+                # substitution lost (#1688), and at nothing else.
+                joined = self._join_past_lost(else_ty, then_ty)
         if joined is not None:
             self._complete_arms([(expr.then_branch, then_ty),
                                  (expr.else_branch, else_ty)], joined)
