@@ -314,9 +314,11 @@ def test_a_clauses_check_reads_what_held_at_its_operation(
     stopped = _stopped_at_the_check(wrong, spec, spec.bad)
     # The fact stops the wrong run first wherever it is learned first.
     assert stopped == (where in ("body_after", "nowhere"))
-    # The valid run ends: a run that stopped anywhere, at its
-    # postcondition included, would not be one the check let through.
-    assert pipeline.run(right, "f", [1, 2], file=FILE).trap is None
+    # The valid run ends with its value: a run that stopped anywhere, at
+    # its postcondition included, or a program that did not compile,
+    # would not be one the check let through.
+    ran = pipeline.run(right, "f", [1, 2], file=FILE)
+    assert ran.ok and ran.value == 7, ran
     assert not (stopped and status == "verified")
     assert (status == "verified") == _proved(handler, reads, where), status
     if handler != "exn" and where.startswith("body"):
@@ -363,9 +365,11 @@ def test_a_clauses_fact_proves_no_check_outside_it(
     # Where the clause runs first its promise stops the wrong run, and a
     # body that throws never reaches the check after the operation.
     assert stopped == (place == "body_before" or performs == "not_performed")
-    # The valid run ends: a run that stopped anywhere, at its
-    # postcondition included, would not be one the check let through.
-    assert pipeline.run(right, "f", [1, 2], file=FILE).trap is None
+    # The valid run ends with its value: a run that stopped anywhere, at
+    # its postcondition included, or a program that did not compile,
+    # would not be one the check let through.
+    ran = pipeline.run(right, "f", [1, 2], file=FILE)
+    assert ran.ok and ran.value == 7, ran
     assert _status(wrong, spec.kind) != "verified"
 
 
