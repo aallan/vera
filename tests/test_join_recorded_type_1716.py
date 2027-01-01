@@ -849,7 +849,7 @@ def _doc_blocks() -> list[tuple[str, str]]:
                 if cde.selects(block):
                     out.append((f"{path.relative_to(ROOT).as_posix()}:"
                                 f"{block.line}",
-                                strip_annotations(block.content)))
+                                strip_annotations(block.program)))
     return out
 
 

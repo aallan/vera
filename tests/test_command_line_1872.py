@@ -30,6 +30,7 @@ from typing import Any
 import pytest
 
 from tests import pipeline
+from tests.doc_fences import READER
 
 pytestmark = pytest.mark.matrix(decides=[
     "vera/cli.py", "vera/command_line.py", "vera/command_errors.py",
@@ -717,14 +718,35 @@ DOCS = ("CLAUDE.md", "TOOLCHAIN.md", "README.md", "SKILL.md",
         "LSP_SERVER.md", "TESTING.md", "CONTRIBUTING.md", "examples/README.md",
         "vera/README.md", "docs/index.md", "docs/index.html")
 
-#: A fence whose lines are pictures or prose, not commands.
-_PROSE_FENCES = ("text", "json", "vera", "diff", "python", "wat", "toml",
-                 "yaml", "javascript", "js", "html")
+#: The tag of a fence that shows commands, a session's output included.
+_SHELL = "bash"
+
+
+def _shell_and_text(path: Path) -> list[tuple[int, str, bool]]:
+    """The document's lines outside its fences, and those of its shell
+    fences: ``(line, text, whether in a shell fence)``."""
+    text = path.read_text(encoding="utf-8")
+    lines: list[tuple[int, str, bool]] = []
+    if path.suffix == ".html":
+        lines += [(n, line, False)
+                  for n, line in enumerate(text.split("\n"), start=1)]
+        for block in READER.scan_html(path)[0]:
+            if block.lang == _SHELL:
+                lines += [(block.content_line + n, line, True)
+                          for n, line in enumerate(block.content.split("\n"))]
+        return lines
+    for part in READER.read_document(text):
+        if isinstance(part, READER.TextLine):
+            lines.append((part.line, part.text, False))
+        elif part.lang == _SHELL:
+            lines += [(part.content_line + n, line, True)
+                      for n, line in enumerate(part.content.split("\n"))]
+    return lines
 
 
 def _doc_command_lines(path: Path) -> list[tuple[int, list[str]]]:
     """Each `vera <command> ...` the document shows in code: an inline code
-    span, or a line of a shell fence with its comment cut and its
+    span, or a line of a fence tagged `bash` with its comment cut and its
     continuation joined.  Placeholders (`<file>`, `[--json]`, `...`, a
     capitalised name) end the reading of that line: they are notation."""
     from vera.command_line import COMMANDS
@@ -733,22 +755,15 @@ def _doc_command_lines(path: Path) -> list[tuple[int, list[str]]]:
     pattern = re.compile(
         rf"(?<![\w/.-])vera ({names})(?![\w-])((?: +[^\s`|;&<>()\[\]{{}}\"']+)*)")
     found: list[tuple[int, list[str]]] = []
-    fence: str | None = None
-    lines = path.read_text(encoding="utf-8").splitlines()
-    n = 0
-    while n < len(lines):
-        line = lines[n]
-        n += 1
-        stripped = line.lstrip()
-        if stripped.startswith("```"):
-            fence = None if fence is not None else (stripped[3:].strip() or "sh")
-            continue
-        if fence is not None:
-            if fence in _PROSE_FENCES:
-                continue
-            while line.endswith("\\") and n < len(lines):
-                line = line[:-1] + " " + lines[n]
-                n += 1
+    lines = _shell_and_text(path)
+    at = 0
+    while at < len(lines):
+        n, line, shell = lines[at]
+        at += 1
+        if shell:
+            while line.endswith("\\") and at < len(lines) and lines[at][2]:
+                line = line[:-1] + " " + lines[at][1]
+                at += 1
             snippets = [re.split(r"\s#", line)[0]]
         else:
             snippets = [m.group(1) or m.group(2) for m in
@@ -792,6 +807,31 @@ def test_every_documented_command_line_is_one_the_table_takes() -> None:
                            f"{' '.join(tokens)}: {read.diagnostic.description}")
     assert seen > 500, seen
     assert not refused, "\n".join(refused)
+
+
+@pytest.mark.parametrize(("doc", "command"), [
+    ("README.md", "vera check examples/absolute_value.vera"),
+    ("README.md", "vera verify examples/safe_divide.vera"),
+    ("README.md", "vera run examples/hello_world.vera"),
+    ("spec/08-modules.md", "vera run examples/modules.vera --fn clamp_to_range -- 10 1 5"),
+    ("spec/11-compilation.md", "vera compile"),
+    ("spec/11-compilation.md", "vera run"),
+])
+def test_repro_a_command_in_a_session_fence_is_read(
+        tmp_path: Path, doc: str, command: str) -> None:
+    """A session whose fence took a tag this reader skipped was no longer
+    held to the table: an option no command takes, put in the fence, is
+    among the lines read."""
+    text = (ROOT / doc).read_text(encoding="utf-8")
+    shown = [line for _n, line, shell in _shell_and_text(ROOT / doc)
+             if shell and line.removeprefix("$ ").startswith(command)]
+    assert shown, (doc, command)
+    copy = tmp_path / "doc.md"
+    copy.write_text(text.replace(
+        shown[0], shown[0].replace(command, f"{command} --no-such-option"), 1),
+        encoding="utf-8")
+    assert any("--no-such-option" in tokens
+               for _line, tokens in _doc_command_lines(copy))
 
 
 def _json_list(text: str) -> list[str]:

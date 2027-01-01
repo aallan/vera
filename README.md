@@ -97,7 +97,7 @@ Build the query out of the parameter instead, as `string_concat("SELECT ... WHER
 
 Traditional compilers produce diagnostics for humans: `expected token '{'`. Vera produces instructions for the model that wrote the code. Every error includes what went wrong, why, how to fix it with a concrete code example, and a spec reference.
 
-```
+```text
 [E001] Error at main.vera, line 2, column 1:
 
     {
@@ -197,7 +197,7 @@ The macOS 15+ baseline follows [TelemetryDeck's macOS version distribution data]
 
 ![The workflow: an LLM agent writes Vera with mandatory contracts; vera check and vera verify check every type and prove each contract with Z3, check it at run time or diagnose it, feeding every diagnostic (description, rationale, fix, spec_ref) straight back to the agent; when the proofs hold, the WebAssembly runs on the command line, in the browser, as a WASI 0.2 component or behind HTTP.](assets/diagrams/workflow.svg)
 
-```
+```bash
 $ vera check examples/absolute_value.vera
 OK: examples/absolute_value.vera
 
@@ -290,7 +290,7 @@ The compiler is a seven-stage pipeline; [vera/README.md](vera/README.md) describ
 <details>
 <summary><strong>Project structure</strong></summary>
 
-```
+```text
 vera/
 ├── SKILL.md                       # Language reference for LLM agents
 ├── AGENTS.md                      # Instructions for any AI agent system

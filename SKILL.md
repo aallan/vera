@@ -324,7 +324,8 @@ private fn clamp_to_range(@Int, @Int, @Int -> @Int)
 
 Vera has no variable names. Every binding is referenced by type and index. See [`DE_BRUIJN.md`](DE_BRUIJN.md) for the academic background, deeper examples, and the commutative-operations trap.
 
-```
+<!-- vera:skip-parse category="ILLUSTRATIVE" code="E005" reason="the form of a slot reference, with placeholder names" -->
+```vera
 @Type.index
 ```
 
@@ -1059,7 +1060,17 @@ match json_parse("{\"x\":42.7}") {
 
 `json_get_int` reads a whole number, so this match gives `Ok(42)`. For `{"x":42.7}` it would give its last `Err`:
 
-<!-- vera:skip-parse category="FRAGMENT" reason="JSON Layer-2 whole number example, bare match" -->
+<!-- vera:template name="int-or-error" sample="Ok(0)"
+private fn example(@Unit -> @Result<Int, String>)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+$fence
+}
+-->
+
+<!-- vera:in template="int-or-error" -->
 ```vera
 match json_parse("{\"x\":42}") {
   Err(@String) -> Err(@String.0),
@@ -2529,7 +2540,19 @@ import vera.math(magnitude, larger);
 ### Trying to use raw or multi-line strings
 
 WRONG: Vera does not support raw strings or multi-line literals:
-```
+<!-- vera:template name="expression" sample="\"a\""
+private fn example(@Unit -> @String)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+$fence
+}
+-->
+
+<!-- vera:skip-parse category="WRONG" code="E005" reason="raw strings and multi-line strings are not supported" -->
+<!-- vera:in template="expression" -->
+```vera
 r"path\to\file"
 """multi-line
 string"""

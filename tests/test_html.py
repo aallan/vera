@@ -15,7 +15,6 @@ the test.  All current blocks pass all stages — none is annotated today.
 from __future__ import annotations
 
 import importlib.util
-import re
 import tempfile
 from pathlib import Path
 
@@ -33,23 +32,15 @@ assert _spec is not None and _spec.loader is not None
 doc_annotations = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(doc_annotations)
 
-# -- Heuristic: block must START with a top-level Vera declaration. -----------
-_TOP_LEVEL_RE = re.compile(
-    r"\A\s*(?:--.*\n\s*)*"           # optional leading comments
-    r"(?:public\s+|private\s+)?"     # optional visibility
-    r"(?:fn\s|data\s|effect\s|type\s|module\s|import\s)",
-)
-
 
 def _extract_vera_blocks() -> list:
     """Extract Vera code blocks (with annotations) from docs/index.html.
 
-    Only returns blocks that start with a top-level Vera declaration
-    (skips error diagnostics, shell transcripts, install steps).
+    A block states its language as the `language-` class of its <pre>.
     """
     blocks, problems = doc_annotations.scan_html(INDEX_HTML)
     assert problems == [], f"annotation problems in docs/index.html: {problems}"
-    return [b for b in blocks if _TOP_LEVEL_RE.search(b.content)]
+    return [b for b in blocks if b.lang == "vera"]
 
 
 def _skip_annotation(block, stage: str):
@@ -67,7 +58,7 @@ def _assert_stage(
     failures: list[tuple[int, str]] = []
     for block in blocks:
         annotation = _skip_annotation(block, stage)
-        error = runner(block.content)
+        error = runner(block.program)
         if annotation is None and error is not None:
             failures.append((block.line, error))
         elif annotation is not None and error is None:

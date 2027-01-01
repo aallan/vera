@@ -45,7 +45,22 @@ A float literal is range-checked too ([#2021](https://github.com/aallan/vera/iss
 
 Slot references (Chapter 3) are expressions:
 
-```
+<!-- vera:template name="listed-values" sample="0"
+private fn example(@Option<String>, @Array<Int>, @String, @Int -> @Unit)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+Tuple(
+()
+, $line
+);
+  ()
+}
+-->
+
+<!-- vera:in template="listed-values" -->
+```vera
 @Int.0          -- type Int
 @String.0       -- type String
 @Array<Int>.0   -- type Array<Int>
@@ -58,7 +73,22 @@ The type of a slot reference `@T.n` is `T`.
 
 Arithmetic operators work on numeric types (`Int`, `Nat`, `Float64`):
 
-```
+<!-- vera:template name="listed-operations" sample="0"
+private fn example(@Bool, @Bool, @Int, @Int -> @Unit)
+  requires(@Int.1 != 0)
+  ensures(true)
+  effects(pure)
+{
+Tuple(
+()
+, $line
+);
+  ()
+}
+-->
+
+<!-- vera:in template="listed-operations" -->
+```vera
 @Int.0 + @Int.1        -- addition
 @Int.0 - @Int.1        -- subtraction
 @Int.0 * @Int.1        -- multiplication
@@ -89,7 +119,8 @@ Subtraction on `Nat` is undefined behaviour when it would underflow (`lhs < rhs`
 
 Unary negation:
 
-```
+<!-- vera:in template="listed-operations" -->
+```vera
 -@Int.0                -- negation
 ```
 
@@ -97,7 +128,18 @@ The negation of an `Int` is `0 - x`, with that subtraction's overflow obligation
 
 **No implicit conversions.** `Int` and `Float64` cannot be mixed in arithmetic. Use explicit conversion functions:
 
-```
+<!-- vera:template name="float-sum" sample="0.5"
+private fn example(@Int, @Float64 -> @Float64)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+$fence
+}
+-->
+
+<!-- vera:in template="float-sum" -->
+```vera
 int_to_float(@Int.0) + @Float64.0
 ```
 
@@ -107,7 +149,8 @@ int_to_float(@Int.0) + @Float64.0
 
 Comparison operators produce `Bool`:
 
-```
+<!-- vera:in template="listed-operations" -->
+```vera
 @Int.0 == @Int.1       -- equality
 @Int.0 != @Int.1       -- inequality
 @Int.0 < @Int.1        -- less than
@@ -131,7 +174,8 @@ On `Float64` the six operators are IEEE 754's comparisons: `-0.0 == 0.0` is `tru
 
 Logical operators work on `Bool`:
 
-```
+<!-- vera:in template="listed-operations" -->
+```vera
 !@Bool.0               -- NOT
 @Bool.0 && @Bool.1     -- AND (short-circuiting)
 @Bool.0 || @Bool.1     -- OR (short-circuiting)
@@ -144,7 +188,19 @@ Logical operators work on `Bool`:
 
 A let binding introduces a new slot reference:
 
-```
+<!-- vera:template name="statements" sample="let @Int = 0;"
+private fn example(@Unit -> @Unit)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+$fence
+  ()
+}
+-->
+
+<!-- vera:in template="statements" -->
+```vera
 let @Int = 42;
 let @String = "hello";
 let @Bool = @Int.0 > 0;
@@ -156,7 +212,8 @@ The declared type must have a runtime representation: a `let` of a zero-size typ
 
 Let bindings are immutable, and there is no reassignment. To "update" a value, bind a new slot:
 
-```
+<!-- vera:in template="statements" -->
+```vera
 let @Int = 10;
 let @Int = @Int.0 + 1;   -- @Int.0 is now 11, @Int.1 is 10
 ```
@@ -165,7 +222,27 @@ let @Int = @Int.0 + 1;   -- @Int.0 is now 11, @Int.1 is 10
 
 Let bindings can destructure tuples:
 
-```
+<!-- vera:template name="after-some-function" sample="let @Int = 0;"
+private fn some_function(-> @Tuple<Int, String>)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  Tuple(1, "one")
+}
+
+private fn example(@Unit -> @Unit)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+$fence
+  ()
+}
+-->
+
+<!-- vera:in template="after-some-function" -->
+```vera
 let Tuple<@Int, @String> = some_function();
 ```
 
@@ -176,7 +253,7 @@ A destructuring `let` names its value's type, by the type's name or an alias of 
 ### 4.7.2 Let with Type Alias
 
 <!-- vera:skip-parse category="FRAGMENT" reason="type alias + let @PosInt = 42" -->
-```
+```vera
 type PosInt = { @Int | @Int.0 > 0 };
 let @PosInt = 42;
 ```
@@ -187,7 +264,18 @@ The compiler verifies that `42` satisfies the refinement `@Int.0 > 0`.
 
 Conditional expressions use `if`/`then`/`else` and MUST always include both branches:
 
-```
+<!-- vera:template name="chosen-int" sample="0"
+private fn example(@Option<Int>, @Bool, @Int, @Int -> @Int)
+  requires(match @Option<Int>.0 { Some(@Int) -> @Int.0 < 100, None -> true })
+  ensures(true)
+  effects(pure)
+{
+$fence
+}
+-->
+
+<!-- vera:in template="chosen-int" -->
+```vera
 if @Bool.0 then {
   @Int.0
 } else {
@@ -201,15 +289,20 @@ The condition MUST have type `Bool`. There are no truthy/falsy conversions.
 
 The braces around branch bodies are mandatory, even for single expressions. This is the one canonical form:
 
-```
--- VALID:
+<!-- vera:in template="chosen-int" -->
+```vera
 if @Bool.0 then {
   1
 } else {
   0
 }
+```
 
--- INVALID (no braces):
+Branches without braces do not parse (**E005**):
+
+<!-- vera:skip-parse category="WRONG" code="E005" reason="branches without braces" -->
+<!-- vera:in template="chosen-int" -->
+```vera
 if @Bool.0 then 1 else 0
 ```
 
@@ -217,7 +310,8 @@ if @Bool.0 then 1 else 0
 
 Match expressions perform exhaustive pattern matching on algebraic data types:
 
-```
+<!-- vera:in template="chosen-int" -->
+```vera
 match @Option<Int>.0 {
   Some(@Int) -> @Int.0 + 1,
   None -> 0
@@ -256,7 +350,23 @@ The compiler SHOULD warn (but not reject) if a match arm is unreachable because 
 
 Patterns can be nested:
 
-```
+<!-- vera:template name="list-of-options" sample="0"
+private data List<T> {
+  Nil,
+  Cons(T, List<T>)
+}
+
+private fn example(@List<Option<Int>> -> @Int)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+$fence
+}
+-->
+
+<!-- vera:in template="list-of-options" -->
+```vera
 match @List<Option<Int>>.0 {
   Cons(Some(@Int), @List<Option<Int>>) -> @Int.0,
   Cons(None, @List<Option<Int>>) -> 0,
@@ -270,7 +380,34 @@ Each level of nesting introduces bindings from the inner patterns.
 
 A block is a sequence of statements followed by a final expression, enclosed in braces:
 
-```
+<!-- vera:template name="two-computations" sample="0"
+private fn compute_x(-> @Int)
+  requires(true)
+  ensures(@Int.result == 3)
+  effects(pure)
+{
+  3
+}
+
+private fn compute_y(-> @Int)
+  requires(true)
+  ensures(@Int.result == 4)
+  effects(pure)
+{
+  4
+}
+
+private fn example(@Unit -> @Int)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+$fence
+}
+-->
+
+<!-- vera:in template="two-computations" -->
+```vera
 {
   let @Int = compute_x();
   let @Int = compute_y();
@@ -288,7 +425,43 @@ An empty block is not valid. A block must contain at least one expression.
 
 Functions are applied by name with parenthesised arguments:
 
-```
+<!-- vera:template name="calls" sample="0"
+private fn add(@Int, @Int -> @Int)
+  requires(true)
+  ensures(@Int.result == @Int.1 + @Int.0)
+  effects(pure)
+{
+  @Int.1 + @Int.0
+}
+
+private fn factorial(@Nat -> @Int)
+  requires(true)
+  ensures(true)
+  decreases(@Nat.0)
+  effects(pure)
+{
+  if @Nat.0 == 0 then {
+    1
+  } else {
+    nat_to_int(@Nat.0) * factorial(@Nat.0 - 1)
+  }
+}
+
+private fn example(@Nat, @String, @Int, @Int -> @Unit)
+  requires(@Int.0 >= -100 && @Int.0 <= 100 && @Int.1 >= -100 && @Int.1 <= 100)
+  ensures(true)
+  effects(pure)
+{
+Tuple(
+()
+, $line
+);
+  ()
+}
+-->
+
+<!-- vera:in template="calls" -->
+```vera
 add(@Int.0, @Int.1)
 string_length(@String.0)
 factorial(@Nat.0)
@@ -300,7 +473,27 @@ Arguments are evaluated left-to-right before the function is called (strict eval
 
 ADT constructors are applied like functions, their arguments evaluated left to right:
 
-```
+<!-- vera:template name="constructions" sample="Cons(1, Nil)"
+private data List<T> {
+  Nil,
+  Cons(T, List<T>)
+}
+
+private fn example(@Unit -> @Unit)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+Tuple(
+()
+, $line
+);
+  ()
+}
+-->
+
+<!-- vera:in template="constructions" -->
+```vera
 Some(42)
 Cons(1, Nil)
 Tuple(1, "hello", true)
@@ -312,13 +505,33 @@ Where the context expects a tuple type with as many components as the `Tuple` ha
 
 The pipe operator `|>` writes a call with its first argument in front: `a |> f(b, c)` is the call `f(a, b, c)`. The right operand is a call written with its argument list, to a function, built-in or effect operation (`f(...)`, `E.op(...)`), a constructor (`C(...)`) or a module-qualified function (`m::f(...)`), and the left operand becomes its first argument:
 
-```
+<!-- vera:template name="two-ints" sample="0"
+private fn add(@Int, @Int -> @Int)
+  requires(true)
+  ensures(@Int.result == @Int.1 + @Int.0)
+  effects(pure)
+{
+  @Int.1 + @Int.0
+}
+
+private fn example(@Int, @Int -> @Int)
+  requires(@Int.0 >= -100 && @Int.0 <= 100 && @Int.1 >= -100 && @Int.1 <= 100)
+  ensures(true)
+  effects(pure)
+{
+$fence
+}
+-->
+
+<!-- vera:in template="two-ints" -->
+```vera
 @Int.0 |> abs() |> add(@Int.1)
 ```
 
 is the call
 
-```
+<!-- vera:in template="two-ints" -->
+```vera
 add(abs(@Int.0), @Int.1)
 ```
 
@@ -330,7 +543,8 @@ A right operand that is not a call (a literal, a slot reference, an operator exp
 
 ### 4.12.1 Array Literals
 
-```
+<!-- vera:in template="listed-values" -->
+```vera
 [1, 2, 3, 4, 5]
 ["hello", "world"]
 []
@@ -340,7 +554,18 @@ The elements are evaluated first to last.  All elements have one type, the eleme
 
 ### 4.12.2 Array Indexing
 
-```
+<!-- vera:template name="fourth-element" sample="0"
+private fn example(@Array<Int> -> @Int)
+  requires(array_length(@Array<Int>.0) > 3)
+  ensures(true)
+  effects(pure)
+{
+$fence
+}
+-->
+
+<!-- vera:in template="fourth-element" -->
+```vera
 @Array<Int>.0[3]
 ```
 
@@ -354,25 +579,43 @@ Array indexing is bounds-checked:
 
 The built-in `array_length` function returns the number of elements in an array (see Chapter 9, Section 9.6.1):
 
-```
+<!-- vera:template name="array-operation" sample="0"
+private fn example(@Array<Int>, @Array<Int>, @Int, @Int -> @Unit)
+  requires(@Int.0 >= -100 && @Int.0 <= 100 && @Int.1 >= -100 && @Int.1 <= 100)
+  ensures(true)
+  effects(pure)
+{
+Tuple(
+()
+, $line
+);
+  ()
+}
+-->
+
+<!-- vera:in template="array-operation" -->
+```vera
 array_length(@Array<Int>.0)                -- returns Int (>= 0)
 ```
 
 The built-in `array_append` function returns a new array with an element appended (see Chapter 9, Section 9.6.2):
 
-```
+<!-- vera:in template="array-operation" -->
+```vera
 array_append(@Array<Int>.0, @Int.0)    -- returns Array<Int>
 ```
 
 The built-in `array_range` function produces an array of integers over a half-open interval (see Chapter 9, Section 9.6.3):
 
-```
+<!-- vera:in template="array-operation" -->
+```vera
 array_range(@Int.0, @Int.1)            -- returns Array<Int> ([start, end))
 ```
 
 The built-in `array_concat` function merges two arrays (see Chapter 9, Section 9.6.4):
 
-```
+<!-- vera:in template="array-operation" -->
+```vera
 array_concat(@Array<Int>.0, @Array<Int>.1)  -- returns Array<Int>
 ```
 
@@ -382,7 +625,24 @@ Higher-order array operations (`array_map`, `array_filter`, `array_fold`, `array
 
 String operations are provided as built-in functions:
 
-```
+<!-- vera:template name="string-operations" sample="0"
+type T = Int;
+
+private fn example(@Array<Byte>, @UrlParts, @Future<T>, @T, @Byte, @Float64, @Bool, @Nat, @Nat, @Int, @String, @String -> @Unit)
+  requires(@Int.0 >= 0 && @Int.0 < string_length(@String.0))
+  ensures(true)
+  effects(<Async>)
+{
+Tuple(
+()
+, $line
+);
+  ()
+}
+-->
+
+<!-- vera:in template="string-operations" -->
+```vera
 string_length(@String.0)                -- returns Nat
 string_concat(@String.0, @String.1)     -- returns String
 string_slice(@String.0, @Nat.0, @Nat.1) -- returns String (positions on character boundaries, §9.6.13)
@@ -420,7 +680,22 @@ String memory is managed by the conservative mark-sweep garbage collector. See C
 
 String interpolation provides ergonomic syntax for building strings from mixed types. The syntax uses `\(expr)` inside double-quoted strings, and the interpolated expressions are evaluated first to last:
 
-```
+<!-- vera:template name="interpolations" sample="0"
+private fn example(@String, @Int, @Int -> @Unit)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+Tuple(
+()
+, $line
+);
+  ()
+}
+-->
+
+<!-- vera:in template="interpolations" -->
+```vera
 "hello \(@String.0)"               -- embeds a String value
 "x = \(@Int.0)"                    -- auto-converts Int to String
 "a=\(@Int.1), b=\(@Int.0)"        -- multiple interpolations
@@ -442,7 +717,19 @@ Membership is decided on the expression's **resolved** type, not on how that typ
 
 **Limitation.** Expressions inside `\(...)` cannot contain string literals (nested `"` terminates the outer string in the regex lexer). Use `let` bindings for expressions that require string arguments:
 
-```
+<!-- vera:template name="built-string" sample="\"a\""
+public fn example(@Unit -> @String)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+$fence
+}
+-->
+
+<!-- vera:in template="built-string" -->
+<!-- vera:run fn="example" stdout="result: ab" -->
+```vera
 let @String = string_concat("a", "b");
 "result: \(@String.0)"
 ```

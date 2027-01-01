@@ -15,26 +15,26 @@ The effect system is based on algebraic effects with row polymorphism, inspired 
 
 An effect is a named set of operations:
 
-```
+```vera
 effect Store<T> {
   op fetch(Unit -> T);
   op stash(T -> Unit);
 }
 ```
 
-```
+```vera
 effect Fail<E> {
   op abort(E -> Never);
 }
 ```
 
-```
+```vera
 effect Logger {
   op log(String -> Unit);
 }
 ```
 
-```
+```vera
 effect Choice {
   op choose(Bool -> Bool);
 }
@@ -53,7 +53,21 @@ Rules:
 
 A function's effect declaration specifies an **effect row**: the sequence of effects it is written with. Row *containment* compares rows by set equality (§7.3.2), so two rows listing the same effects in different orders permit exactly the same callees; the written order is nonetheless meaningful, and resolves which effect a bare operation name belongs to (§7.4, §7.3.3).
 
-```
+<!-- vera:template name="effect-rows" sample="effects(pure)"
+private fn example(@Tuple<
+Unit
+, fn(Int -> Int) $line
+> -> @Unit)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  ()
+}
+-->
+
+<!-- vera:in template="effect-rows" -->
+```vera
 effects(pure)                        -- no effects (empty row)
 effects(<IO>)                        -- may perform IO
 effects(<IO, State<Int>>)            -- may perform IO and use Int state
@@ -81,7 +95,18 @@ Containment is all that set equality governs. The order a row is **written** in 
 
 The same effect with different type parameters may appear multiple times:
 
-```
+<!-- vera:template name="effect-row" sample="effects(pure)"
+private fn example(@Unit -> @Unit)
+  requires(true)
+  ensures(true)
+$fence
+{
+  ()
+}
+-->
+
+<!-- vera:in template="effect-row" -->
+```vera
 effects(<State<Int>, State<Bool>>)
 ```
 
@@ -96,7 +121,7 @@ The same effect with the same type parameters MUST NOT appear twice (it would be
 Within a function that declares an effect, operations are called like regular functions:
 
 <!-- vera:run fn="main" stdout="42" -->
-```
+```vera
 private fn increment(@Unit -> @Unit)
   requires(true)
   ensures(true)
@@ -123,7 +148,7 @@ public fn main(@Unit -> @Int)
 ```
 
 <!-- vera:run fn="hello" stdout="hello, world" -->
-```
+```vera
 public fn hello(-> @Unit)
   requires(true)
   ensures(true)
@@ -148,7 +173,7 @@ Effect operations are resolved by the effect declared in the function's effect r
 If two effects in scope define an operation with the same name, the call is ambiguous to a reader and SHOULD be qualified. The compiler does not reject the bare form *for ambiguity*: it binds by the resolution order in §7.4, and qualifying says which effect is meant without depending on that order. The binding it picks must still be well-formed on its own terms. A bare call that resolves to an operation with no bare route is `E217` (§7.4), and one whose signature does not fit the call site is an ordinary type error, so "not rejected for ambiguity" is not "always accepted".
 
 <!-- vera:skip-parse category="FRAGMENT" reason="anonymous fn body" -->
-```
+```vera
 fn(@Unit -> @Int)
   requires(true)
   ensures(true)
@@ -163,12 +188,24 @@ fn(@Unit -> @Int)
 
 An effect handler provides implementations for an effect's operations and discharges the effect from the type:
 
-```
+<!-- vera:template name="handled" sample="0"
+private fn example(@Unit -> @Int)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+$fence
+}
+-->
+
+<!-- vera:in template="handled" -->
+```vera
 handle[State<Int>](@Int = 0) {
   get(@Unit) -> { resume(@Int.0) },
   put(@Int) -> { resume(()) }
 } in {
-  body_expression
+  put(get(()) + 1);
+  get(())
 }
 ```
 
@@ -176,7 +213,8 @@ handle[State<Int>](@Int = 0) {
 
 ### 7.5.1 Handler Syntax
 
-```
+<!-- vera:skip-parse category="ILLUSTRATIVE" code="E005" reason="a handler's form, with placeholder names" -->
+```vera
 handle[EffectName<TypeArgs>](initial_state) {
   operation1(params) -> { handler_body1 },
   operation2(params) -> { handler_body2 }
@@ -266,7 +304,7 @@ The handler may also choose NOT to call `resume`, which aborts the handled body.
 
 **State handler:**
 
-```
+```vera
 private fn run_stateful(@Unit -> @Int)
   requires(true)
   ensures(true)
@@ -288,7 +326,7 @@ The result is `10`. The `handle` expression's type is the type of the handled bo
 
 **Exception handler:**
 
-```
+```vera
 private fn parse_or_throw(@String -> @Int)
   requires(true)
   ensures(true)
@@ -320,7 +358,7 @@ When the handler does not call `resume`, the handled body is abandoned. The hand
 **Choice handler (non-determinism):**
 
 <!-- vera:skip-check category="FUTURE" code="E330" reason="handle[Choice]: the Choice effect is a sketch, not declared, and multi-shot resume is not implemented" -->
-```
+```vera
 private fn all_choices(@Unit -> @Array<Bool>)
   requires(true)
   ensures(true)
@@ -348,7 +386,7 @@ This demonstrates that `resume` is a first-class continuation: it can be called 
 Functions can be polymorphic over effects:
 
 <!-- vera:skip-parse category="FRAGMENT" reason="fn(A -> B) in param position" -->
-```
+```vera
 private forall<A, B, E> fn map_option(@Option<A>, fn(A -> B) effects(<E>) -> @Option<B>)
   requires(true)
   ensures(true)
@@ -370,7 +408,7 @@ The reference implementation compiles a generic function once per instantiation 
 Effect row variables can appear alongside concrete effects:
 
 <!-- vera:skip-parse category="FRAGMENT" reason="fn(Unit -> A) in param position" -->
-```
+```vera
 private forall<A, E> fn with_logging(fn(Unit -> A) effects(<E>) -> @A)
   requires(true)
   ensures(true)
@@ -471,7 +509,7 @@ Like `IO`, `DB` is built-in: no `effect DB { ... }` declaration is needed (and o
 
 A function with fewer effects can be used where more effects are expected:
 
-```
+```text
 effects(pure) <: effects(<IO>)
 effects(<IO>) <: effects(<IO, State<Int>>)
 ```
@@ -494,7 +532,7 @@ Contract predicates (`requires`, `ensures`, `invariant`, `assert`, `assume`), a 
 
 Since contract predicates must be pure (Section 7.9.1), they cannot call effect operations like `get()` or `put()` directly. Instead, contracts on stateful functions use `old` and `new` to refer to the state before and after the function call:
 
-```
+```vera
 private fn increment_and_return(@Unit -> @Int)
   requires(true)
   ensures(@Int.result == old(State<Int>) && new(State<Int>) == old(State<Int>) + 1)
@@ -524,7 +562,7 @@ Both forms name the cell of the function's **own** row. The row the function dec
 A cell named by a type parameter may be any cell its type can become, as in Section 7.5.2, so inside a `handle[State<T>]` with `T` a type parameter both forms are refused for `State<Int>` too: a generic function is checked once for every instantiation, and at `T = Int` the handler's cell hides the function's. This function is refused, even where it is only called with a `Bool`:
 
 <!-- vera:skip-check category="WRONG" code="E191" reason="new(State<Int>) inside a handler of State<T>, whose cell is the function's at T = Int" -->
-```
+```vera
 private forall<T> fn set_five(@T -> @Unit)
   requires(true)
   ensures(handle[State<T>](@T = @T.0) {
@@ -542,7 +580,7 @@ private forall<T> fn set_five(@T -> @Unit)
 A handler's initial value is evaluated before the handler's cell exists, so either form may be written there. In a handled body, a handler's clause or an anonymous function, bind the value outside and use the binding:
 
 <!-- vera:run fn="main" stdout="5" -->
-```
+```vera
 private fn add_two(@Unit -> @Unit)
   requires(true)
   ensures({
@@ -582,7 +620,7 @@ A type's predicate cannot read such a binding, so a condition that would stand i
 When a function calls other functions, the effects compose via row union:
 
 <!-- vera:skip-check category="INCOMPLETE" code="E200 E200" reason="calls bar and baz, which the example describes but does not define" -->
-```
+```vera
 private fn foo(@Unit -> @Unit)
   requires(true)
   ensures(true)
@@ -602,7 +640,8 @@ The compiler verifies this by computing the union of all effects in the body and
 
 The type of a `handle` expression:
 
-```
+<!-- vera:skip-parse category="ILLUSTRATIVE" code="E005" reason="a handle expression's form, with placeholder names" -->
+```vera
 handle[Effect](state) { ops } in { body }
 ```
 
@@ -610,7 +649,26 @@ If `body` has type `T` and effects `<Effect, E>`, then the `handle` expression h
 
 Special case: a clause that does not call `resume` gives the `handle` expression its own value, so an `Exn` handler's type is the join of its body's type and its clauses' (Section 7.5.2). It differs from the body's type where the body always throws, or where a clause's type is the wider of the two.
 
-```
+<!-- vera:template name="caught" sample="None"
+private fn risky_computation(-> @Int)
+  requires(true)
+  ensures(true)
+  effects(<Exn<String>>)
+{
+  throw("no result")
+}
+
+private fn example(@Unit -> @Option<Int>)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+$fence
+}
+-->
+
+<!-- vera:in template="caught" -->
+```vera
 handle[Exn<String>] {
   throw(@String) -> None           -- returns Option<Int>
 } in {

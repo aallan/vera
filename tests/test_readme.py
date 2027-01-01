@@ -72,7 +72,7 @@ class TestReadmeCodeSamples:
         blocks = _vera_blocks()
         # Currently: safe_divide (intro), safe_divide (contracts section),
         # research_topic (effects section), find_user (SQL-injection section).
-        # The error display block uses a plain ``` fence (not ```vera) by design.
+        # The error display block is a ```text fence, not a ```vera one.
         # Remaining examples live in EXAMPLES.md.
         assert len(blocks) == 4, (
             f"Expected 4 Vera blocks in README.md, found {len(blocks)}"

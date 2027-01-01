@@ -13,7 +13,7 @@ Contracts serve as executable specifications. They are the source of truth about
 A precondition is a predicate that MUST hold when the function is called. It is the caller's responsibility to ensure preconditions are met.
 
 <!-- vera:run fn="safe_divide" args="2 10" stdout="5" -->
-```
+```vera
 public fn safe_divide(@Int, @Int -> @Int)
   requires(@Int.1 > 0)
   ensures(@Int.result == @Int.0 / @Int.1)
@@ -30,7 +30,7 @@ At every call site of `safe_divide`, the compiler verifies that the first argume
 A postcondition is a predicate that MUST hold when the function returns. It is the function's responsibility to ensure postconditions are met.
 
 <!-- vera:run fn="absolute_value" args="3" stdout="3" -->
-```
+```vera
 public fn absolute_value(@Int -> @Nat)
   requires(@Int.0 > -9223372036854775808)
   ensures(@Nat.result >= 0)
@@ -60,7 +60,7 @@ Postconditions on stateful functions also have `old(State<T>)` and `new(State<T>
 An invariant is a predicate declared on a data type that MUST hold for all values of that type:
 
 <!-- vera:skip-check category="FUTURE" code="E130 E200" reason="the data invariant clause is not implemented yet (#686), so vera check reports E130; is_sorted_impl is defined elsewhere (E200)" -->
-```
+```vera
 private data SortedArray
   invariant(is_sorted_impl(@SortedArray.0))
 {
@@ -76,7 +76,7 @@ Invariants on built-in types are expressed as refinement types (Chapter 2) rathe
 
 A `decreases` clause specifies an expression that strictly decreases on each recursive call (see Chapter 5, Section 5.6.1):
 
-```
+```vera
 private fn sum_to(@Nat -> @Nat)
   requires(true)
   ensures(@Nat.result == @Nat.0 * (@Nat.0 + 1) / 2)
@@ -96,7 +96,7 @@ private fn sum_to(@Nat -> @Nat)
 An assertion is a predicate that MUST hold at the point where it appears in the function body:
 
 <!-- vera:skip-parse category="FRAGMENT" reason="an unnamed signature with its contracts, not a declaration" -->
-```
+```vera
 fn(@Int, @Int -> @Int)
   requires(@Int.0 > 0 && @Int.1 > 0)
   ensures(@Int.result > @Int.0)
@@ -125,7 +125,7 @@ An arm's **context is one derivation** for every obligation in it, which is what
 An assumption is a predicate that the compiler MUST accept as true without proof:
 
 <!-- vera:skip-parse category="FRAGMENT" reason="an unnamed signature with its contracts, not a declaration" -->
-```
+```vera
 fn(@Int -> @Int)
   requires(true)
   ensures(@Int.result > 0)
@@ -193,7 +193,7 @@ Array element access (`@Array<T>.0[i]`) and array literals (`[a, b, c]`) are NOT
 Vera supports bounded quantification in contracts:
 
 <!-- vera:skip-parse category="FRAGMENT" reason="a quantifier expression, not a declaration" -->
-```
+```vera
 forall(@Nat, array_length(@Array<Int>.0), fn(@Nat -> @Bool) effects(pure) {
   @Array<Int>.0[@Nat.0] > 0
 })
@@ -204,7 +204,7 @@ This reads: "for all `@Nat.0` in `[0, array_length(@Array<Int>.0))`, the array e
 The syntax is:
 
 <!-- vera:skip-parse category="FRAGMENT" reason="the quantifier's form, with placeholder slots" -->
-```
+```vera
 forall(@IndexType, @BoundExpr, @PredicateFn)
 ```
 
@@ -225,7 +225,20 @@ Bounded quantification with concrete literal bounds is decidable via finite unro
 
 The `exists` quantifier uses the same syntax and asserts that at least one value in the range satisfies the predicate:
 
-```
+<!-- vera:template name="precondition" sample="true"
+private fn example(@Array<Int> -> @Int)
+  requires(
+$fence
+  )
+  ensures(true)
+  effects(pure)
+{
+  array_length(@Array<Int>.0)
+}
+-->
+
+<!-- vera:in template="precondition" -->
+```vera
 exists(@Nat, array_length(@Array<Int>.0), fn(@Nat -> @Bool) effects(pure) {
   @Array<Int>.0[@Nat.0] == 0
 })
@@ -235,7 +248,8 @@ This reads: "there exists some `@Nat.0` in `[0, array_length(@Array<Int>.0))` su
 
 The syntax is:
 
-```
+<!-- vera:skip-parse category="ILLUSTRATIVE" code="E005" reason="the quantifier's form, with placeholder slots" -->
+```vera
 exists(@IndexType, @BoundExpr, @PredicateFn)
 ```
 
@@ -409,7 +423,7 @@ A counterexample's values, the fix computed from them, and the trial inputs `ver
 
 When a contract cannot be verified statically (Tier 3), the compiler inserts a runtime check:
 
-```
+```text
 -- For a requires clause:
 if !precondition {
   trap("Precondition violation in function_name: requires(@Int.0 > 0)")
@@ -446,7 +460,7 @@ warning: [E521] Warning at example.vera, line 3, column 3:
 
 A lemma function is a `pure` function whose sole purpose is to establish a fact for the verifier. Its body must type-check and its contract must verify, but it is never called at runtime:
 
-```
+```vera
 private fn lemma_sum_positive(@Nat, @Nat -> @Unit)
   requires(@Nat.0 > 0 && @Nat.1 > 0)
   ensures(@Nat.0 + @Nat.1 > @Nat.0)
@@ -460,7 +474,27 @@ Lemma functions are declared with the same syntax as regular functions. The comp
 
 To use a lemma, call it in an `assert`:
 
-```
+<!-- vera:template name="uses-the-lemma" sample="let @Int = 0;"
+private fn lemma_sum_positive(@Nat, @Nat -> @Unit)
+  requires(@Nat.0 > 0 && @Nat.1 > 0)
+  ensures(@Nat.0 + @Nat.1 > @Nat.0)
+  effects(pure)
+{
+  ()
+}
+
+private fn example(@Nat, @Nat -> @Unit)
+  requires(@Nat.0 > 0 && @Nat.1 > 0)
+  ensures(true)
+  effects(pure)
+{
+$fence
+  ()
+}
+-->
+
+<!-- vera:in template="uses-the-lemma" -->
+```vera
 assert(lemma_sum_positive(@Nat.0, @Nat.1) == ());
 ```
 
@@ -471,7 +505,7 @@ After this point, the verifier knows that `@Nat.0 + @Nat.1 > @Nat.0`.
 When a function type is used as a parameter, the caller can rely on the contracts of the concrete function passed:
 
 <!-- vera:skip-parse category="FRAGMENT" reason="type SafeDiv = fn(...) + fn apply_div" -->
-```
+```vera
 type SafeDiv = fn(Int, { @Int | @Int.0 != 0 } -> Int) effects(pure);
 
 private fn apply_div(@Int, @Int, @SafeDiv -> @Int)

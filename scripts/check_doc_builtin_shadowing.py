@@ -13,8 +13,8 @@ reports E151 in any block that reaches the check stage.  This scan still earns
 its place on the rest: a block a ``vera:skip`` marker stops before the check
 stage (a fragment, a deliberately wrong example) is never checked there, and
 a definition inside it would otherwise go unseen.  It scans for the one
-mechanical signature of the E151 class: a ``fn <name>`` definition whose name
-is one E151 refuses.
+mechanical signature of the E151 class: a ``fn <name>`` definition, in a fence
+tagged ``vera``, whose name is one E151 refuses.
 
 ``spec/09-standard-library.md`` is exempt: it documents the built-in
 *signatures themselves* (``fn abs(@Int -> @Int)`` …) as reference material, so
@@ -28,12 +28,14 @@ import re
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from doc_annotations import fenced_lines
+
 from vera.checker.registration import builtin_reject_names
 
 # A `fn` definition (top-level, module, or `where`-block); `public`/`private`
-# and a `forall<...>` generic header are optional.  This def form only appears
-# in code blocks — prose references carry backticks ("the `fn abs`"), not a bare
-# line-leading `fn abs(`.  `forall<T> fn abs(...)` would still E151, so it must
+# and a `forall<...>` generic header are optional.  `forall<T> fn abs(...)` would still E151, so it must
 # match too (CR #821 review).
 _FN_DEF = re.compile(
     r"^\s*(?:public |private )?(?:forall<.*>\s+)?fn\s+([a-z_][A-Za-z0-9_]*)\b"
@@ -53,10 +55,10 @@ def reject_names() -> frozenset[str]:
 def find_shadowing_defs(
     text: str, reject: frozenset[str],
 ) -> list[tuple[int, str]]:
-    """Return ``(1-based line, name)`` for each ``fn <name>`` definition whose
-    name is one E151 refuses."""
+    """Return ``(1-based line, name)`` for each ``fn <name>`` definition in
+    *text*'s Vera fences whose name is one E151 refuses."""
     hits: list[tuple[int, str]] = []
-    for lineno, line in enumerate(text.splitlines(), 1):
+    for lineno, line in fenced_lines(text, "vera"):
         m = _FN_DEF.match(line)
         if m and m.group(1) in reject:
             hits.append((lineno, m.group(1)))

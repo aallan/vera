@@ -81,7 +81,14 @@ public fn use_poll(@Unit -> @Int)
 
 ### 2.3.1 Tuple Types
 
-```
+<!-- vera:template name="named-type" sample="Int"
+type Example =
+$fence
+;
+-->
+
+<!-- vera:in template="named-type" -->
+```vera
 Tuple<Int, String, Bool>
 ```
 
@@ -91,7 +98,8 @@ Tuple elements are accessed by type-indexed slot references within the destructu
 
 ### 2.3.2 Array Types
 
-```
+<!-- vera:in template="named-type" -->
+```vera
 Array<Int>
 ```
 
@@ -101,14 +109,15 @@ Array elements are accessed by integer index: `@Array<Int>.0[3]` accesses the el
 
 ### 2.3.3 Option Type
 
-```
+<!-- vera:in template="named-type" -->
+```vera
 Option<Int>
 ```
 
 `Option<T>` is a built-in algebraic data type equivalent to:
 
 <!-- vera:skip-check category="ILLUSTRATIVE" code="E158" reason="the prelude's own declaration of a reserved name, shown as the compiler injects it (#1469)" -->
-```
+```vera
 public data Option<T> {
   Some(T),
   None
@@ -119,14 +128,15 @@ It represents a value that may or may not be present.
 
 ### 2.3.4 Result Type
 
-```
+<!-- vera:in template="named-type" -->
+```vera
 Result<Int, String>
 ```
 
 `Result<T, E>` is a built-in algebraic data type equivalent to:
 
 <!-- vera:skip-check category="ILLUSTRATIVE" code="E158" reason="the prelude's own declaration of a reserved name, shown as the compiler injects it (#1469)" -->
-```
+```vera
 public data Result<T, E> {
   Ok(T),
   Err(E)
@@ -139,21 +149,21 @@ It represents a computation that may succeed with a value of type `T` or fail wi
 
 User-defined algebraic data types are declared with the `data` keyword:
 
-```
+```vera
 private data List<T> {
   Cons(T, List<T>),
   Nil
 }
 ```
 
-```
+```vera
 private data Tree<T> {
   Leaf(T),
   Node(Tree<T>, Tree<T>)
 }
 ```
 
-```
+```vera
 private data Color {
   Red,
   Green,
@@ -168,11 +178,11 @@ Rules:
 3. Constructor names MUST be unique within the data declaration (E184), and across the file's `data` declarations (E159; §8.5.5).
 4. ADTs may be recursive (a constructor may reference the type being defined), but the recursion MUST be **regular**. In a declaration `N<P…>`, every occurrence of `N`, or of any type mutually recursive with it, MUST supply each type argument as either a **bare parameter of `N`**, or a type that does **not mention any parameter of `N`** at all. An argument that wraps a parameter inside another type constructor is rejected with **E129**.
 
-    `data List<T> { Cons(T, List<T>), Nil }` passes the parameter along unchanged. `data Expr<T> { Lit(T), Add(Expr<Int>, Expr<Int>) }` uses a closed argument, and `data Decl { D(Body<Int>) }` with `data Body<T> { B(T, Decl) }` mixes the two across a mutually recursive pair; all three are regular. `data Nest<T> { N(Nest<Option<T>>), Z }` is not: `Option<T>` wraps the parameter, so each level's argument is larger than the last and the chain of instantiations (`Nest<Int>`, `Nest<Option<Int>>`, `Nest<Option<Option<Int>>>`, …) never repeats. Nothing that reasons over the type structurally can terminate on one: equality, code generation and verification each need the set of instantiations to be finite.
+   `data List<T> { Cons(T, List<T>), Nil }` passes the parameter along unchanged. `data Expr<T> { Lit(T), Add(Expr<Int>, Expr<Int>) }` uses a closed argument, and `data Decl { D(Body<Int>) }` with `data Body<T> { B(T, Decl) }` mixes the two across a mutually recursive pair; all three are regular. `data Nest<T> { N(Nest<Option<T>>), Z }` is not: `Option<T>` wraps the parameter, so each level's argument is larger than the last and the chain of instantiations (`Nest<Int>`, `Nest<Option<Int>>`, `Nest<Option<Option<Int>>>`, …) never repeats. Nothing that reasons over the type structurally can terminate on one: equality, code generation and verification each need the set of instantiations to be finite.
 
-    An occurrence of the declaration's **own** name must additionally keep its parameters in their original positions: `data R<A, B> { CR(R<B, A>), ZR }` is rejected. A permutation does stay finite, but it multiplies (five parameters reach 610 distinct instantiations), and the rule this section states is reuse unchanged and in order. Across a mutually recursive pair there is no such ordering to keep, since each member's parameters are its own.
+   An occurrence of the declaration's **own** name must additionally keep its parameters in their original positions: `data R<A, B> { CR(R<B, A>), ZR }` is rejected. A permutation does stay finite, but it multiplies (five parameters reach 610 distinct instantiations), and the rule this section states is reuse unchanged and in order. Across a mutually recursive pair there is no such ordering to keep, since each member's parameters are its own.
 
-    The condition is on the *arguments*, so it applies wherever a group member occurs, including inside a carrier's type argument: `data Av<T> { CV(Array<Av<Option<T>>>), ZV }` is rejected, while `Array<Av<T>>` is regular.
+   The condition is on the *arguments*, so it applies wherever a group member occurs, including inside a carrier's type argument: `data Av<T> { CV(Array<Av<Option<T>>>), ZV }` is rejected, while `Array<Av<T>>` is regular.
 5. ADTs may be parameterised by type variables.
 6. Type parameters are introduced by `<A, B, ...>` after the type name.
 7. Each constructor is a distinct variant. Constructors with fields carry positional data.
@@ -185,7 +195,7 @@ Rules:
 An ADT may declare an invariant that all values must satisfy:
 
 <!-- vera:skip-check category="FUTURE" code="E130 E200" reason="the data invariant clause is not implemented yet (#686), so vera check reports E130; is_sorted is defined elsewhere (E200)" -->
-```
+```vera
 private data SortedList<T>
   invariant(is_sorted(@SortedList<T>.0))
 {
@@ -201,17 +211,17 @@ The contract verifier checks the invariant at every construction site.  The refe
 Function types include parameter types, return type, and effect annotation. The parameter and return types are written without the `@` a slot declaration carries:
 
 <!-- vera:skip-parse category="FRAGMENT" reason="a bare function type, not a declaration" -->
-```
+```vera
 fn(Int, Int -> Int) effects(pure)
 ```
 
 <!-- vera:skip-parse category="FRAGMENT" reason="a bare function type, not a declaration" -->
-```
+```vera
 fn(String -> Unit) effects(<IO>)
 ```
 
 <!-- vera:skip-parse category="FRAGMENT" reason="a bare function type, not a declaration" -->
-```
+```vera
 fn(Array<T>, fn(T -> Bool) effects(<E>) -> Array<T>) effects(<E>)
 ```
 
@@ -223,7 +233,8 @@ Function types are first-class: functions can be passed as arguments, returned f
 
 A refinement type constrains a base type with a logical predicate:
 
-```
+<!-- vera:in template="named-type" -->
+```vera
 { @Int | @Int.0 > 0 }
 ```
 
@@ -231,7 +242,15 @@ This denotes the type of integers greater than zero. The `@Int.0` in the predica
 
 More examples:
 
-```
+<!-- vera:template name="listed-types" sample="Int"
+type Example = Tuple<
+Unit
+, $line
+>;
+-->
+
+<!-- vera:in template="listed-types" -->
+```vera
 { @Int | @Int.0 >= 0 && @Int.0 < 100 }       -- integers in [0, 100)
 { @Array<Int> | array_length(@Array<Int>.0) > 0 }   -- non-empty integer arrays
 { @String | string_length(@String.0) <= 255 }  -- strings of at most 255 bytes
@@ -289,7 +308,7 @@ The base type `T` is equivalent to `{ @T | true }`.
 
 Type aliases can capture commonly used refinements:
 
-```
+```vera
 type PosInt = { @Int | @Int.0 > 0 };
 type NonEmptyArray<T> = { @Array<T> | array_length(@Array<T>.0) > 0 };
 type Percentage = { @Int | @Int.0 >= 0 && @Int.0 <= 100 };
@@ -354,7 +373,7 @@ The guard is *defence in depth* for the unverified path: where `vera verify` pro
 
 Functions and data types may be parameterised by type variables:
 
-```
+```vera
 private forall<A, B> fn swap(@Tuple<A, B> -> @Tuple<B, A>)
   requires(true)
   ensures(true)
@@ -377,7 +396,7 @@ Type variables:
 Type variables may be constrained using ability constraints:
 
 <!-- vera:skip-parse category="FRAGMENT" reason="a signature with no contracts or body" -->
-```
+```vera
 private forall<T where Ord<T>> fn sort(@Array<T> -> @Array<T>)
 ```
 

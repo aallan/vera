@@ -8,7 +8,8 @@ Vera does not have variable names. Instead, every binding is referenced by its *
 
 The syntax for a slot reference is:
 
-```
+<!-- vera:skip-parse category="ILLUSTRATIVE" code="E005" reason="the form of a slot reference, with placeholder names" -->
+```vera
 @T.n
 ```
 
@@ -47,7 +48,19 @@ A binding is introduced at each of the following positions:
 
 Binding sites are ordered by textual position. Within a single scope, earlier bindings have higher indices (they are farther away):
 
-```
+<!-- vera:template name="evaluated" sample="0"
+public fn example(@Unit -> @Int)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+$fence
+}
+-->
+
+<!-- vera:in template="evaluated" -->
+<!-- vera:run fn="example" stdout="30" -->
+```vera
 let @Int = 10;    -- within subsequent code: @Int.1
 let @Int = 20;    -- within subsequent code: @Int.0
 @Int.0 + @Int.1   -- evaluates to 20 + 10 = 30
@@ -67,7 +80,7 @@ To resolve `@T.n`, the compiler:
 Scopes are nested, and inner scopes are searched before outer scopes:
 
 <!-- vera:skip-parse category="FRAGMENT" reason="an unnamed signature with its contracts, not a declaration" -->
-```
+```vera
 fn(@Int -> @Int)
   requires(@Int.0 > 0)
   ensures(@Int.result > 0)
@@ -105,7 +118,7 @@ The `--json` flag extends the output with a `slot_environments` array for progra
 
 ### Example 1: Simple Function
 
-```
+```vera
 private fn add(@Int, @Int -> @Int)
   requires(true)
   ensures(@Int.result == @Int.0 + @Int.1)
@@ -131,7 +144,7 @@ This follows standard De Bruijn indexing where the most recently introduced bind
 ### Example 2: Mixed Types
 
 <!-- vera:skip-parse category="FRAGMENT" reason="an unnamed signature with its contracts, not a declaration" -->
-```
+```vera
 fn(@Int, @String, @Int -> @String)
   requires(@Int.0 > @Int.1)
   ensures(string_length(@String.result) > 0)
@@ -151,7 +164,7 @@ In `requires(@Int.0 > @Int.1)`: the third parameter must be greater than the fir
 ### Example 3: Nested Let Bindings
 
 <!-- vera:skip-parse category="FRAGMENT" reason="an unnamed signature with its contracts, not a declaration" -->
-```
+```vera
 fn(@Int -> @Int)
   requires(@Int.0 >= 0)
   ensures(@Int.result >= 0)
@@ -174,7 +187,7 @@ Trace:
 ### Example 4: Pattern Matching
 
 <!-- vera:skip-parse category="FRAGMENT" reason="an unnamed signature with its contracts, not a declaration" -->
-```
+```vera
 fn(@Option<Int> -> @Int)
   requires(true)
   ensures(@Int.result >= 0)
@@ -197,7 +210,7 @@ In the `None` arm:
 ### Example 5: Nested Functions (Closures)
 
 <!-- vera:skip-parse category="FRAGMENT" reason="an unnamed signature with its contracts, not a declaration" -->
-```
+```vera
 fn(@Int -> @fn(Int -> Int) effects(pure))
   requires(@Int.0 > 0)
   ensures(true)
@@ -216,7 +229,7 @@ In the inner function body:
 ### Example 6: Tuple Destructuring
 
 <!-- vera:skip-parse category="FRAGMENT" reason="an unnamed signature with its contracts, not a declaration" -->
-```
+```vera
 fn(@Tuple<Int, String, Bool> -> @Int)
   requires(true)
   ensures(@Int.result >= 0)
@@ -238,7 +251,7 @@ After destructuring:
 
 ### Example 7: Recursive Function with Decreases
 
-```
+```vera
 private fn factorial(@Nat -> @Nat)
   requires(@Nat.0 <= 20)
   ensures(@Nat.result >= 1)
@@ -260,7 +273,7 @@ In the else branch after the let:
 
 ### Example 8: Higher-Order Functions
 
-```
+```vera
 private forall<A, B> fn map_array(@Array<A>, @fn(A -> B) effects(pure) -> @Array<B>)
   requires(true)
   ensures(array_length(@Array<B>.result) == array_length(@Array<A>.0))
@@ -275,7 +288,7 @@ Here `@Array<A>.0` refers to the first argument and `@Fn.0` to the function argu
 
 ### Example 9: ADT Construction and Matching
 
-```
+```vera
 private data List<T> {
   Cons(T, List<T>),
   Nil
@@ -299,7 +312,7 @@ In the `Cons` arm:
 
 ### Example 10: Multiple Return-Type References in Contracts
 
-```
+```vera
 private fn clamp_between(@Int, @Int, @Int -> @Int)
   requires(@Int.2 <= @Int.1)
   ensures(@Int.result >= @Int.2 && @Int.result <= @Int.1)
@@ -329,7 +342,7 @@ The contract says: minimum <= maximum (precondition), and the result is between 
 In postcondition (`ensures`) clauses, the special reference `@T.result` refers to the function's return value, where `T` is the return type.
 
 <!-- vera:skip-parse category="FRAGMENT" reason="an unnamed signature with its contracts, not a declaration" -->
-```
+```vera
 fn(@Int -> @Int)
   ensures(@Int.result > @Int.0)
   effects(pure)
@@ -340,7 +353,7 @@ fn(@Int -> @Int)
 If the return type is a compound type:
 
 <!-- vera:skip-parse category="FRAGMENT" reason="an unnamed signature with its contracts, not a declaration" -->
-```
+```vera
 fn(@Int -> @Tuple<Int, String>)
   ensures(match @Tuple<Int, String>.result { Tuple(@Int, @String) -> @Int.0 > @Int.1 })
 ```
@@ -351,7 +364,7 @@ Here `@Tuple<Int, String>.result` refers to the entire return tuple. A slot refe
 
 Function-type parameters use the same `@T.n` system. A binding whose type is written as a function type, `fn(...) effects(...)`, has the type name `Fn`, whatever its parameter, result and effect types, so every such binding is in the one namespace `@Fn.n`: in `fn(@fn(Int -> Int) effects(pure), @fn(Int -> Bool) effects(pure) -> @Bool)`, `@Fn.0` is the second parameter and `@Fn.1` the first. A binding whose type is an alias of a function type takes the alias's name (Section 3.8). A type alias is recommended: it shortens a long function type and gives the parameter a namespace of its own:
 
-```
+```vera
 type IntTransform = fn(Int -> Int) effects(pure);
 
 private fn apply_to_array(@Array<Int>, @IntTransform -> @Array<Int>)
@@ -368,7 +381,7 @@ private fn apply_to_array(@Array<Int>, @IntTransform -> @Array<Int>)
 At the **head** of a slot name, type aliases are **not transparent** for reference resolution (§3.8.1 gives the complementary rule for type *arguments*, which do resolve):
 
 <!-- vera:skip-parse category="FRAGMENT" reason="fn(@PosInt, @Int -> @Int) — no name" -->
-```
+```vera
 type PosInt = { @Int | @Int.0 > 0 };
 
 fn(@PosInt, @Int -> @Int)
@@ -417,7 +430,7 @@ An argument that resolves to a refinement type is written with its predicate, in
 The index is never elided, even when exactly one binding of a given type is in scope. The elided form below is rejected:
 
 <!-- vera:skip-parse category="FRAGMENT" reason="an unnamed signature with its contracts, not a declaration" -->
-```
+```vera
 fn(@Int, @String -> @String)
   requires(string_length(@String) > 0)    -- invalid: the index is missing
   ensures(string_length(@String.result) > @Int)  -- invalid: the index is missing

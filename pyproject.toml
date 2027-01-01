@@ -72,6 +72,9 @@ dev = [
     "ruff>=0.15.21,<0.18",
     "pre-commit>=4.6.0",
     "pip-licenses>=5.5.5",
+    # The CommonMark parser scripts/doc_annotations.py reads documents with
+    # (#2135).  MIT, pure Python; its one dependency is mdurl, MIT too.
+    "markdown-it-py>=4.2",
     # Self-referential extra: dev pulls in [lsp] so CI's single
     # `pip install -e ".[dev]"` can run tests/test_lsp.py without a
     # second pin list to keep in sync (PEP 508 extras self-reference;

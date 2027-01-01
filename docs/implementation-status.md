@@ -1,6 +1,6 @@
-<!-- GENERATED FILE: do not edit.
-     Source: scripts/build_site.py (build_impl_status).
-     Regenerate: python scripts/build_site.py -->
+<!-- GENERATED FILE: do not edit. -->
+<!-- Source: scripts/build_site.py (build_impl_status). -->
+<!-- Regenerate: python scripts/build_site.py -->
 
 # Implementation Status
 

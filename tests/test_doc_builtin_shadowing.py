@@ -27,8 +27,13 @@ def _load():
 
 
 _mod = _load()
-find_shadowing_defs = _mod.find_shadowing_defs
 reject_names = _mod.reject_names
+
+
+def find_shadowing_defs(source: str, reject: frozenset[str]) -> list[tuple[int, str]]:
+    """The gate's findings in one Vera fence holding *source*, by its lines."""
+    found = _mod.find_shadowing_defs(f"```vera\n{source}```\n", reject)
+    return [(line - 1, name) for line, name in found]
 
 
 def test_reject_set_is_the_names_e151_refuses() -> None:
@@ -92,11 +97,15 @@ def test_flags_a_library_function() -> None:
         (1, "option_map")]
 
 
-def test_ignores_prose_mention() -> None:
-    """A backticked prose reference (`the `fn abs``) is not a definition and
-    must not trip the line-leading `fn <name>` matcher."""
+def test_reads_vera_fences_alone() -> None:
+    """Prose, another language and an untagged fence define nothing; the
+    documentation gate reports the untagged fence."""
     reject = reject_names()
-    assert find_shadowing_defs("Use the `fn abs` built-in directly.\n", reject) == []
+    line = "fn abs(@Int -> @Int)\n"
+    assert _mod.find_shadowing_defs(line, reject) == []
+    assert _mod.find_shadowing_defs(f"```text\n{line}```\n", reject) == []
+    assert _mod.find_shadowing_defs(f"```\n{line}```\n", reject) == []
+    assert _mod.find_shadowing_defs(f"text\n\n```vera\n{line}```\n", reject) == [(4, "abs")]
 
 
 def test_a_nested_checkout_is_not_a_doc_surface(tmp_path: Path) -> None:
@@ -182,6 +191,6 @@ def test_repo_docs_are_clean() -> None:
     offenders = {
         f"{md.relative_to(root).as_posix()}:{ln}:{name}"
         for md in _mod.doc_files(root)
-        for ln, name in find_shadowing_defs(md.read_text(encoding="utf-8"), reject)
+        for ln, name in _mod.find_shadowing_defs(md.read_text(encoding="utf-8"), reject)
     }
     assert offenders == set(), f"doc examples redefine built-ins: {sorted(offenders)}"

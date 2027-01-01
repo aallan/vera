@@ -1813,7 +1813,7 @@ def test_census_gated_documents_hold_the_rule() -> None:
         for block in blocks:
             if not gate.selects(block):
                 continue
-            found = _violations(block.content)
+            found = _violations(block.program)
             if not found:
                 continue
             marked = [a for a in block.annotations

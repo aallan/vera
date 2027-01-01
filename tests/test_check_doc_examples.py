@@ -16,7 +16,8 @@ check, verify, run — and these tests hold each piece of it:
   a stale marker), an undefined name fails the check stage, a run
   marker compares exact output, and a run marker the gate could never reach
   is a problem.
-- **Selection** (``TestSelection``): which blocks the gate reads as Vera.
+- **Selection** (``TestSelection``): which blocks the gate reads as Vera; the
+  tag rule, templates and the unread count are tests/test_doc_fences_2135.py's.
 - **The coverage rule** (``TestCoverage``, the wiring cell): every tracked
   document with Vera blocks is gated or exempt with a reason, and pre-commit
   and CI both run the gate over every document.
@@ -491,13 +492,11 @@ class TestSelection:
         assert _MOD.selects(self._block("vera", "1 + 2"))
         assert _MOD.selects(self._block("Vera", "anything at all"))
 
-    def test_an_untagged_declaration_is_read(self) -> None:
-        assert _MOD.selects(self._block("", "-- note\npublic fn f(-> @Int)"))
-        assert _MOD.selects(self._block("", "forall<T> fn id(@T -> @T)"))
-
-    def test_untagged_prose_or_output_is_not(self) -> None:
+    def test_an_untagged_block_is_not_guessed_at(self) -> None:
+        """Its first word says nothing (tests/test_doc_fences_2135.py holds
+        that the gate reports it instead)."""
+        assert not _MOD.selects(self._block("", "public fn f(-> @Int)"))
         assert not _MOD.selects(self._block("", "[E001] Error at main.vera"))
-        assert not _MOD.selects(self._block("", "$ vera check x.vera"))
 
     def test_another_language_is_not(self) -> None:
         assert not _MOD.selects(self._block("bash", "fn looks_like_vera()"))
@@ -509,7 +508,7 @@ class TestSelection:
         text = (
             '<!-- vera:run fn="main" stdout="1" -->\n```bash\nvera run x\n```\n'
             '<!-- vera:skip-parse category="FRAGMENT" reason="r" -->\n'
-            "```\nplain words\n```\n"
+            "```text\nplain words\n```\n"
         )
         findings = _findings(_gate(tmp_path, text))
         assert len(findings.problems) == 2
@@ -683,7 +682,7 @@ class TestCoverage:
         nightly-matrix.yml's: on its schedule it calls ci.yml, whose jobs
         are the run's."""
         ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
-        assert "scripts/check_doc_examples.py" not in ci
+        assert not re.search(r"\bpython3?\b.*scripts/check_doc_examples\.py", ci)
         triggers = ci.split("\njobs:\n", 1)[0]
         for event in ("push", "pull_request", "workflow_call"):
             assert re.search(rf"^  {event}:", triggers, re.MULTILINE), event
@@ -939,130 +938,6 @@ class TestCheckWarnings:
             assert failure is not None
             assert failure.codes == (code,)
             assert f"[{code}]" in failure.message
-
-
-# ---------------------------------------------------------------------------
-# Which untagged blocks are Vera: derived from the grammar
-# ---------------------------------------------------------------------------
-
-
-# One opening per word a program can start with.  A top-level form the
-# grammar gains adds a word to `program_keywords()`, and this table must
-# then gain its opening, so the selector is shown reading every form.
-_SAMPLE_OPENINGS: dict[str, str] = {
-    "ability": "ability Sized<T> {\n  op size(T -> Int);\n}",
-    "data": "data Color {\n  Red\n}",
-    "effect": "effect Log {\n  op note(String -> Unit);\n}",
-    "fn": "fn f(@Int -> @Int)",
-    "forall": "forall<T> fn id(@T -> @T)",
-    "import": "import vera.math;",
-    "module": "module a.b;",
-    "private": "private fn f(@Int -> @Int)",
-    "public": "public data Color {\n  Red\n}",
-    "type": "type Id = Int;",
-}
-
-
-class TestGrammarSelection:
-    """An untagged fence or `<pre>` block is Vera when its first word is a
-    program keyword, as the compiler's own grammar says (#1484 review: the
-    hand regex omitted `ability`, so five spec blocks were never gated).
-    Selection reads that word and nothing else, so it never depends on the
-    block being valid (#1484 re-review: a wrong second token hid a block)."""
-
-    def test_every_program_keyword_has_a_sample(self) -> None:
-        assert set(_SAMPLE_OPENINGS) == set(_MOD.program_keywords())
-
-    @pytest.mark.parametrize("word", sorted(_SAMPLE_OPENINGS))
-    def test_each_top_level_form_is_read(self, word: str) -> None:
-        block = _MOD.CodeBlock(1, "", _SAMPLE_OPENINGS[word], ())
-        assert _MOD.selects(block)
-
-    @pytest.mark.parametrize("text", [
-        "fn(@Int -> @Int) effects(pure) { @Int.0 }",
-        "forall(@Nat, @Nat.0 < 3, fn(@Nat -> @Bool) effects(pure) { true })",
-        "type the command below",
-        "public class Foo {}",
-    ])
-    def test_a_keyword_led_non_program_is_read_until_marked(
-        self, text: str, tmp_path: Path,
-    ) -> None:
-        """Selection is fail-closed (PR #1484 re-review): a block that opens
-        with a program keyword is read whether or not it is a program, and
-        fails until it is fixed or carries a marker with a reason."""
-        assert _MOD.selects(_MOD.CodeBlock(1, "", text, ()))
-        (tmp_path / "bare").mkdir()
-        findings = _findings(_gate(tmp_path / "bare", f"```\n{text}\n```\n"))
-        assert len(findings.failures) == 1
-        assert "[parse]" in findings.failures[0]
-        assert "fix the block or mark it" in findings.failures[0]
-        (tmp_path / "marked").mkdir()
-        marker = '<!-- vera:skip-parse category="ILLUSTRATIVE" reason="not a program" -->\n'
-        marked = _gate(tmp_path / "marked", marker + f"```\n{text}\n```\n")
-        assert _findings(marked) == _MOD.Findings([], [], [])
-
-    # The re-review's nine mistaken openings: each opens with a program
-    # keyword, and the parser rejects its second token.  Selection must not
-    # depend on the block being valid, so every one is read.
-    @pytest.mark.parametrize("text", [
-        "fn Double(@Int -> @Int)",
-        "public type",
-        "public effect",
-        "public ability",
-        "effect logger {",
-        "import Vera.Math;",
-        "module Vera;",
-        "forall T fn",
-        "private import vera.math;",
-    ])
-    def test_a_mistaken_opening_is_read_and_fails(
-        self, text: str, tmp_path: Path,
-    ) -> None:
-        assert _MOD.selects(_MOD.CodeBlock(1, "", text, ()))
-        findings = _findings(_gate(tmp_path, f"```\n{text}\n```\n"))
-        assert len(findings.failures) == 1
-        assert "[parse]" in findings.failures[0]
-        assert "fix the block or mark it" in findings.failures[0]
-
-    def test_a_wrong_second_token_does_not_hide_the_rest(
-        self, tmp_path: Path,
-    ) -> None:
-        """The re-review's repro: the `type` after `public` is the mistake,
-        and the refuted function below it must not go unread with it."""
-        text = "```\npublic type Pos = { @Int | @Int.0 > 0 };\n\n" + _OLD_CORRECT + "\n```\n"
-        findings = _findings(_gate(tmp_path, text))
-        assert len(findings.failures) == 1
-        assert "[parse]" in findings.failures[0]
-
-    @pytest.mark.parametrize("text", ["types are checked", "fnord", "publicly"])
-    def test_a_word_that_only_starts_like_a_keyword_is_not_read(
-        self, text: str,
-    ) -> None:
-        assert not _MOD.selects(_MOD.CodeBlock(1, "", text, ()))
-
-    @pytest.mark.parametrize("text", ["fn foo bar", "data Foo = x"])
-    def test_a_wrong_third_token_does_not_hide_the_block(
-        self, text: str, tmp_path: Path,
-    ) -> None:
-        """The block is gated, and the parse stage reports the third token
-        (PR #1484 review)."""
-        assert _MOD.selects(_MOD.CodeBlock(1, "", text, ()))
-        findings = _findings(_gate(tmp_path, f"```\n{text}\n```\n"))
-        assert len(findings.failures) == 1 and "[parse]" in findings.failures[0]
-
-    def test_an_untagged_ability_block_is_gated(self, tmp_path: Path) -> None:
-        """The reviewer's repro: an untagged fence opening with `ability`
-        and holding the refuted example is gated, and fails verify."""
-        text = "```\nability Sized<T> {\n  op size(T -> Int);\n}\n\n" + _OLD_CORRECT + "\n```\n"
-        findings = _findings(_gate(tmp_path, text))
-        assert len(findings.failures) == 1
-        assert "[verify]" in findings.failures[0] and "[E500]" in findings.failures[0]
-
-    def test_the_spec_ability_blocks_are_gated(self) -> None:
-        blocks, _problems = _MOD.scan_document(ROOT / "spec" / "09-standard-library.md")
-        ability = [b for b in blocks if b.lang == "" and b.content.lstrip().startswith("ability")]
-        assert len(ability) >= 5
-        assert all(_MOD.selects(b) for b in ability)
 
 
 # ---------------------------------------------------------------------------
@@ -1525,7 +1400,7 @@ class TestLiveEnumeration:
         repo = tmp_path / "repo"
         repo.mkdir()
         files = {
-            "page.html": f"<pre>\n{_TWO}\n</pre>\n",
+            "page.html": f'<pre class="language-vera">\n{_TWO}\n</pre>\n',
             "guide.md": _fence(_TWO),
             "notes.txt": _fence(_TWO),
         }
@@ -1613,9 +1488,9 @@ class TestInstrumentPieces:
     review)."""
 
     @pytest.mark.parametrize("name,text", [
-        ("page.html", "<pre>public fn f(-> @Int)</pre>\n"),
+        ("page.html", '<pre class="language-vera">x</pre>\n'),
         ("notes.txt", "```vera\nx\n```\n"),
-        ("untagged.md", "```\npublic fn f(-> @Int)\n```\n"),
+        ("capital.md", "```Vera\nx\n```\n"),
         ("tilde.md", "~~~vera\nx\n~~~\n"),
         ("indented.md", "- item\n\n  ```vera\n  x\n  ```\n"),
     ])

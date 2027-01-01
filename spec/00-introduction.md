@@ -80,7 +80,7 @@ When a diagnostic prints an inferred type it could not fully determine, the unkn
 
 ### 0.5.2 Example
 
-```
+```text
 [E001] Error at main.vera, line 2, column 1:
 
     {
