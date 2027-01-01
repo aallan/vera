@@ -899,8 +899,11 @@ private fn sum(@List<Int> -> @Int)
         # converts it with `float_to_int(float_clamp(...))`.  The clamp's
         # bounds in order are proved, and the conversion's range is a
         # run-time check: +1 T1, +1 T3: 509/99/608 -> 510/100/610.
-        assert t1 == 510, f"Expected 510 T1, got {t1}"
-        assert t3 == 100, f"Expected 100 T3, got {t3}"
+        # #2137: a `requires` that calls `string_length` is read whole, one
+        # each in `http.vera`, `inference.vera` and `async_http_fanout.vera`:
+        # +3 T1, -3 T3: 510/100/610 -> 513/97/610.
+        assert t1 == 513, f"Expected 513 T1, got {t1}"
+        assert t3 == 97, f"Expected 97 T3, got {t3}"
         assert total == 610, f"Expected 610 total, got {total}"
         # Zero is the load-bearing value, not a vacuous one: every corpus
         # narrowing is now covered by an emitted guard, so any reappearance

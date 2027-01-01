@@ -537,7 +537,7 @@ def test_repro_2158_what_the_user_reads_is_true_of_a_byte() -> None:
             (fn("g(@Int -> @Int)", "@Int.0", requires="@Int.0 <= 255")
              + fn("f(@Byte -> @Int)", "g(byte_to_int(@Byte.0))"), "E532",
              "or depends on what a type states that no proof is told"),
-            ("type D = { @Byte | string_length(int_to_string("
+            ("type D = { @Byte | string_length(show("
              "byte_to_int(@Byte.0))) < 2 };\n\n"
              + fn("f(@D -> @Int)", "1",
                   requires="byte_to_int(@D.0) != 0"), "E521",

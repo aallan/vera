@@ -43,7 +43,7 @@ import z3
 from tests import pipeline
 from tests.codegen_helpers import under_handler
 from vera import ast, fold
-from vera.smt import SlotEnv, SmtContext
+from vera.smt import SlotEnv, SmtContext, Weak
 
 pytestmark = pytest.mark.matrix(decides=["vera/smt.py", "vera/fold.py"])
 
@@ -596,16 +596,30 @@ def test_a_stand_in_outweighs_a_callees_ensures() -> None:
     """A value built on both is one a stand-in decides, in either order."""
     smt = SmtContext()
     opaque, promised = z3.Int("_opaque_get_1_1"), z3.Int("promised")
-    smt._taint(promised, by_ensures=True)
+    smt._taint(promised, kind=Weak.PROMISED)
     for name, by, decided in (("one", (promised,), False),
                               ("two", (promised, opaque), True)):
         built = z3.Int(name)
         smt._taint(built, by)
         assert smt._mentions_stand_in(built)
-        assert smt._mentions_stand_in(built, by_ensures=False) is decided
+        assert smt._mentions_stand_in(built, Weak.TIED) is decided
     smt._taint(promised, (opaque,))
-    smt._taint(promised, by_ensures=True)
-    assert smt._mentions_stand_in(promised, by_ensures=False)
+    smt._taint(promised, kind=Weak.PROMISED)
+    assert smt._mentions_stand_in(promised, Weak.UNREAD)
+
+
+def test_a_reset_forgets_which_values_are_weak() -> None:
+    """The record is by a term's id, which a later term may be given.  Read
+    as a stand-in, that term would lose what it owes at a call's binding, and
+    the callee's facts would be assumed without it."""
+    smt = SmtContext()
+    term = z3.Int("owing")
+    for kind in Weak:
+        smt._taint(term, kind=kind)
+        assert smt._statable_part(term > 0) is None or kind is Weak.PROMISED
+        smt.reset()
+        assert not smt._mentions_stand_in(term)
+        assert smt._statable_part(term > 0) is not None
 
 
 def test_an_argument_a_stand_in_decides_is_left_to_its_check() -> None:

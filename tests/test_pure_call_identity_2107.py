@@ -583,7 +583,7 @@ SENTENCES: dict[str, tuple[str, str, set[tuple[str, str]]]] = {
         "ensures", {("violated", "")}),
     "two_calls_of_a_built_in": (
         twice(LONG, "@String", "long(string_upper(@String.0))"),
-        "ensures", {("tier3", "E522")}),
+        "ensures", PROVED),
     "a_built_in_bound_by_a_let": (
         twice(LONG, "@String", "long(@String.0)",
               "let @String = string_upper(@String.0);\n  "),

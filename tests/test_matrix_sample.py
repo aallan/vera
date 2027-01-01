@@ -793,6 +793,7 @@ MARKED_FILES = (
     "test_persistent_map_set_1676.py",
     "test_pragma_placement_matrix.py",
     "test_prelude_demand_matrix.py",
+    "test_pure_builtin_identity_2137.py",
     "test_host_argument_domains_1502.py",
     "test_random_in_module_1502.py",
     "test_ranges_one_level_1731.py",

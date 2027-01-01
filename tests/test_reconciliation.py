@@ -514,17 +514,37 @@ def test_taking_the_record_away_leaves_the_check_unrecorded(
         for m in result.mismatches), result.mismatches
 
 
-def test_a_prologue_check_is_also_its_own_requires_record() -> None:
+def test_a_prologue_check_is_also_its_own_requires_record(
+    tmp_path: Path,
+) -> None:
     """A precondition's prologue check answers its function's `requires`
     record as well as every caller's `call_pre`: without the call site's
     record it is still accounted for."""
-    run, pairs = _pair("tests/conformance/ch09_inference.vera", "call_pre", 18)
-    record, check = pairs[0]
+    run = _written(tmp_path, "prologue.vera", """\
+private fn shown(@Int -> @Bool)
+  requires(string_length(show(@Int.0)) > 0)
+  ensures(true)
+  effects(pure)
+{
+  true
+}
+
+public fn main(@Unit -> @Bool)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  shown(5)
+}
+""")
+    assert run.reconciliation is not None
+    ((record, check),) = [(r, c) for r, c in run.reconciliation.pairs
+                          if r.kind == "call_pre"]
     records = [r for r in run.verify_result.obligations  # type: ignore[union-attr]
                if r is not record]
     result = _rejoin(run, records=records)
     assert not any(m.kind == "guarded_unrecorded" for m in result.mismatches)
-    # `classify`'s own `requires` is Tier 3 (E521), so it is a pair too.
+    # `shown`'s own `requires` is Tier 3 (E521), so it is a pair too.
     assert any(r.kind == "requires" for r, c in result.pairs if c is check)
 
 

@@ -1667,7 +1667,10 @@ LIBRARY_VERIFIED: dict[str, dict[tuple[str, str], int]] = {
                  # append (21 proved and 12 checked at run time while the
                  # frame was written inside the append, which checked the
                  # whole stack): its fields are judged where it is bound.
-                 ("verified", "nat_bind"): 21, ("tier3", "nat_bind"): 4,
+                 # #2137: `mp_cells` takes 1 from `string_length` of a slot
+                 # under a condition that reads the same call as greater than
+                 # a `Nat`, so that binding is proved.
+                 ("verified", "nat_bind"): 22, ("tier3", "nat_bind"): 3,
                  ("tier3", "nat_sub"): 11,
                  ("tier3", "refine_bind"): 31},
     "md_render": {("verified", "requires"): 31, ("verified", "ensures"): 31,
