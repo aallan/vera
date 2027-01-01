@@ -944,3 +944,39 @@ def test_repro_2137_a_warm_session_answers_as_a_cold_one(
     statuses(warm, ISSUE)
     assert statuses(warm, edited) == statuses(VerificationSession(), edited)
     assert statuses(warm, ISSUE) == statuses(VerificationSession(), ISSUE)
+
+
+def test_repro_2137_two_arguments_swapped_are_two_lists() -> None:
+    """`string_replace("b", "ab", "")` is not `string_replace("ab", "b", "")`:
+    the same two values in another order are another list of arguments."""
+    one, other = '@String.0, @String.1, ""', '@String.1, @String.0, ""'
+    program = fn(
+        "same(@String, @String -> @Bool)",
+        f"string_replace({one}) == string_replace({other})",
+        ensures="@Bool.result") + fn(
+        "go(@Unit -> @Bool)", 'same("ab", "b")', visibility="public ")
+    assert pipeline.run(program, "go", []).trap is not None
+    assert rows(program, "ensures") == [("tier3", "E522")]
+
+
+def test_repro_2137_every_part_of_a_requires_is_read() -> None:
+    """A part the rule does not reach leaves the clause to run time, wherever
+    in the clause it stands."""
+    parts = ("string_length(@String.0) > 0", 'show(@String.0) != "x"')
+    for clause in (" && ".join(parts), " && ".join(reversed(parts))):
+        program = fn("same(@String -> @Int)", "1", requires=clause)
+        assert rows(program, "requires") == [("tier3", "E521")], clause
+
+
+def test_repro_2137_what_is_built_on_a_tied_result_is_tied() -> None:
+    """A declared function's result on a tied argument owes the callee's
+    check what the argument itself would, so the caller keeps what the callee
+    promises past that check."""
+    for argument in ("string_length(@String.0)",
+                     "more(string_length(@String.0))"):
+        program = ("type Big = { @Int | @Int.0 > 3 };\n\n"
+                   + fn("more(@Nat -> @Int)", "@Nat.0 + 1")
+                   + fn("five(@Big -> @Int)", "5", ensures="@Int.result == 5")
+                   + fn("same(@String -> @Int)", f"five({argument})",
+                        ensures="@Int.result == 5"))
+        assert rows(program, "ensures") == PROVED, argument
