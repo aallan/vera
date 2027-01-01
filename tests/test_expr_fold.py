@@ -250,7 +250,9 @@ def test_expr_classes_are_every_expr_subclass_vera_ast_declares() -> None:
 
 
 def test_the_order_table_is_the_documented_one() -> None:
-    """One exception to declaration order, and it is evaluation order."""
+    """One exception to declaration order: the fold visits a handled body
+    before the clauses.  Where the clauses are evaluated is
+    `vera.smt.evaluation_order`'s to say."""
     assert set(fold.ORDER) == {ast.HandleExpr}
     assert fold.ORDER[ast.HandleExpr].fields == (
         "effect", "state", "body", "clauses")

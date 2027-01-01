@@ -119,10 +119,11 @@ class FieldOrder:
 ORDER: dict[type[ast.Node], FieldOrder] = {
     ast.HandleExpr: FieldOrder(
         ("effect", "state", "body", "clauses"),
-        "evaluation order: the state's initialiser runs before the handled "
-        "body, and a clause runs only when the body performs its operation, "
-        "so the clauses come after the body; the declaration writes them "
-        "before it.  The verifier's walks visit a handler in this order",
+        "the order the fold, and the verifier's walks on it, visit a handler "
+        "in: the state's initialiser, the handled body, then the clauses, "
+        "which the declaration writes before the body.  It is the order of "
+        "evaluation except where `vera.smt.evaluation_order` says otherwise, "
+        "for a handler whose operations return into the body",
     ),
 }
 

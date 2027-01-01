@@ -681,6 +681,7 @@ MARKED_FILES = (
     "test_call_facts_after_obligations_1706.py",
     "test_callee_body_2158.py",
     "test_check_implies_compile.py",
+    "test_clause_reads_its_operation_2083.py",
     "test_clone_decreases_1569.py",
     "test_clone_suffix_1774.py",
     "test_closure_argument_polarity.py",
