@@ -70,6 +70,10 @@ pytestmark = pytest.mark.matrix(decides=[
     "vera/checker/core.py",
     "vera/checker/expressions.py",
     "vera/checker/resolution.py",
+    # The census reads the documentation gate's blocks, so the gate's
+    # reader decides which programs it holds.
+    "scripts/check_doc_examples.py",
+    "scripts/doc_annotations.py",
 ])
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -562,7 +566,8 @@ def test_the_context_reaches_the_construct(construct: str, value: str,
 #: constructor pattern names, by reason, with each open part the census
 #: finds in them (`line:column: type`, a minted variable's number read as `n`):
 #: a part found beyond these fails, and one of these no longer found makes
-#: the exemption stale.
+#: the exemption stale.  A document's block is named by its place among the
+#: document's blocks, which an edit above it moves.
 CENSUS_EXEMPT: dict[str, tuple[str, frozenset[str]]] = {
     'tests/conformance/ch09_generic_none_nested.vera': (
         '`match nest(()) { Some(@Option<Int>) .. }`: only a constructor pattern names the variable',
@@ -615,6 +620,12 @@ CENSUS_EXEMPT: dict[str, tuple[str, frozenset[str]]] = {
             '219:23: Result<Int, E$n>',
             '219:23: result_map: E#b = E$n',
             '219:34: Result<Int, E$n>',
+        })),
+    'spec/04-expressions.md#20': (
+        '`[]` listed as a value: no context names the element type (§4.12.1)',
+        frozenset({
+            '6:1: Tuple<Unit, Array<Int>, Array<String>, Array<?>>',
+            '10:3: Array<?>',
         })),
 }
 
@@ -682,6 +693,22 @@ def test_repro_two_open_parts_on_one_line_are_two_findings() -> None:
     assert len(same) == 2, same
     exempt = frozenset(f for f in found if f.startswith(same[0].split(" ")[0]))
     assert same[1] in found - exempt, (found, exempt)
+
+
+def test_repro_every_exemption_names_a_program_with_its_parts(
+        doc_workspace: Any) -> None:
+    """Each exemption names a program the census reads, which checks and
+    holds exactly the exempt parts.  The census is sampled and this is not:
+    an edit that moves a document's blocks, a program the checker now
+    refuses and a part no longer found each fail here."""
+    corpus = {label: (path, block) for label, path, block in _CORPUS}
+    assert set(CENSUS_EXEMPT) <= set(corpus), set(CENSUS_EXEMPT) - set(corpus)
+    for label, (_why, parts) in CENSUS_EXEMPT.items():
+        path, block = corpus[label]
+        checked = pipeline.check(
+            doc_workspace.write(*block) if path is None else path)
+        assert checked.ok, label
+        assert _census_parts(checked) == parts, label
 
 
 @pytest.mark.parametrize(("label", "path", "block"), _CORPUS,
