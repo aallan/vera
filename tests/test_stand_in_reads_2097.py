@@ -608,6 +608,20 @@ def test_a_stand_in_outweighs_a_callees_ensures() -> None:
     assert smt._mentions_stand_in(promised, Weak.UNREAD)
 
 
+def test_a_reset_forgets_which_values_are_weak() -> None:
+    """The record is by a term's id, which a later term may be given.  Read
+    as a stand-in, that term would lose what it owes at a call's binding, and
+    the callee's facts would be assumed without it."""
+    smt = SmtContext()
+    term = z3.Int("owing")
+    for kind in Weak:
+        smt._taint(term, kind=kind)
+        assert smt._statable_part(term > 0) is None or kind is Weak.PROMISED
+        smt.reset()
+        assert not smt._mentions_stand_in(term)
+        assert smt._statable_part(term > 0) is not None
+
+
 def test_an_argument_a_stand_in_decides_is_left_to_its_check() -> None:
     """The other side of the test above: what a stand-in itself owes is no
     guard on the callee's facts (#1696).  The call checks it at run time, so

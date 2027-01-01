@@ -6058,8 +6058,8 @@ class SmtContext:
         established.  It is still the callee's result for those arguments
         (`_one_result`).
 
-        No goal that reads it is refuted, since the solver would choose a
-        value the callee does not give.  Where it is the callee's one result,
+        A goal that reads it is refuted only where no value of it makes the
+        goal true, given what holds there.  Where it is the callee's one result,
         its arguments decide it, and it is recorded so (`Weak.TIED`): a
         `requires` that reads it is read whole, while a call's binding still
         leaves what it owes to the callee's run-time check

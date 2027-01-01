@@ -18,6 +18,10 @@ this matrix without a line here.
   call on an argument the verifier has no term for.
 - `test_a_premise_alone_refutes_nothing` has the result in a premise and not
   in the goal: what an argument owes a callee.
+- `test_a_goal_no_value_makes_true_is_refused` is the other half: a tie can
+  show that a goal is false whatever the result is.  The verifier of before
+  #2137 left each of these to its run-time check, so each is a refusal the
+  tie adds, and a run of each stops.
 - `test_a_run_gives_one_result` is the oracle.  It reads nothing of the
   verifier: it runs each pure built-in twice on arguments built twice, and
   compares what the two results print.
@@ -357,6 +361,69 @@ def test_a_premise_alone_refutes_nothing(
 
 
 # =====================================================================
+# A goal no value of the result makes true
+# =====================================================================
+
+class Refused(NamedTuple):
+    """An obligation of `same`, by its kind, where the same call on both
+    sides makes it false (*twice*), and where it contradicts the caller's
+    `requires(string_length(@String.0) == 4)` (*against*).  Each is a body,
+    and an `ensures` where the goal is one."""
+    kind: str
+    twice: tuple[str, str]
+    against: tuple[str, str]
+
+
+SIZE = "string_length(@String.0)"
+REFUSED: dict[str, Refused] = {
+    "ensures": Refused(
+        "ensures", ("1", f"{SIZE} != {SIZE}"), ("1", f"{SIZE} < 4")),
+    "assert": Refused(
+        "assert", (f"assert({SIZE} != {SIZE});\n  1", "true"),
+        (f"assert({SIZE} < 4);\n  1", "true")),
+    "division": Refused(
+        "div_zero", (f"10 / ({SIZE} - {SIZE})", "true"),
+        (f"10 / ({SIZE} - 4)", "true")),
+    "nat_subtraction": Refused(
+        "nat_sub",
+        (f"let @Nat = 1;\n  let @Nat = {SIZE} - ({SIZE} + @Nat.0);\n  1",
+         "true"),
+        (f"let @Nat = 5;\n  let @Nat = {SIZE} - @Nat.0;\n  1", "true")),
+    "index": Refused(
+        "index_bounds", (f"[7, 8][{SIZE} - {SIZE} + 2]", "true"),
+        (f"[7, 8][{SIZE}]", "true")),
+    "precondition": Refused(
+        "call_pre", (f"positive({SIZE} - {SIZE})", "true"),
+        ("short(@String.0)", "true")),
+    "narrowing": Refused(
+        "refine_bind", (f"let @Pos = {SIZE} - {SIZE};\n  1", "true"),
+        ("let @Short = @String.0;\n  1", "true")),
+}
+
+
+@pytest.mark.parametrize("how", ["twice", "against"])
+@pytest.mark.parametrize("goal", REFUSED)
+def test_a_goal_no_value_makes_true_is_refused(goal: str, how: str) -> None:
+    """The run is the oracle: it reaches the goal, and stops there."""
+    cell = REFUSED[goal]
+    body, ensures = cell.twice if how == "twice" else cell.against
+    program = (
+        "type Pos = { @Int | @Int.0 > 0 };\n\n"
+        "type Short = { @String | string_length(@String.0) < 4 };\n\n"
+        + fn("positive(@Int -> @Int)", "@Int.0", requires="@Int.0 > 0")
+        + fn("short(@String -> @Int)", "1", requires=f"{SIZE} < 4")
+        + fn("same(@String -> @Int)", body, ensures=ensures,
+             requires="true" if how == "twice" else f"{SIZE} == 4")
+        + fn("go(@Unit -> @Int)", 'same("abcd")', visibility="public "))
+    compiled = pipeline.run(program, "go", [])
+    assert compiled.trap is not None, program
+    found = [s for s, _ in rows(program, cell.kind, claim={
+        "precondition": "@Int.0 > 0" if how == "twice" else SIZE,
+    }.get(goal, ""))]
+    assert "violated" in found, (found, program)
+
+
+# =====================================================================
 # The oracle: a run
 # =====================================================================
 
@@ -642,9 +709,9 @@ def test_repro_2137_a_caller_that_states_the_predicate_proves_it() -> None:
         assert rows(program, kind) == PROVED
 
 
-def test_repro_2137_a_goal_that_reads_the_result_is_not_refuted() -> None:
-    """Whatever the caller owes of the result itself: the solver would choose
-    a length the string does not have."""
+def test_repro_2137_a_goal_that_some_value_makes_true_is_not_refuted() -> None:
+    """Each goal reads the result, and one length makes it true and another
+    false: the solver would choose a length the string does not have."""
     program = fn("wants(@Nat -> @Nat)", "@Nat.0", requires="@Nat.0 > 3") + fn(
         "same(@String -> @Nat)",
         "assert(string_length(@String.0) < 100);\n"
@@ -654,6 +721,105 @@ def test_repro_2137_a_goal_that_reads_the_result_is_not_refuted() -> None:
              for kind in ("ensures", "assert", "call_pre", "div_zero")}
     assert all(found.values()), found
     assert {s for of in found.values() for s, _ in of} == {"tier3"}, found
+
+
+def test_repro_2137_a_goal_false_for_every_value_is_refused() -> None:
+    """Three programs whose run stops at the goal.  Each goal was Tier 3
+    before a tie could show that no value makes it true."""
+    program = fn(
+        "against(@String -> @Int)",
+        "assert(string_length(@String.0) <= 3);\n  1",
+        requires="string_length(@String.0) > 3") + fn(
+        "promised(@String -> @Bool)", "true",
+        ensures="string_upper(@String.0) != string_upper(@String.0)") + fn(
+        "divided(@String -> @Int)",
+        "10 / (string_length(@String.0) - string_length(@String.0))") + fn(
+        "go_against(@Unit -> @Int)", 'against("abcdef")',
+        visibility="public ") + fn(
+        "go_promised(@Unit -> @Bool)", 'promised("abcdef")',
+        visibility="public ") + fn(
+        "go_divided(@Unit -> @Int)", 'divided("abcdef")',
+        visibility="public ")
+    for owner, kind in (("against", "assert"), ("promised", "ensures"),
+                        ("divided", "div_zero")):
+        assert pipeline.run(program, f"go_{owner}", []).trap is not None
+        assert [s for s, _ in rows(program, kind, owner)] == ["violated"]
+
+
+def test_repro_2137_a_call_no_input_makes_right_is_refused() -> None:
+    """Whether or not a run reaches the call, as where the value is an
+    `Int`: `show` of an `Int` is never `x`."""
+    def program(ty: str, size: str, text: str) -> str:
+        return fn(f"short(@{ty} -> @Int)", "1", requires=f"{size} <= 3") + fn(
+            f"same(@{ty}, @Bool -> @Int)",
+            f'if show(@Bool.0) == "x" then {{ short(@{ty}.0) }} else {{ 2 }}',
+            requires=f"{size} > 3") + fn(
+            "go(@Unit -> @Int)", f"same({text}, true)", visibility="public ")
+
+    text = program("String", "string_length(@String.0)", '"abcdef"')
+    number = program("Int", "@Int.0", "9")
+    for each in (text, number):
+        assert pipeline.run(each, "go", []).value == 2
+        assert rows(each, "call_pre") == [("violated", "E501")]
+
+
+def _up(size: str, visibility: str = "private ") -> str:
+    """A function that appends three characters and states that it appends
+    one, which nothing proves or checks (`E543`)."""
+    return fn("up(@String -> @String)", 'string_concat(@String.0, "xyz")',
+              ensures=f"{size}(@String.result) == {size}(@String.0) + 1",
+              visibility=visibility)
+
+
+def test_repro_2137_a_true_goal_against_a_false_promise_is_refused() -> None:
+    """The mechanism of #1993, and not of the tie: a callee's `ensures` that
+    nothing proves or checks is a premise of its caller, and the verdict is
+    the same where the clause calls a declared function."""
+    def program(size: str) -> str:
+        return fn("long(@String -> @Nat)", "string_length(@String.0)") + _up(
+            size) + fn(
+            "same(@String -> @Int)",
+            f"assert({size}(up(@String.0)) == {size}(@String.0) + 3);\n  7"
+        ) + fn("go(@Unit -> @Int)", 'same("ab")', visibility="public ")
+
+    for size in ("string_length", "long"):
+        assert pipeline.run(program(size), "go", []).value == 7
+        assert rows(program(size), "ensures", "up") == [
+            ("tier3_unguarded", "E543")]
+        assert rows(program(size), "assert") == [("violated", "E507")]
+
+
+def _imported(root: Path) -> Path:
+    return pipeline.write_tree(root, {
+        "lib.vera": _up("string_length", "public "),
+        "main.vera": "import lib(up);\n\n" + fn(
+            "same(@String -> @String)", "up(@String.0)",
+            ensures="string_length(@String.result) "
+                    "== string_length(@String.0) + 1") + fn(
+            "go(@Unit -> @Nat)", 'string_length(same("a"))',
+            visibility="public ")})
+
+
+def test_repro_2137_a_proof_rests_on_an_imported_promise(
+    tmp_path: Path,
+) -> None:
+    """The caller's `ensures` is proved from an imported one that nothing
+    proves or checks, and the run breaks it (#1993)."""
+    entry = _imported(tmp_path)
+    assert pipeline.run(entry, "go", []).value == 4
+    assert rows(entry, "ensures") == PROVED
+    assert rows(tmp_path / "lib.vera", "ensures", "up") == [
+        ("tier3_unguarded", "E543")]
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
+    "#1993: a caller's proof rests on an imported `ensures` that nothing "
+    "proves or checks, and the importing file's output does not say so"))
+def test_repro_2137_the_importing_files_output_has_a_disclosure(
+    tmp_path: Path,
+) -> None:
+    verified = pipeline.verify(_imported(tmp_path))
+    assert verified.warnings or verified.errors
 
 
 @pytest.mark.parametrize("callee", [
@@ -675,6 +841,32 @@ def test_repro_2137_a_requires_of_a_declared_function(callee: str) -> None:
         ensures="size(@Int.0, @String.0) > 2")
     assert rows(program, "requires", claim="size(") == PROVED
     assert rows(program, "ensures", claim="size(") == PROVED
+
+
+def test_repro_2137_a_requires_reads_any_declared_call() -> None:
+    """A call the rule reaches does not leave a `requires` to run time,
+    whatever the callee's `ensures` calls.  A value the rule does not reach
+    does: read directly, as an argument, or in a refinement."""
+    tell = "@Bool.result == (show(@Int.0) == \"5\")"
+    program = (
+        'type Shown = { @Int | show(@Int.0) != "7" };\n\n'
+        "type Long = { @String | string_length(@String.0) > 3 };\n\n"
+        + fn("tell(@Int -> @Bool)", 'show(@Int.0) == "5"', ensures=tell)
+        + fn("mixed(@Int -> @Bool)", "@Int.0 == 5", ensures=tell)
+        + fn("shown(@Int -> @Shown)", "5") + fn("long(@Int -> @Long)", '"abcd"')
+        + fn("alone(@Int -> @Int)", "1", requires="tell(@Int.0)")
+        + fn("both(@Int -> @Int)", "1",
+             requires="tell(@Int.0) == mixed(@Int.0)")
+        + fn("returned(@Int -> @Int)", "1", requires='long(@Int.0) != "x"')
+        + fn("direct(@Int -> @Int)", "1",
+             requires='tell(@Int.0) && show(@Int.0) != "7"')
+        + fn("argument(@Int -> @Int)", "1",
+             requires="tell(string_length(show(@Int.0)))")
+        + fn("refined(@Int -> @Int)", "1", requires="shown(@Int.0) > 2"))
+    for owner in ("alone", "both", "returned"):
+        assert rows(program, "requires", owner) == PROVED
+    for owner in ("direct", "argument", "refined"):
+        assert rows(program, "requires", owner) == [("tier3", "E521")]
 
 
 def test_repro_2137_two_trees_are_two_arguments() -> None:
