@@ -132,7 +132,6 @@ def _rows(source: str, kind: str) -> list[str]:
             if o.fn_name == "f" and o.kind == kind]
 
 
-@pytest.mark.xfail(strict=True, reason="#2083: the clause order")
 def test_repro_a_later_call_does_not_prove_a_clauses_division() -> None:
     """`ge(z(()))` runs after the `get`, so its promise is no fact at the
     division, which is refused as it is without the call."""
@@ -144,7 +143,6 @@ def test_repro_a_later_call_does_not_prove_a_clauses_division() -> None:
     assert _rows(without, "div_zero") == ["violated"]
 
 
-@pytest.mark.xfail(strict=True, reason="#2083: the clause order")
 def test_repro_a_later_call_does_not_prove_a_clauses_assert() -> None:
     trap = pipeline.run(_ASSERTS, "f", [], file=FILE).trap
     assert "Assertion failed (line 25)" in str(trap)
@@ -242,15 +240,6 @@ HANDLERS = {
 CELLS = [(h, c, r, w) for h in HANDLERS for c in CHECKS
          for r in READS for w in WHERE]
 
-#: The cells `evaluation_order` gives the wrong answer for while it numbers a
-#: `State` handler's clauses after its body.
-WRONG = pytest.mark.xfail(strict=True, reason="#2083: the clause order")
-
-
-def _wrong(handler: str, reads: str, where: str) -> bool:
-    return (handler != "exn" and reads == "call"
-            and where in ("body_before", "body_after"))
-
 
 def _program(handler: str, check: str, reads: str, where: str, value: int) -> str:
     learn = f"let @Nat = bound({READS[reads]}); "
@@ -293,9 +282,7 @@ def _proved(handler: str, reads: str, where: str) -> bool:
     return reads == "call" and where in ("before", "clause")
 
 
-@pytest.mark.parametrize(("handler", "check", "reads", "where"), [
-    pytest.param(h, c, r, w, marks=[WRONG] if _wrong(h, r, w) else [])
-    for h, c, r, w in CELLS])
+@pytest.mark.parametrize(("handler", "check", "reads", "where"), CELLS)
 def test_a_clauses_check_reads_what_held_at_its_operation(
         handler: str, check: str, reads: str, where: str) -> None:
     spec = CHECKS[check]
@@ -331,7 +318,6 @@ def _handle(effect: str) -> ast.HandleExpr:
         body=ast.Block((), ast.IntLit(2)))
 
 
-@WRONG
 def test_repro_a_state_clause_stands_before_the_handled_body() -> None:
     """After the state's first value, which every clause may read from, and
     before the body, nothing of which is known at an operation."""

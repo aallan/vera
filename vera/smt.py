@@ -1046,9 +1046,16 @@ def evaluation_order(root: ast.Node) -> dict[int, Span]:
     the order the compiled code evaluates the nodes (#1925): one counter
     over a depth-first walk of `vera.fold.children`, so a node's operands,
     arguments and elements exit before it does, left to right, a statement
-    exits before the next one is entered, and a handler's clauses come
-    after its body.  A fact learned at a node holds from its exit; a row
-    at a node is asked before it (spec §6.4.3).
+    exits before the next one is entered.  A fact learned at a node holds
+    from its exit; a row at a node is asked before it (spec §6.4.3).
+
+    A handler's clause stands where it runs.  Where an operation returns
+    into the body (`vera.lowering.handled_body_runs_to_its_end`), that is at
+    the operation, which may be the first thing the body does, so the
+    clauses come before the body and read nothing it learns (#2083).  Any
+    other clause comes after the body, as the fold visits it: an `Exn` one
+    runs once the body has thrown, and every fact of the body has ended
+    there.
 
     With them, the last point a fact learned at the node may be read at
     (`Span.until`, #2074): the exit of the innermost node around it that may
@@ -1074,9 +1081,13 @@ def evaluation_order(root: ast.Node) -> dict[int, Span]:
         enters[id(node)] = counter
         stack.append((node, scope, True))
         early = {id(child) for child in _may_stop_early(node)}
+        children = fold.children(node)
+        if (isinstance(node, ast.HandleExpr)
+                and handled_body_runs_to_its_end(node.effect)):
+            children = (*(c for c in children if c is not node.body), node.body)
         stack.extend(
             (child, id(child) if id(child) in early else scope, False)
-            for child in reversed(fold.children(node)))
+            for child in reversed(children))
     return {
         node_id: Span(enter, leave,
                       _END if scope is None else found[scope][1])
