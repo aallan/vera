@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import html as html_mod
 import importlib.util
 import json
 import re
@@ -25,6 +24,8 @@ from vera.errors import (
     _get_source_line,
 )
 from vera.parser import parse
+
+from tests.doc_fences import READER
 
 ROOT = Path(__file__).parent.parent
 README = ROOT / "README.md"
@@ -281,65 +282,38 @@ class TestVeraError:
 # Error display sync: documentation must match compiler output
 # =====================================================================
 
+def _fence_under(path: Path, heading: str) -> str:
+    """The first ``text`` fence between *heading* and the next heading of its
+    level or above."""
+    level = heading.split(" ")[0]
+    under = False
+    for part in READER.read_document(path.read_text(encoding="utf-8")):
+        if isinstance(part, READER.TextLine):
+            if part.text.startswith(heading):
+                under = True
+            elif under and re.match(rf"#{{1,{len(level)}}} ", part.text):
+                break
+        elif under and part.lang == "text":
+            return part.content
+    raise AssertionError(f"no text fence under {heading!r} in {path.name}")
+
+
 def _extract_readme_error_block() -> str:
-    """Extract the fenced code block under 'Errors are instructions' in README.md."""
-    lines = README.read_text(encoding="utf-8").splitlines()
-    in_section = False
-    in_fence = False
-    block_lines: list[str] = []
-    for line in lines:
-        if line.startswith("### Errors are instructions"):
-            in_section = True
-            continue
-        if in_section and (line.startswith("## ") or line.startswith("### ")):
-            break  # next section or subsection
-        if in_section and not in_fence and line.strip() == "```":
-            in_fence = True
-            continue
-        if in_fence and line.strip() == "```":
-            break
-        if in_fence:
-            block_lines.append(line)
-    return "\n".join(block_lines)
+    """The fenced code block under 'Errors are instructions' in README.md."""
+    return _fence_under(README, "### Errors are instructions")
 
 
 def _extract_html_error_block() -> str:
-    """Extract the error display <pre> block from docs/index.html.
-
-    Strips all <span> tags and decodes HTML entities to recover plain text.
-    """
-    text = INDEX_HTML.read_text(encoding="utf-8")
-    # Find the <pre> block containing the E001 error
-    match = re.search(
-        r"<pre>(<span[^>]*>\[E001\].*?)</pre>", text, re.DOTALL
-    )
-    assert match, "Could not find E001 error block in docs/index.html"
-    raw = match.group(1)
-    # Strip HTML tags and decode entities
-    plain = re.sub(r"<[^>]+>", "", raw)
-    return html_mod.unescape(plain)
+    """The error display <pre> block of docs/index.html, as plain text."""
+    blocks, _problems = READER.scan_html(INDEX_HTML)
+    (block,) = [b for b in blocks if b.content.startswith("[E001] Error at")]
+    assert block.lang == "text"
+    return block.content
 
 
 def _extract_spec_error_block() -> str:
-    """Extract the fenced code block under '0.5.2 Example' in spec/00-introduction.md."""
-    lines = SPEC_INTRO.read_text(encoding="utf-8").splitlines()
-    in_section = False
-    in_fence = False
-    block_lines: list[str] = []
-    for line in lines:
-        if line.startswith("### 0.5.2 Example"):
-            in_section = True
-            continue
-        if in_section and line.startswith("### "):
-            break  # next subsection
-        if in_section and not in_fence and line.strip() == "```":
-            in_fence = True
-            continue
-        if in_fence and line.strip() == "```":
-            break
-        if in_fence:
-            block_lines.append(line)
-    return "\n".join(block_lines)
+    """The fenced code block under '0.5.2 Example' in spec/00-introduction.md."""
+    return _fence_under(SPEC_INTRO, "### 0.5.2 Example")
 
 
 def _load_build_site():
@@ -361,21 +335,22 @@ def _extract_build_site_error_block() -> str:
     file's literal bytes)."""
     build_site = _load_build_site()
     rendered = build_site.build_index_md()
-    # Anchor the block end on the closing code fence, not the spec_ref text.
-    # Anchoring on the spec_ref value would make extraction fail opaquely if
-    # build_site.py's spec_ref ever drifts, hiding the precise mismatch that
-    # test_build_site_has_spec_ref is meant to surface.
-    match = re.search(r"\[E001\] Error at.*?\n```", rendered, re.DOTALL)
-    assert match, "Could not find E001 error block in build_index_md()'s output"
-    return match.group(0).removesuffix("\n```")
+    (block,) = [
+        part.content for part in READER.read_document(rendered)
+        if isinstance(part, READER.FencedBlock)
+        and part.content.startswith("[E001] Error at")
+    ]
+    return block
 
 
 def _extract_agents_diagnostic() -> dict[str, object]:
     """Extract the E001 diagnostic dict from AGENTS.md's example --json block."""
     text = AGENTS.read_text(encoding="utf-8")
-    for block in re.findall(r"```json\s*(\{.*?\})\s*```", text, re.DOTALL):
+    for part in READER.read_document(text):
+        if not isinstance(part, READER.FencedBlock) or part.lang != "json":
+            continue
         try:
-            payload = json.loads(block)
+            payload = json.loads(part.content)
         except json.JSONDecodeError:
             continue
         for diag in payload.get("diagnostics", []):
@@ -503,9 +478,8 @@ class TestErrorDisplaySync:
         for this mirror; both are kept because the field-by-field
         failures are more specific about WHAT drifted."""
         text = INDEX_HTML.read_text(encoding="utf-8")
-        match = re.search(r"<pre>(<span[^>]*>\[E001\].*?)</pre>", text, re.DOTALL)
-        assert match, "Could not find E001 error block in docs/index.html"
-        assert match.group(1) == render_e001_doc_example_html()
+        block = f'<pre class="language-text">{render_e001_doc_example_html()}</pre>'
+        assert text.count(block) == 1
 
     def test_readme_has_header_format(self, canonical: Diagnostic) -> None:
         """The header line should follow the [CODE] Error at FILE, line N format."""

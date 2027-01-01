@@ -18,7 +18,7 @@ The module system provides:
 
 Every module may optionally declare its identity with a `module` statement at the top of the file:
 
-```
+```vera
 module vera.math;
 ```
 
@@ -37,7 +37,7 @@ The module declaration must appear before any import declarations or top-level d
 
 A module imports declarations from other modules using `import` statements:
 
-```
+```vera
 import vera.math;
 import vera.collections(List, Maybe);
 ```
@@ -46,7 +46,7 @@ Import declarations appear after the module declaration (if any) and before any 
 
 ### 8.3.1 Wildcard Import
 
-```
+```vera
 import vera.math;
 ```
 
@@ -54,19 +54,19 @@ A wildcard import makes all `public` declarations from the imported module avail
 
 ### 8.3.2 Selective Import
 
-```
+```vera
 import vera.math(magnitude, larger);
 ```
 
 A selective import makes only the named declarations available. Each name in the parenthesised list must refer to a `public` declaration in the imported module. A module named by more than one `import` statement is imported once, with the union of their lists; a wildcard admits everything. Attempting to import a `private` declaration is an error:
 
-```
+```text
 Error: Cannot import 'helper' from module 'vera.math': it is private.
 ```
 
 So is a name that refers to no importable declaration of the module (**E192**), whether the module declares nothing of that name or declares it as something no import can name:
 
-```
+```text
 Error: Cannot import 'magnitud' from module 'vera.math': the module declares nothing of that name.
 ```
 
@@ -91,7 +91,7 @@ Import names can be lowercase (functions) or uppercase (data type names). Import
 Every top-level `fn` and `data` declaration must have an explicit visibility modifier: `public` or `private`. Omitting the modifier is a compile error.
 
 <!-- vera:run fn="magnitude" args="3" stdout="3" -->
-```
+```vera
 public fn magnitude(@Int -> @Int)
   requires(true)
   ensures(@Int.result >= 0)
@@ -124,7 +124,7 @@ private fn helper(@Int -> @Int)
 
 The same rules apply to `data` declarations:
 
-```
+```vera
 public data Color {
   Red,
   Green,
@@ -144,7 +144,7 @@ When a `public` data type is imported, all of its constructors are also availabl
 For generic functions, the visibility modifier precedes `forall`:
 
 <!-- vera:no-run category="non-scalar-entry" reason="its exported functions take T parameters" -->
-```
+```vera
 public forall<T> fn identity(@T -> @T)
   requires(true)
   ensures(true)
@@ -161,7 +161,7 @@ public forall<T> fn identity(@T -> @T)
 Imported declarations are available as **bare calls**: the importer does not need to qualify the name with the module path:
 
 <!-- vera:run fn="abs_max" args="-3 -5" stdout="3" -->
-```
+```vera
 module vera.examples.modules;
 
 import vera.math(magnitude, larger);
@@ -314,7 +314,21 @@ programs that had come to rely on it.
 
 Vera supports module-qualified function calls using `::` to separate the module path from the function name:
 
-```
+<!-- vera:template name="imports-math" sample="0"
+import vera.math;
+
+public fn example(@Unit -> @Int)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+$fence
+}
+-->
+
+<!-- vera:in template="imports-math" -->
+<!-- vera:run fn="example" stdout="5" -->
+```vera
 vera.math::magnitude(-5)
 ```
 
@@ -336,7 +350,7 @@ A module's own path names the module itself. Inside a file whose `module` declar
 
 When a `public` data type is imported, its constructors are available as bare names:
 
-```
+```vera
 import vera.collections(List);
 
 -- Nil and Cons are now available
@@ -353,7 +367,7 @@ Here `vera.collections` supplies `List`, whose constructors are `Nil` and
 name `Nil` is `Stack`'s:
 
 <!-- vera:run fn="pushed_is_empty" args="1" stdout="0" -->
-```
+```vera
 import vera.collections(List);
 
 private data Stack {
@@ -435,7 +449,7 @@ second is reported (E184) at its own declaration, naming the first's line, and
 the call in `f` resolves to the first:
 
 <!-- vera:skip-check category="WRONG" code="E184" reason="two where helpers of one name in one block: E184 at the second" -->
-```
+```vera
 private fn f(@Int -> @Int)
   requires(true)
   ensures(true)
@@ -466,7 +480,7 @@ A `where` block nested in a helper is a different namespace, so reusing a name
 there is not a duplicate. Inside `h` the call reaches `h`'s own `k`, the nearer
 one, and `g(1)` is 11:
 
-```
+```vera
 private fn g(@Int -> @Int)
   requires(true)
   ensures(true)
@@ -594,7 +608,7 @@ Whether two names are one file is the filesystem's answer: a symbolic link is th
 
 The resolver tracks the files that are currently being resolved (in-progress set). If an import reaches a file while it is already in progress, by its own path or by another, a circular import error is reported:
 
-```
+```text
 Error: Circular import detected: 'vera.math' is already being resolved.
 ```
 
@@ -608,7 +622,7 @@ When a module is resolved, its own imports are also resolved recursively. This m
 
 If the resolver cannot find a file for an import path, a diagnostic is emitted:
 
-```
+```text
 Error: Cannot resolve import 'vera.missing': no file found.
   Looked for 'vera/missing.vera' relative to the importing file and project root.
   Fix: Create the file 'vera/missing.vera' or check the import path.
@@ -673,7 +687,7 @@ This is the standard modular verification approach: each module verifies its own
 Given an imported function:
 
 <!-- vera:run fn="magnitude" args="3" stdout="3" -->
-```
+```vera
 public fn magnitude(@Int -> @Int)
   requires(true)
   ensures(@Int.result >= 0)
@@ -690,7 +704,7 @@ public fn magnitude(@Int -> @Int)
 A caller in another module can rely on `magnitude(x) >= 0`:
 
 <!-- vera:run fn="non_negative" args="3" stdout="3" -->
-```
+```vera
 import vera.math(magnitude);
 
 public fn non_negative(@Int -> @Int)
@@ -730,7 +744,7 @@ The code generator keeps a guard rail for the same condition (**E624**), which a
 
 If a function call cannot be resolved against either local definitions or imported modules, the guard rail reports:
 
-```
+```text
 Error: Function 'foo' is not defined in this module and was not found in any imported module.
 ```
 
@@ -741,7 +755,7 @@ A complete multi-module example demonstrating all features:
 **`vera/math.vera`**, a utility module:
 
 <!-- vera:run fn="magnitude" args="3" stdout="3" -->
-```
+```vera
 module vera.math;
 
 public fn magnitude(@Int -> @Int)
@@ -772,7 +786,7 @@ public fn larger(@Int, @Int -> @Int)
 
 **`vera/collections.vera`**, generic data types:
 
-```
+```vera
 module vera.collections;
 
 public data List<T> {
@@ -789,7 +803,7 @@ public data Maybe<T> {
 **`modules.vera`**, the importing program:
 
 <!-- vera:run fn="clamp_to_range" args="10 1 5" stdout="5" -->
-```
+```vera
 module vera.examples.modules;
 
 import vera.math(magnitude, larger);
@@ -831,7 +845,7 @@ private fn helper(@Int -> @Int)
 
 Running this program:
 
-```
+```bash
 $ vera check examples/modules.vera
 OK: examples/modules.vera
 

@@ -176,7 +176,7 @@ Read `vera/README.md` for architecture docs, module map, and design patterns.
 
 ### Pipeline
 
-```
+```text
 source -> parse (parser.py) -> transform (transform.py) -> resolve (resolver.py, then binding.py) -> typecheck (checker/) -> typed program (typed.py) -> verify (verifier.py) -> compile (codegen/ + wasm/) -> execute (wasmtime or browser/runtime.mjs)
 ```
 

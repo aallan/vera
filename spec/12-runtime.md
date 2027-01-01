@@ -456,7 +456,7 @@ String constants occupy the lowest addresses, with the scratch an entry point's 
 
 The heap uses a bump allocator with a free-list overlay. A mutable WASM global `$heap_ptr` tracks the next free byte. Every allocation prepends a 4-byte header before the payload:
 
-```
+```text
 Header (i32 at ptr - 4):
   bit 0:     GC mark flag (0=white, 1=black)
   bit 1:     extendable flag (an extendable block, below)
@@ -484,7 +484,7 @@ A block `$alloc` hands out has its extendable flag clear, and every byte of its 
 
 An extendable block is one `$extend` made. Its payload holds the value's bytes, then spare capacity, then, in its last 4 bytes, its **used length**: the length in bytes of the longest value whose address is that block. Its capacity is the payload's size less those 4 bytes.
 
-```
+```text
 Extendable block (header bit 1 set):
   payload + 0:         the bytes of the block's values (used length of them)
   payload + used:      spare capacity, never read
@@ -568,7 +568,7 @@ A growth the host refuses (a memory limit it sets) is not an error: `$alloc` goe
 
 The full pipeline from source to result:
 
-```
+```text
 Source (.vera)
   → parse_file()           Lark parse tree
   → transform()            Typed AST
@@ -752,7 +752,7 @@ The JavaScript runtime follows the same memory protocol as the Python runtime (S
 
 The `vera compile --target browser` command produces a ready-to-serve directory:
 
-```
+```text
 output_dir/
 ├── module.wasm          # Compiled WASM binary
 ├── runtime.mjs          # Self-contained JavaScript runtime

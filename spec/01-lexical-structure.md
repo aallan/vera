@@ -18,7 +18,7 @@ There is one canonical formatting for each construct (see Section 1.8). A confor
 
 Vera supports three comment forms:
 
-```
+```vera
 -- This is a line comment (extends to end of line)
 
 {- This is a block comment.
@@ -37,7 +37,7 @@ Vera supports three comment forms:
 They serve as optional human-readable labels for bindings, recovering the readability that structural slot references leave implicit, since `@Int.0` records where a value comes from, never what it means:
 
 <!-- vera:run fn="area" args="3 3" stdout="9" -->
-```
+```vera
 public fn area(@Int /* width */, @Int /* height */ -> @Int /* area */)
   requires(@Int.1 > 0)
   requires(@Int.0 > 0)
@@ -55,7 +55,7 @@ A label written on a **function parameter** or on the **return slot** is preserv
 The following identifiers are reserved keywords and MUST NOT be used as function names:
 
 <!-- vera:skip-parse category="FRAGMENT" reason="the reserved-keyword table, not a program" -->
-```
+```vera
 fn          let         if          then        else
 match       data        type        module      import
 public      private     requires    ensures     invariant
@@ -116,13 +116,33 @@ Comparison operators are non-associative: `a == b == c` is a syntax error. Chain
 
 The pipe operator `|>` passes the left operand as the first argument of the call on its right (§4.11.2):
 
-```
+<!-- vera:template name="two-ints" sample="0"
+private fn add(@Int, @Int -> @Int)
+  requires(true)
+  ensures(@Int.result == @Int.1 + @Int.0)
+  effects(pure)
+{
+  @Int.1 + @Int.0
+}
+
+private fn example(@Int, @Int -> @Int)
+  requires(@Int.0 >= -100 && @Int.0 <= 100 && @Int.1 >= -100 && @Int.1 <= 100)
+  ensures(true)
+  effects(pure)
+{
+$fence
+}
+-->
+
+<!-- vera:in template="two-ints" -->
+```vera
 @Int.0 |> abs() |> add(@Int.1)
 ```
 
 is the call:
 
-```
+<!-- vera:in template="two-ints" -->
+```vera
 add(abs(@Int.0), @Int.1)
 ```
 
@@ -151,7 +171,22 @@ add(abs(@Int.0), @Int.1)
 
 Integer literals are sequences of decimal digits. A literal carries no sign; `-17` is the unary negation operator applied to the literal `17`:
 
-```
+<!-- vera:template name="listed" sample="0"
+private fn example(@String, @Int, @Int -> @Unit)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+Tuple(
+()
+, $line
+);
+  ()
+}
+-->
+
+<!-- vera:in template="listed" -->
+```vera
 0
 42
 1000000
@@ -163,7 +198,8 @@ No underscores, no hex/octal/binary prefixes. One canonical form: no leading zer
 
 Float literals contain a decimal point with digits on both sides:
 
-```
+<!-- vera:in template="listed" -->
+```vera
 3.14
 0.5
 100.0
@@ -181,7 +217,8 @@ A float literal is the `Float64` nearest the decimal it writes, a tie going to t
 
 String literals are enclosed in double quotes:
 
-```
+<!-- vera:in template="listed" -->
+```vera
 "hello world"
 "line one\nline two"
 ""
@@ -208,7 +245,8 @@ A character outside the Basic Multilingual Plane is one escape of its code point
 
 String interpolation embeds expressions inside string literals using `\(expr)` syntax:
 
-```
+<!-- vera:in template="listed" -->
+```vera
 "hello \(@String.0)"
 "x = \(@Int.0)"
 "a=\(@Int.1), b=\(@Int.0)"
@@ -224,14 +262,26 @@ An `InterpolatedString` is a first-class expression that returns String. It is t
 
 ### Boolean Literals
 
-```
+<!-- vera:in template="listed" -->
+```vera
 true
 false
 ```
 
 ### Unit Literal
 
-```
+<!-- vera:template name="unit-value" sample="()"
+private fn example(@Unit -> @Unit)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+$fence
+}
+-->
+
+<!-- vera:in template="unit-value" -->
+```vera
 ()
 ```
 
@@ -245,7 +295,7 @@ Identifiers are used for:
 
 Identifiers begin with a letter (uppercase or lowercase ASCII) and may contain letters, digits, and underscores:
 
-```
+```ebnf
 identifier = [A-Za-z][A-Za-z0-9_]*
 ```
 
@@ -259,6 +309,17 @@ This distinction is load-bearing: it allows the parser to unambiguously distingu
 
 ## 1.8 Canonical Formatting
 
+<!-- vera:template name="chosen-int" sample="let @Int = 0;"
+private fn example(@Bool -> @Int)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+$fence
+  @Int.0
+}
+-->
+
 Every Vera construct has exactly one canonical textual representation. A conforming formatter MUST produce output identical to the canonical form. Two semantically equivalent programs that differ textually are not valid Vera: one of them is incorrectly formatted.
 
 Rules:
@@ -266,7 +327,7 @@ Rules:
 1. **Indentation**: 2 spaces per level, and no tabs.
 2. **Braces**: opening brace on the same line, closing brace on its own line aligned with the construct:
    <!-- vera:skip-parse category="FRAGMENT" reason="canonical formatting of an unnamed signature and its contracts, not a declaration" -->
-   ```
+   ```vera
    fn(@Int -> @Int)
      requires(@Int.0 > 0)
      ensures(@Int.result > 0)
@@ -276,7 +337,8 @@ Rules:
    }
    ```
    This holds in **value position** as well as statement position. A `match`, `if` or `handle` bound by a `let`, or used as a block's result, is written exactly as one used as a statement. The text introducing it (`let @Int = `) shares the opening line, and the trailing `;` rides the closing brace:
-   ```
+   <!-- vera:in template="chosen-int" -->
+   ```vera
    let @Int = if @Bool.0 then {
      1
    } else {
