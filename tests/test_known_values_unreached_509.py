@@ -352,7 +352,36 @@ def _through(shape: tuple[str, str], goal: str) -> str:
 @contextmanager
 def _asked(*, value: bool) -> Iterator[None]:
     """Verify by the question asked with the known values withheld alone,
-    each call having its value (*value*) or none having one."""
+    each call having its value (*value*) or none having one.  A call on known
+    arguments is tied to no other call with its value or without (#2137), and
+    every other call is tied as ever, so the two sides differ in the values
+    and in nothing else."""
+    known_call = SmtContext._known_call
+    #: The values no query of the side without them is told, which say that a
+    #: call on a known call is one too.
+    unsaid: dict[int, dict[str, Any]] = {}
+
+    def without(self: SmtContext, *args: Any) -> Any:
+        kept = {name: getattr(self, name)
+                for name in ("_known_values", "_known_only")}
+        for name, held in unsaid.setdefault(
+                id(self), {"_known_values": {}, "_known_only": set()}).items():
+            setattr(self, name, held)
+        try:
+            term = known_call(self, *args)
+            # A term the value alone gives is none without it.
+            return (None if term is None or term.get_id() in self._known_only
+                    else term)
+        finally:
+            for name, held in kept.items():
+                setattr(self, name, held)
+
+    reset = SmtContext.reset
+
+    def forgets(self: SmtContext) -> None:
+        unsaid.pop(id(self), None)
+        reset(self)
+
     def withheld(self: SmtContext, goal: Any, assumptions: Any, *,
                  in_range: bool, builtin_call: bool) -> SmtResult:
         with self._values_withheld():
@@ -363,7 +392,8 @@ def _asked(*, value: bool) -> Iterator[None]:
         patch.setattr(SmtContext, "_known_verdict", withheld)
         patch.setattr(SmtContext, "known_facts", lambda self, terms: [])
         if not value:
-            patch.setattr(SmtContext, "_known_call", lambda *a, **k: None)
+            patch.setattr(SmtContext, "_known_call", without)
+            patch.setattr(SmtContext, "reset", forgets)
         yield
 
 

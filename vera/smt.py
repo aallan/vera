@@ -1046,9 +1046,16 @@ def evaluation_order(root: ast.Node) -> dict[int, Span]:
     the order the compiled code evaluates the nodes (#1925): one counter
     over a depth-first walk of `vera.fold.children`, so a node's operands,
     arguments and elements exit before it does, left to right, a statement
-    exits before the next one is entered, and a handler's clauses come
-    after its body.  A fact learned at a node holds from its exit; a row
-    at a node is asked before it (spec §6.4.3).
+    exits before the next one is entered.  A fact learned at a node holds
+    from its exit; a row at a node is asked before it (spec §6.4.3).
+
+    A handler's clause stands where it runs.  Where an operation returns
+    into the body (`vera.lowering.handled_body_runs_to_its_end`), that is at
+    the operation, which may be the first thing the body does, so the
+    clauses come before the body and read nothing it learns (#2083).  Any
+    other clause comes after the body, as the fold visits it: an `Exn` one
+    runs once the body has thrown, and every fact of the body has ended
+    there.
 
     With them, the last point a fact learned at the node may be read at
     (`Span.until`, #2074): the exit of the innermost node around it that may
@@ -1074,9 +1081,13 @@ def evaluation_order(root: ast.Node) -> dict[int, Span]:
         enters[id(node)] = counter
         stack.append((node, scope, True))
         early = {id(child) for child in _may_stop_early(node)}
+        children = fold.children(node)
+        if (isinstance(node, ast.HandleExpr)
+                and handled_body_runs_to_its_end(node.effect)):
+            children = (*(c for c in children if c is not node.body), node.body)
         stack.extend(
             (child, id(child) if id(child) in early else scope, False)
-            for child in reversed(fold.children(node)))
+            for child in reversed(children))
     return {
         node_id: Span(enter, leave,
                       _END if scope is None else found[scope][1])
@@ -1384,6 +1395,22 @@ class CallKey(NamedTuple):
     known: tuple[bool, ...]
     #: All there is to read, for a call in a contract that reads state.
     state: tuple[Any, ...] | None
+
+
+class Weak(enum.IntEnum):
+    """How little is known of a value no refutation may rest on (#1696, R4):
+    the kinds `SmtContext._taint` records and
+    `SmtContext._mentions_stand_in` reads, each outranking those before it.
+    """
+    #: A call's result, where a part of what its callee's `ensures` says is a
+    #: value of some kind here.  The facts about it can prove what it owes
+    #: (#2097).
+    PROMISED = 1
+    #: A pure callee's one result for its arguments, with nothing else said
+    #: of it (`SmtContext._unmodelled_result`, #2137).
+    TIED = 2
+    #: Any other stand-in: nothing says what decides it.
+    UNREAD = 3
 
 
 @dataclass
@@ -1965,13 +1992,11 @@ class SmtContext:
         #: collected term's id to a later one, which would then answer to
         #: the first one's key (:meth:`_key_id`, #2097).
         self._key_terms: dict[int, z3.ExprRef] = {}
-        #: The ast ids of the terms a refutation may not rest on (#1696, R4):
-        #: every stand-in, a call result or literal built on one, and a
-        #: declared value whose refinement holds one (`declared_facts`).
-        self._tainted_ids: set[int] = set()
-        #: Those of them a stand-in reaches only through the `ensures` of a
-        #: call's callee (`_taint`, #2097).
-        self._by_ensures_ids: set[int] = set()
+        #: The ast ids of the terms a refutation may not rest on (#1696, R4),
+        #: each with its kind: every stand-in, a call result or literal built
+        #: on one, and a declared value whose refinement holds one
+        #: (`declared_facts`).  `_taint` writes it.
+        self._tainted_ids: dict[int, Weak] = {}
         #: The text of each string term whose value is known, by the term's
         #: id (`_key_id` holds the term): a literal's, and a known call's.
         #: Read here, not back out of the solver, which spells a string one
@@ -4444,22 +4469,35 @@ class SmtContext:
         built-in has its model's (`_builtin_model`).  One the model has no
         term for is a stand-in, which no refutation may rest on, because it
         is a built-in: with a known value where its arguments are known
-        (`_known_call`), and tied to its instance where the library writes
-        the built-in in Vera as a generic (`_library_result`).  The path for
-        a function the program declares (`_translate_call_with_info`) mints
-        a result the callee's contract describes, so a built-in, which has
-        no contract there, never enters it.
+        (`_known_call`), and otherwise the built-in's one result for those
+        arguments (`_builtin_result`).  The path for a function the program
+        declares (`_translate_call_with_info`) mints a result the callee's
+        contract describes, so a built-in, which has no contract there,
+        never enters it.
+
+        Where the result reads the arguments, each is translated once, for
+        the clause, the model and the result: with one translation each, a
+        nest of calls is translated several times as often at every level.
+        A generic's record is the instance the call chooses, and None where
+        the checker recorded none, which leaves the call a plain stand-in.
         """
         if self._resolves_to_builtin(call.name):
             contract = call_contract(call.name)
             arguments = ({} if contract is None
                          else self._check_builtin_clause(contract, call, env))
+            info = self._fn_lookup(call.name) if self._fn_lookup else None
+            if info is not None and info.forall_vars:
+                info = self._instantiated_callee(info, call)
+            for arg in call.args if info is not None else ():
+                if id(arg) not in arguments:
+                    arguments[id(arg)] = self.translate_expr(arg, env)
             # One after the other: each states what it says of its own term.
-            term = self._builtin_model(call, env)
-            if term is None:
-                term = self._known_call(call, env, arguments)
-            if term is None:
-                term = self._library_result(call, env)
+            with self._arguments_read(arguments):
+                term = self._builtin_model(call, env)
+                if term is None:
+                    term = self._known_call(call, env, arguments)
+                if term is None and info is not None:
+                    term = self._builtin_result(info, call, env)
             return term
         info = self._fn_lookup(call.name) if self._fn_lookup else None
         if info is None:  # pragma: no cover — such a name is a built-in's
@@ -4467,26 +4505,21 @@ class SmtContext:
         return self._translate_call_with_info(
             info, call.name, call.args, call, env)
 
-    def _library_result(
-        self, call: ast.FnCall, env: SlotEnv,
+    def _builtin_result(
+        self, info: Any, call: ast.FnCall, env: SlotEnv,
     ) -> z3.ExprRef | None:
-        """The stand-in of a call of a generic built-in the library writes
-        in Vera, tied to the instance the call chooses as any generic's
-        call is (`_unmodelled_result`, #2107), or None where no instance or
-        no argument can be read.  Nothing else is stated of it: what its
-        clause obligates is `_check_builtin_clause`'s."""
-        info = self._fn_lookup(call.name) if self._fn_lookup else None
-        if info is None or not info.forall_vars:
-            return None
-        instance = self._instantiated_callee(info, call)
-        if (instance is None
-                or len(call.args) != len(instance.param_type_exprs)):
+        """The stand-in of a built-in's call, tied to *info*, the built-in or
+        the instance of it the call chooses, as any function's result is
+        (`_unmodelled_result`, #2107, #2137), or None where an argument
+        cannot be read.  Nothing else is stated of it: what its clause
+        obligates is `_check_builtin_clause`'s."""
+        if len(call.args) != len(info.param_types):
             return None
         z3_args = self._translate_call_args(
-            call.args, env, self._zero_size_params(instance))
+            call.args, env, self._zero_size_params(info))
         if z3_args is None:
             return None
-        return self._unmodelled_result(instance, z3_args, call, env)
+        return self._unmodelled_result(info, z3_args, call, env)
 
     def _known_call(
         self, call: ast.FnCall, env: SlotEnv,
@@ -4497,9 +4530,10 @@ class SmtContext:
         not known or the call has no value (`vera.evaluate.value`).
 
         The term is the one every call the model cannot read has
-        (`_stand_in`), so a query is built alike whether the value is known
-        or not, and what is stated of a call whose value is withheld is what
-        is stated of any stand-in.  The value is one fact beside it,
+        (`_stand_in`), and what is stated of a call whose value is withheld
+        is what its type states.  It is not tied to the built-in's other
+        calls (`_builtin_result`): its value says more, and the solver is
+        slow where a function symbol is applied to known strings.  The value is one fact beside it,
         `stand-in == value`, which `known_facts` alone gives a query.  It is
         true at every point of every run, so nothing guards it.
 
@@ -4596,7 +4630,7 @@ class SmtContext:
     @contextlib.contextmanager
     def _values_withheld(self) -> Iterator[None]:
         """Ask every query in the block with no known value stated: the
-        query that is built where no value is known (`_known_call`)."""
+        known calls are then stand-ins that nothing ties to another call."""
         saved = self._withholding
         self._withholding = True
         try:
@@ -5360,10 +5394,19 @@ class SmtContext:
         named = {id(node) for node in fold.walk(predicate)}
         terms = {id(arg): self.translate_expr(arg, env)
                  for arg in args if id(arg) in named}
+        with self._arguments_read(terms):
+            return self.translate_expr(predicate, env), terms
+
+    @contextlib.contextmanager
+    def _arguments_read(
+        self, terms: Mapping[int, z3.ExprRef | None],
+    ) -> Iterator[None]:
+        """Read each argument node that *terms* holds as its term there, in
+        place of a second translation."""
         outer = self._clause_arguments
         self._clause_arguments = {**outer, **terms}
         try:
-            return self.translate_expr(predicate, env), terms
+            yield
         finally:
             self._clause_arguments = outer
 
@@ -5963,10 +6006,12 @@ class SmtContext:
     def _one_result(
         self, callee_info: Any, z3_args: list[z3.ExprRef],
         result: z3.ExprRef,
-    ) -> None:
+    ) -> bool:
         """State that *result* is what *callee_info* returns for *z3_args*:
         THE one place that says which two calls have one result (#2107,
-        spec §6.4.2).
+        spec §6.4.2), of a function the program declares and of a built-in
+        alike (#2137).  Returns whether it is stated: whether *callee_info*
+        is pure, by its row.
 
         A pure function returns one value for one list of arguments, so it
         has one symbol, and each call's result is the symbol applied to the
@@ -6000,7 +6045,7 @@ class SmtContext:
         need it (`CallSolver`).
         """
         if not isinstance(callee_info.effect, PureEffectRow):
-            return
+            return False
         sorts = (*(a.sort() for a in z3_args), result.sort())
         key = (id(callee_info), sorts)
         calls = self._pure_calls.get(key)
@@ -6013,17 +6058,26 @@ class SmtContext:
         stated = self.solver.note_call(
             result, self.over_projections(calls.symbol(*z3_args)))
         self._note_known_in_base([applied for _, applied in stated])
+        return True
 
     def _unmodelled_result(
         self, callee_info: Any, z3_args: list[z3.ExprRef],
         call_node: ast.FnCall | ast.ModuleCall, env: SlotEnv,
     ) -> z3.ExprRef | None:
         """The stand-in of a call whose callee's facts are not assumed: a
-        generic's, or one whose precondition is not established.  It is
-        still the callee's result for those arguments (`_one_result`)."""
+        built-in's, a generic's, or one whose precondition is not
+        established.  It is still the callee's result for those arguments
+        (`_one_result`).
+
+        A goal that reads it is refuted only where no value of it makes the
+        goal true, given what holds there.  Where it is the callee's one result,
+        its arguments decide it, and it is recorded so (`Weak.TIED`): a
+        `requires` that reads it is read whole, while a call's binding still
+        leaves what it owes to the callee's run-time check
+        (`_statable_part`)."""
         term = self._stand_in(call_node, env)
-        if term is not None:
-            self._one_result(callee_info, z3_args, term)
+        if term is not None and self._one_result(callee_info, z3_args, term):
+            self._taint(term, z3_args, kind=Weak.TIED)
         return term
 
     @contextlib.contextmanager
@@ -6158,9 +6212,9 @@ class SmtContext:
         is stripped in its consequent.
 
         A value that a stand-in reaches only through a callee's `ensures`
-        (`_taint`) keeps its conjuncts.  The facts about it can prove what it
-        owes, and without the conjunct the callee's facts would be stated
-        under less than they were proved from (#2097).
+        (`Weak.PROMISED`) keeps its conjuncts.  The facts about it can prove
+        what it owes, and without the conjunct the callee's facts would be
+        stated under less than they were proved from (#2097).
 
         Applied to the binding hook's first list alone (what the arguments
         owe the parameters' refinements); the second list, the ranges, is
@@ -6168,7 +6222,7 @@ class SmtContext:
         """
         if z3.is_and(fact):
             kept = [c for c in fact.children()
-                    if not self._mentions_stand_in(c, by_ensures=False)]
+                    if not self._mentions_stand_in(c, Weak.TIED)]
             if not kept:
                 return None
             return kept[0] if len(kept) == 1 else z3.And(*kept)
@@ -6176,8 +6230,7 @@ class SmtContext:
             antecedent, consequent = fact.children()
             body = self._statable_part(consequent)
             return None if body is None else z3.Implies(antecedent, body)
-        return (None if self._mentions_stand_in(fact, by_ensures=False)
-                else fact)
+        return None if self._mentions_stand_in(fact, Weak.TIED) else fact
 
     def _assume_callee_facts(
         self,
@@ -6222,7 +6275,7 @@ class SmtContext:
             # where a part of it is a stand-in, so no refutation rests on
             # the result (R4, #2097).
             if self._mentions_stand_in(fact):
-                self._taint(ret_var, by_ensures=True)
+                self._taint(ret_var, kind=Weak.PROMISED)
             if held is not None:
                 self.withhold_narrowed([self._guard_fact(fact)], held)
                 if self._narrowed_withheld_hook is not None:
@@ -6833,26 +6886,27 @@ class SmtContext:
         return facts
 
     def _taint(
-        self, term: z3.ExprRef, by: Iterable[z3.ExprRef] | None = None,
-        *, by_ensures: bool = False,
+        self, term: z3.ExprRef, by: Sequence[z3.ExprRef] | None = None,
+        *, kind: Weak | None = None,
     ) -> None:
-        """Register *term* as one no refutation may rest on (#1696, R4).
+        """Register *term* as one no refutation may rest on (#1696, R4), of a
+        kind (`Weak`): THE one writer of what `_mentions_stand_in` reads.
 
-        *by* is what it was built on, where that is what taints it.  A call's
-        result whose callee's `ensures` holds a stand-in (*by_ensures*), and
-        a value built on nothing but such results, is recorded so as well:
-        no refutation rests on it either, and :meth:`_statable_part` keeps
-        what it owes (#2097).  A stand-in that decides the value outweighs
-        that."""
+        *by* is what it was built on, where that is what taints it, and the
+        term is then of the highest kind any of it holds.  *kind* is the
+        lowest it can be: with *by*, a result some callee promises things of
+        unless it is given, and without, a stand-in.  A term keeps the
+        highest kind it is given, bar one: a stand-in that turns out to be
+        its callee's one result (`Weak.TIED`) is what its arguments make it.
+        """
         ident = term.get_id()
-        if by is not None:
-            by_ensures = not any(
-                self._mentions_stand_in(t, by_ensures=False) for t in by)
-        if not by_ensures:
-            self._by_ensures_ids.discard(ident)
-        elif ident not in self._tainted_ids:
-            self._by_ensures_ids.add(ident)
-        self._tainted_ids.add(ident)
+        found = kind or (Weak.UNREAD if by is None else Weak.PROMISED)
+        found = max([found, *(
+            at for at in Weak if at > found
+            and any(self._mentions_stand_in(t, at) for t in by or ()))])
+        if kind is not Weak.TIED:
+            found = max(found, self._tainted_ids.get(ident, found))
+        self._tainted_ids[ident] = found
         self._id_holders.append(term)
         self._opaque_tainted = True
 
@@ -6972,13 +7026,14 @@ class SmtContext:
         return False
 
     def _mentions_stand_in(
-        self, term: z3.ExprRef, *, by_ensures: bool = True,
+        self, term: z3.ExprRef, at_least: Weak = Weak.PROMISED,
     ) -> bool:
         """Whether *term* holds a term no refutation may rest on (#1696,
-        R4): a stand-in or a value built on one, by `_taint`'s ids, or any
-        ``_opaque_``-named constant.  Without *by_ensures*, a value tainted
-        only through a callee's `ensures` is not one.  Iterative with an id-keyed seen-set
-        (shared subterms are common in translated goals)."""
+        R4), of the kind *at_least* or a higher one: a stand-in or a value
+        built on one, by `_taint`'s record, or any ``_opaque_``-named
+        constant, which is `Weak.UNREAD` where nothing is recorded of it.
+        Iterative with an id-keyed seen-set (shared subterms are common in
+        translated goals)."""
         seen: set[int] = set()
         stack: list[z3.ExprRef] = [term]
         while stack:
@@ -6987,10 +7042,11 @@ class SmtContext:
             if tid in seen:
                 continue
             seen.add(tid)
-            if tid in self._tainted_ids and (
-                    by_ensures or tid not in self._by_ensures_ids):
-                return True
-            if (z3.is_app(t) and t.num_args() == 0
+            kind = self._tainted_ids.get(tid)
+            if kind is not None:
+                if kind >= at_least:
+                    return True
+            elif (z3.is_app(t) and t.num_args() == 0
                     and t.decl().name().startswith("_opaque_")):
                 return True
             stack.extend(t.children())
@@ -8709,7 +8765,6 @@ class SmtContext:
         self._holds_an_assume = False
         self._key_terms.clear()  # with the terms their keys name
         self._tainted_ids.clear()
-        self._by_ensures_ids.clear()
         self._branch_premise_ids.clear()
         self._no_run_past.clear()
         self._not_stated.clear()
