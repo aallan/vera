@@ -899,7 +899,8 @@ def test_repro_2137_a_predicate_is_not_read_of_an_element() -> None:
                     "@Array<Held>.0[0] == @Array<Held>.0[1]",
                     requires="array_length(@Array<Held>.0) == 2",
                     ensures="@Bool.result"))
-    assert all(s != "verified" for s, _ in rows(program, "ensures"))
+    found = rows(program, "ensures")
+    assert found and all(s != "verified" for s, _ in found), found
 
 
 def test_repro_2137_a_nest_translates_each_argument_once(
