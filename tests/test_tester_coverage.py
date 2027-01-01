@@ -1291,11 +1291,15 @@ public fn shout(@String -> @String)
         satisfiable half alone still manufactures inputs the other half
         forbids, which is the bug — and names the conjunct that blocked it,
         not the whole clause.
+
+        The ``ensures`` is one the verifier does not prove.  A function whose
+        every obligation is proved is reported as verified and never reaches
+        the input generator, so it could not show the skip.
         """
         source = """\
 public fn shout2(@String, @Int -> @String)
   requires(@Int.0 > 0 && string_length(@String.0) > 0)
-  ensures(string_length(@String.result) >= 0)
+  ensures(string_length(@String.result) >= string_length(@String.0))
   effects(pure)
 {
   string_concat(@String.0, "!")
