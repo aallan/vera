@@ -352,7 +352,9 @@ def _through(shape: tuple[str, str], goal: str) -> str:
 @contextmanager
 def _asked(*, value: bool) -> Iterator[None]:
     """Verify by the question asked with the known values withheld alone,
-    each call having its value (*value*) or none having one."""
+    each call having its value (*value*) or none having one.  A call on known
+    arguments is tied to no other call (#2137), so none is without a value
+    either."""
     def withheld(self: SmtContext, goal: Any, assumptions: Any, *,
                  in_range: bool, builtin_call: bool) -> SmtResult:
         with self._values_withheld():
@@ -364,6 +366,7 @@ def _asked(*, value: bool) -> Iterator[None]:
         patch.setattr(SmtContext, "known_facts", lambda self, terms: [])
         if not value:
             patch.setattr(SmtContext, "_known_call", lambda *a, **k: None)
+            patch.setattr(SmtContext, "_builtin_result", lambda *a, **k: None)
         yield
 
 

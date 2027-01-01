@@ -4451,15 +4451,20 @@ class SmtContext:
         contract describes, so a built-in, which has no contract there,
         never enters it.
 
-        Each argument is translated once, for the clause, the model and the
-        result: with one translation each, a nest of calls is translated
-        several times as often at every level.
+        Where the result reads the arguments, each is translated once, for
+        the clause, the model and the result: with one translation each, a
+        nest of calls is translated several times as often at every level.
+        A generic's record is the instance the call chooses, and None where
+        the checker recorded none, which leaves the call a plain stand-in.
         """
         if self._resolves_to_builtin(call.name):
             contract = call_contract(call.name)
             arguments = ({} if contract is None
                          else self._check_builtin_clause(contract, call, env))
-            for arg in call.args:
+            info = self._fn_lookup(call.name) if self._fn_lookup else None
+            if info is not None and info.forall_vars:
+                info = self._instantiated_callee(info, call)
+            for arg in call.args if info is not None else ():
                 if id(arg) not in arguments:
                     arguments[id(arg)] = self.translate_expr(arg, env)
             # One after the other: each states what it says of its own term.
@@ -4467,8 +4472,8 @@ class SmtContext:
                 term = self._builtin_model(call, env)
                 if term is None:
                     term = self._known_call(call, env, arguments)
-                if term is None:
-                    term = self._builtin_result(call, env)
+                if term is None and info is not None:
+                    term = self._builtin_result(info, call, env)
             return term
         info = self._fn_lookup(call.name) if self._fn_lookup else None
         if info is None:  # pragma: no cover — such a name is a built-in's
@@ -4477,17 +4482,14 @@ class SmtContext:
             info, call.name, call.args, call, env)
 
     def _builtin_result(
-        self, call: ast.FnCall, env: SlotEnv,
+        self, info: Any, call: ast.FnCall, env: SlotEnv,
     ) -> z3.ExprRef | None:
-        """The stand-in of a built-in's call, tied to the built-in, or to the
-        instance the call chooses, as any function's result is
-        (`_unmodelled_result`, #2107, #2137), or None where no instance or no
-        argument can be read.  Nothing else is stated of it: what its clause
+        """The stand-in of a built-in's call, tied to *info*, the built-in or
+        the instance of it the call chooses, as any function's result is
+        (`_unmodelled_result`, #2107, #2137), or None where an argument
+        cannot be read.  Nothing else is stated of it: what its clause
         obligates is `_check_builtin_clause`'s."""
-        info = self._fn_lookup(call.name) if self._fn_lookup else None
-        if info is not None and info.forall_vars:
-            info = self._instantiated_callee(info, call)
-        if info is None or len(call.args) != len(info.param_types):
+        if len(call.args) != len(info.param_types):
             return None
         z3_args = self._translate_call_args(
             call.args, env, self._zero_size_params(info))
@@ -4504,9 +4506,10 @@ class SmtContext:
         not known or the call has no value (`vera.evaluate.value`).
 
         The term is the one every call the model cannot read has
-        (`_stand_in`), so a query is built alike whether the value is known
-        or not, and what is stated of a call whose value is withheld is what
-        is stated of any stand-in.  The value is one fact beside it,
+        (`_stand_in`), and what is stated of a call whose value is withheld
+        is what its type states.  It is not tied to the built-in's other
+        calls (`_builtin_result`): its value says more, and the solver is
+        slow where a function symbol is applied to known strings.  The value is one fact beside it,
         `stand-in == value`, which `known_facts` alone gives a query.  It is
         true at every point of every run, so nothing guards it.
 
@@ -4603,7 +4606,7 @@ class SmtContext:
     @contextlib.contextmanager
     def _values_withheld(self) -> Iterator[None]:
         """Ask every query in the block with no known value stated: the
-        query that is built where no value is known (`_known_call`)."""
+        known calls are then stand-ins that nothing ties to another call."""
         saved = self._withholding
         self._withholding = True
         try:
