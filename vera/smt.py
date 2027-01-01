@@ -1386,6 +1386,22 @@ class CallKey(NamedTuple):
     state: tuple[Any, ...] | None
 
 
+class Weak(enum.IntEnum):
+    """How little is known of a value no refutation may rest on (#1696, R4):
+    the kinds `SmtContext._taint` records and
+    `SmtContext._mentions_stand_in` reads, each outranking those before it.
+    """
+    #: A call's result, where a part of what its callee's `ensures` says is a
+    #: value of some kind here.  The facts about it can prove what it owes
+    #: (#2097).
+    PROMISED = 1
+    #: A pure callee's one result for its arguments, with nothing else said
+    #: of it (`SmtContext._unmodelled_result`, #2137).
+    TIED = 2
+    #: Any other stand-in: nothing says what decides it.
+    UNREAD = 3
+
+
 @dataclass
 class PureCalls:
     """One pure function's symbol (:meth:`SmtContext._one_result`, #2107).
@@ -1965,14 +1981,11 @@ class SmtContext:
         #: collected term's id to a later one, which would then answer to
         #: the first one's key (:meth:`_key_id`, #2097).
         self._key_terms: dict[int, z3.ExprRef] = {}
-        #: The ast ids of the terms a refutation may not rest on (#1696, R4):
-        #: every stand-in, a call result or literal built on one, and a
-        #: declared value whose refinement holds one (`declared_facts`).
-        self._tainted_ids: set[int] = set()
-        #: Those of them that facts can still prove things of: a stand-in
-        #: reaches them only through the `ensures` of a call's callee (#2097),
-        #: or they are a pure callee's result (#2137) (`_taint`).
-        self._by_ensures_ids: set[int] = set()
+        #: The ast ids of the terms a refutation may not rest on (#1696, R4),
+        #: each with its kind: every stand-in, a call result or literal built
+        #: on one, and a declared value whose refinement holds one
+        #: (`declared_facts`).  `_taint` writes it.
+        self._tainted_ids: dict[int, Weak] = {}
         #: The text of each string term whose value is known, by the term's
         #: id (`_key_id` holds the term): a literal's, and a known call's.
         #: Read here, not back out of the solver, which spells a string one
@@ -6045,18 +6058,15 @@ class SmtContext:
         established.  It is still the callee's result for those arguments
         (`_one_result`).
 
-        No refutation rests on it, since the solver would choose a value the
-        callee does not give.  Where it is the callee's one result, the
-        arguments decide it, so a fact that holds of another call on them can
-        prove what it owes, and it is a stand-in's value only where an
-        argument is one (`_taint`).  A caller then keeps a refinement's
-        conjunct that reads it, which the callee may have proved its
-        `ensures` from (`_statable_part`, #2137)."""
+        No goal that reads it is refuted, since the solver would choose a
+        value the callee does not give.  Where it is the callee's one result,
+        its arguments decide it, and it is recorded so (`Weak.TIED`): a
+        `requires` that reads it is read whole, while a call's binding still
+        leaves what it owes to the callee's run-time check
+        (`_statable_part`)."""
         term = self._stand_in(call_node, env)
         if term is not None and self._one_result(callee_info, z3_args, term):
-            # `_stand_in` registers every term it makes as undecided.
-            self._tainted_ids.discard(term.get_id())
-            self._taint(term, z3_args)
+            self._taint(term, z3_args, kind=Weak.TIED)
         return term
 
     @contextlib.contextmanager
@@ -6190,10 +6200,10 @@ class SmtContext:
         An implication keeps its antecedent (a constructor's recognizer) and
         is stripped in its consequent.
 
-        A value that a stand-in reaches only through a callee's `ensures`,
-        and a pure callee's result (`_taint`), keep their conjuncts.  The facts about it can prove what it
-        owes, and without the conjunct the callee's facts would be stated
-        under less than they were proved from (#2097).
+        A value that a stand-in reaches only through a callee's `ensures`
+        (`Weak.PROMISED`) keeps its conjuncts.  The facts about it can prove
+        what it owes, and without the conjunct the callee's facts would be
+        stated under less than they were proved from (#2097).
 
         Applied to the binding hook's first list alone (what the arguments
         owe the parameters' refinements); the second list, the ranges, is
@@ -6201,7 +6211,7 @@ class SmtContext:
         """
         if z3.is_and(fact):
             kept = [c for c in fact.children()
-                    if not self._mentions_stand_in(c, by_ensures=False)]
+                    if not self._mentions_stand_in(c, Weak.TIED)]
             if not kept:
                 return None
             return kept[0] if len(kept) == 1 else z3.And(*kept)
@@ -6209,8 +6219,7 @@ class SmtContext:
             antecedent, consequent = fact.children()
             body = self._statable_part(consequent)
             return None if body is None else z3.Implies(antecedent, body)
-        return (None if self._mentions_stand_in(fact, by_ensures=False)
-                else fact)
+        return None if self._mentions_stand_in(fact, Weak.TIED) else fact
 
     def _assume_callee_facts(
         self,
@@ -6255,7 +6264,7 @@ class SmtContext:
             # where a part of it is a stand-in, so no refutation rests on
             # the result (R4, #2097).
             if self._mentions_stand_in(fact):
-                self._taint(ret_var, by_ensures=True)
+                self._taint(ret_var, kind=Weak.PROMISED)
             if held is not None:
                 self.withhold_narrowed([self._guard_fact(fact)], held)
                 if self._narrowed_withheld_hook is not None:
@@ -6866,28 +6875,27 @@ class SmtContext:
         return facts
 
     def _taint(
-        self, term: z3.ExprRef, by: Iterable[z3.ExprRef] | None = None,
-        *, by_ensures: bool = False,
+        self, term: z3.ExprRef, by: Sequence[z3.ExprRef] | None = None,
+        *, kind: Weak | None = None,
     ) -> None:
-        """Register *term* as one no refutation may rest on (#1696, R4).
+        """Register *term* as one no refutation may rest on (#1696, R4), of a
+        kind (`Weak`): THE one writer of what `_mentions_stand_in` reads.
 
-        *by* is what it was built on, where that is what taints it.  A call's
-        result whose callee's `ensures` holds a stand-in (*by_ensures*), a
-        pure callee's result for arguments no stand-in decides
-        (`_unmodelled_result`), and a value built on nothing but such
-        results, is recorded so as well:
-        no refutation rests on it either, and :meth:`_statable_part` keeps
-        what it owes (#2097).  A stand-in that decides the value outweighs
-        that."""
+        *by* is what it was built on, where that is what taints it, and the
+        term is then of the highest kind any of it holds.  *kind* is the
+        lowest it can be: with *by*, a result some callee promises things of
+        unless it is given, and without, a stand-in.  A term keeps the
+        highest kind it is given, bar one: a stand-in that turns out to be
+        its callee's one result (`Weak.TIED`) is what its arguments make it.
+        """
         ident = term.get_id()
-        if by is not None:
-            by_ensures = not any(
-                self._mentions_stand_in(t, by_ensures=False) for t in by)
-        if not by_ensures:
-            self._by_ensures_ids.discard(ident)
-        elif ident not in self._tainted_ids:
-            self._by_ensures_ids.add(ident)
-        self._tainted_ids.add(ident)
+        found = kind or (Weak.UNREAD if by is None else Weak.PROMISED)
+        found = max([found, *(
+            at for at in Weak if at > found
+            and any(self._mentions_stand_in(t, at) for t in by or ()))])
+        if kind is not Weak.TIED:
+            found = max(found, self._tainted_ids.get(ident, found))
+        self._tainted_ids[ident] = found
         self._id_holders.append(term)
         self._opaque_tainted = True
 
@@ -7007,12 +7015,12 @@ class SmtContext:
         return False
 
     def _mentions_stand_in(
-        self, term: z3.ExprRef, *, by_ensures: bool = True,
+        self, term: z3.ExprRef, at_least: Weak = Weak.PROMISED,
     ) -> bool:
         """Whether *term* holds a term no refutation may rest on (#1696,
-        R4): a stand-in or a value built on one, by `_taint`'s ids, or any
-        ``_opaque_``-named constant.  Without *by_ensures*, a value that
-        facts can still prove things of (`_by_ensures_ids`) is not one.
+        R4), of the kind *at_least* or a higher one: a stand-in or a value
+        built on one, by `_taint`'s record, or any ``_opaque_``-named
+        constant, which is `Weak.UNREAD` where nothing is recorded of it.
         Iterative with an id-keyed seen-set (shared subterms are common in
         translated goals)."""
         seen: set[int] = set()
@@ -7023,8 +7031,9 @@ class SmtContext:
             if tid in seen:
                 continue
             seen.add(tid)
-            if tid in self._tainted_ids:
-                if by_ensures or tid not in self._by_ensures_ids:
+            kind = self._tainted_ids.get(tid)
+            if kind is not None:
+                if kind >= at_least:
                     return True
             elif (z3.is_app(t) and t.num_args() == 0
                     and t.decl().name().startswith("_opaque_")):
@@ -8745,7 +8754,6 @@ class SmtContext:
         self._holds_an_assume = False
         self._key_terms.clear()  # with the terms their keys name
         self._tainted_ids.clear()
-        self._by_ensures_ids.clear()
         self._branch_premise_ids.clear()
         self._no_run_past.clear()
         self._not_stated.clear()

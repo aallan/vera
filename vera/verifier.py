@@ -78,6 +78,7 @@ from vera.smt import (
     SmtResult,
     SortKind,
     MODELLED_BASES,
+    Weak,
     byte_range,
     evaluation_order,
     resolve_timeout_ms,
@@ -5372,7 +5373,7 @@ class ContractVerifier:
                     assumptions.append(z3_pre)
                     smt.note_required(z3_pre)
                 if (z3_pre is None
-                        or smt._mentions_stand_in(z3_pre, by_ensures=False)):
+                        or smt._mentions_stand_in(z3_pre, Weak.UNREAD)):
                     # No term, or a term holding a stand-in for a construct
                     # outside the fragment (#1696): the clause is one the
                     # solver cannot read whole, checked at run time.  A pure

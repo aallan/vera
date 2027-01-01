@@ -13,6 +13,11 @@ this matrix without a line here.
   arguments nothing shows equal, and a claim that depends on the value.  Where
   the verifier has no model of the built-in, neither may be refuted either:
   the counterexample would name a value the built-in does not give.
+- `test_every_argument_is_read` is the same for two calls that differ in one
+  argument, each position in turn, and `test_an_argument_with_no_term` for a
+  call on an argument the verifier has no term for.
+- `test_a_premise_alone_refutes_nothing` has the result in a premise and not
+  in the goal: what an argument owes a callee.
 - `test_a_run_gives_one_result` is the oracle.  It reads nothing of the
   verifier: it runs each pure built-in twice on arguments built twice, and
   compares what the two results print.
@@ -23,6 +28,7 @@ import random
 import re
 from collections.abc import Callable
 from pathlib import Path
+from typing import NamedTuple
 
 import pytest
 
@@ -74,6 +80,11 @@ PROVED = [("verified", "")]
 # A built-in's call, written from its record
 # =====================================================================
 
+def slots(types: list[str]) -> list[str]:
+    """The reference to each parameter of a list of *types*."""
+    return [f"@{t}.{types[i + 1:].count(t)}" for i, t in enumerate(types)]
+
+
 class Call:
     """A built-in at its signature, every type variable an `Int`."""
 
@@ -101,11 +112,12 @@ class Call:
     def text(self, copies: int = 1, copy: int = 0) -> str:
         """The call on the parameters of `signature(copies)`: the copy'th of
         the lists of arguments that it holds."""
-        whole = self.types * copies
         start = copy * len(self.types)
-        slots = [f"@{t}.{whole[i + 1:].count(t)}"
-                 for i, t in enumerate(whole)]
-        return f"{self.name}({', '.join(slots[start:start + len(self.types)])})"
+        return self.on(slots(self.types * copies)[
+            start:start + len(self.types)])
+
+    def on(self, arguments: list[str]) -> str:
+        return f"{self.name}({', '.join(arguments)})"
 
     def signature(self, copies: int = 1) -> str:
         params = ", ".join(f"@{t}" for t in self.types * copies) or "@Unit"
@@ -217,6 +229,131 @@ def test_no_claim_about_the_value(
     found = rows(call.declares + fn(
         call.signature(2), pair, ensures="@Bool.result"), "ensures")
     assert [s for s, _ in found] == ["violated" if modelled else "tier3"]
+
+
+#: Each parameter of each pure built-in.
+POSITIONS = [pytest.param(name, at, id=f"{name}-{at}")
+             for name in PURE_NAMES for at in range(len(Call(name).params))]
+
+
+@pytest.mark.parametrize("name, at", POSITIONS)
+def test_every_argument_is_read(
+    name: str, at: int, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two calls that differ in the one argument: nothing says that it is
+    the same value, so nothing says that the results are."""
+    call = Call(name)
+    types = [*call.types, call.types[at]]
+    *first, other = slots(types)
+    second = [*first[:at], other, *first[at + 1:]]
+    signature = f"same({', '.join(f'@{t}' for t in types)} -> @Bool)"
+    modelled, found = _modelled(name, call.declares + fn(
+        signature, f"told({call.on(first)}) == told({call.on(second)})",
+        ensures="@Bool.result"), monkeypatch)
+    assert [s for s, _ in found] == ["violated" if modelled else "tier3"]
+
+
+#: Two values of a type, written so that the verifier has no term for either.
+NO_TERM: dict[str, tuple[str, str]] = {
+    "HtmlNode": ('HtmlText("a")', 'HtmlText("bcd")'),
+    "Json": ("JNumber(1.0)", "JNull"),
+    "MdBlock": ("MdThematicBreak", 'MdCodeBlock("py", "x = 1")'),
+    "fn(Int -> Int) effects(pure)": (
+        "fn(@Int -> @Int) effects(pure) { @Int.0 }",
+        "fn(@Int -> @Int) effects(pure) { 7 }"),
+    "fn(Int -> Bool) effects(pure)": (
+        "fn(@Int -> @Bool) effects(pure) { true }",
+        "fn(@Int -> @Bool) effects(pure) { false }"),
+}
+
+
+@pytest.mark.parametrize("name, at", [
+    cell for cell in POSITIONS
+    if pretty_type(Call(str(cell.values[0])).params[
+        int(str(cell.values[1]))]) in NO_TERM])
+def test_an_argument_with_no_term(name: str, at: int) -> None:
+    call = Call(name)
+    given = slots(call.types)
+    one, other = (
+        call.on([*given[:at], written, *given[at + 1:]])
+        for written in NO_TERM[pretty_type(call.params[at])])
+    found = rows(call.declares + fn(
+        call.signature(), f"told({one}) == told({other})",
+        ensures="@Bool.result"), "ensures")
+    assert [s for s, _ in found] == ["tier3"]
+
+
+# =====================================================================
+# The result in a premise alone
+# =====================================================================
+
+class Owed(NamedTuple):
+    """A predicate that calls a built-in, an argument that meets it, and one
+    that does not.  *given* is the part of it a caller states, where a part
+    calls no built-in."""
+    predicate: str
+    meets: str
+    fails: str
+    given: str = "true"
+
+
+OWED: dict[str, Owed] = {
+    "above_0": Owed("string_length(@String.0) > 0", "hello", ""),
+    "above_3": Owed("string_length(@String.0) > 3", "hello", "ab"),
+    "at_least_8": Owed("string_length(@String.0) >= 8", "correct horse", "ab"),
+    "text": Owed('string_upper(@String.0) == "HELLO"', "hello", "ab"),
+    "two_parts": Owed(
+        'string_length(@String.0) > 3 && @String.0 != "stop!"',
+        "hello", "ab", '@String.0 != "stop!"'),
+}
+
+#: Where the callee states it: as its parameter's refinement, which main
+#: assumes past the callee's check, or as its `requires`, without which no
+#: fact of the callee is assumed.  With each, the caller's own verdict.
+STATED: dict[str, tuple[str, str]] = {
+    "parameter": ("Held", "verified"), "requires": ("String", "tier3")}
+
+#: What the caller makes of the callee's result, which is 5: the kind of the
+#: obligation that reads it, the body, and the caller's result.
+USED: dict[str, tuple[str, str, int]] = {
+    "ensures": ("ensures", "five(@String.0)", 5),
+    "division": ("div_zero", "10 / five(@String.0)", 2),
+    "precondition": ("call_pre", "wants(five(@String.0))", 5),
+}
+
+
+@pytest.mark.parametrize("used", USED)
+@pytest.mark.parametrize("stated", STATED)
+@pytest.mark.parametrize("owed", OWED)
+def test_a_premise_alone_refutes_nothing(
+    owed: str, stated: str, used: str,
+) -> None:
+    """The run is the oracle.  An argument that meets the predicate gives the
+    result, and one that does not stops at the callee's check.  So nothing
+    the caller states is ever broken, and no row of it may say so."""
+    predicate, meets, fails, given = OWED[owed]
+    parameter, verdict = STATED[stated]
+    kind, body, result = USED[used]
+    claim = f"@Int.result == {result}"
+    program = (
+        f"type Held = {{ @String | {predicate} }};\n\n"
+        + fn(f"five(@{parameter} -> @Int)", "5",
+             requires=predicate if stated == "requires" else "true",
+             ensures="@Int.result == 5")
+        + fn("wants(@Int -> @Int)", "@Int.0", requires="@Int.0 > 0",
+             ensures="@Int.result == @Int.0")
+        + fn("same(@String -> @Int)", body, requires=given, ensures=claim)
+        + "".join(fn(f"{name}(@Unit -> @Int)", f'same("{text}")',
+                     visibility="public ")
+                  for name, text in (("met", meets), ("failed", fails))))
+    assert pipeline.run(program, "met", []).value == result
+    stopped = pipeline.run(program, "failed", []).trap
+    assert "violation in five(" in str(stopped)
+    every = {o.status for o in pipeline.verify(program).obligations}
+    assert every <= {"verified", "tier3"}, program
+    found = rows(program, kind, claim={
+        "ensures": claim, "precondition": "@Int.0 > 0"}.get(used, ""))
+    assert found and all(s == verdict for s, _ in found), (found, program)
 
 
 # =====================================================================
@@ -470,21 +607,98 @@ def test_repro_2137_the_zeros_are_two_arguments() -> None:
     assert [s for s, _ in rows(program, "ensures")] == ["tier3"]
 
 
-def test_repro_2137_a_caller_assumes_only_what_its_argument_meets() -> None:
-    """The callee proves its `ensures` from its parameter's predicate, so a
-    caller that has not shown the predicate has not the `ensures` either."""
-    held = ("type Held = { @String | string_length(@String.0) > 0 };\n\n"
-            + fn("size(@Held -> @Nat)", "string_length(@Held.0)",
-                 ensures="@Nat.result > 0"))
+def _held(predicate: str) -> str:
+    return (f"type Held = {{ @String | {predicate} }};\n\n"
+            + fn("cost(@Held -> @Int)", "12", ensures="@Int.result > 0"))
 
-    def caller(requires: str) -> str:
-        return held + fn("same(@String -> @Nat)", "size(@String.0)",
-                         requires=requires, ensures="@Nat.result > 0")
 
-    assert rows(caller("true"), "ensures", "size") == PROVED
-    assert rows(caller("true"), "ensures") == [("tier3", "E522")]
-    shown = caller("string_length(@String.0) > 0")
-    assert rows(shown, "ensures") == PROVED
+@pytest.mark.parametrize("predicate", [
+    "string_length(@String.0) > 0", "string_length(@String.0) >= 8",
+    'string_upper(@String.0) == "CORRECT HORSE"',
+    "string_length(@String.0) >= 8 && string_length(@String.0) < 100",
+], ids=["one_value_fails_it", "many_values_fail_it", "a_text", "two_parts"])
+def test_repro_2137_a_caller_keeps_what_its_callee_promises(
+    predicate: str,
+) -> None:
+    """A parameter's refinement calls a built-in, and the caller states
+    nothing of it.  The callee checks it at run time, so what the callee
+    promises holds of every run past the call."""
+    program = _held(predicate) + fn(
+        "same(@String -> @Int)", "1000 / cost(@String.0)",
+        ensures="@Int.result >= 0") + fn(
+        "go(@Unit -> @Int)", 'same("correct horse")', visibility="public ")
+    assert pipeline.run(program, "go", []).value == 83
+    assert rows(program, "ensures") == PROVED
+    assert rows(program, "div_zero") == PROVED
+    assert rows(program, "refine_bind") == [("tier3", "E506")]
+
+
+def test_repro_2137_a_caller_that_states_the_predicate_proves_it() -> None:
+    program = _held("string_length(@String.0) >= 8") + fn(
+        "same(@String -> @Int)", "1000 / cost(@String.0)",
+        requires="string_length(@String.0) >= 8",
+        ensures="@Int.result >= 0")
+    for kind in ("requires", "refine_bind", "div_zero", "ensures"):
+        assert rows(program, kind) == PROVED
+
+
+def test_repro_2137_a_goal_that_reads_the_result_is_not_refuted() -> None:
+    """Whatever the caller owes of the result itself: the solver would choose
+    a length the string does not have."""
+    program = fn("wants(@Nat -> @Nat)", "@Nat.0", requires="@Nat.0 > 3") + fn(
+        "same(@String -> @Nat)",
+        "assert(string_length(@String.0) < 100);\n"
+        "  10 / wants(string_length(@String.0))",
+        ensures="string_length(@String.0) > 3")
+    found = {kind: rows(program, kind)
+             for kind in ("ensures", "assert", "call_pre", "div_zero")}
+    assert all(found.values()), found
+    assert {s for of in found.values() for s, _ in of} == {"tier3"}, found
+
+
+@pytest.mark.parametrize("callee", [
+    "private forall<T> fn size(@T, @String -> @Nat)\n  requires(true)\n"
+    "  ensures(true)\n  effects(pure)\n{\n  string_length(@String.0)\n}\n\n",
+    fn("size(@Int, @String -> @Nat)", "string_length(@String.0)",
+       requires="@Int.0 > 1"),
+    fn("size(@Int, @String -> @Nat)", "string_length(@String.0)",
+       ensures="@Nat.result == string_length(@String.0)"),
+], ids=["a_generic", "a_precondition_not_established",
+        "a_promise_that_calls_a_built_in"])
+def test_repro_2137_a_requires_of_a_declared_function(callee: str) -> None:
+    """The calls of a declared function are its one result too, where its
+    facts are not assumed and where one of them calls a built-in, so a
+    `requires` that reads one is read whole."""
+    program = callee + fn(
+        "same(@Int, @String -> @Bool)", "true",
+        requires="size(@Int.0, @String.0) > 2",
+        ensures="size(@Int.0, @String.0) > 2")
+    assert rows(program, "requires", claim="size(") == PROVED
+    assert rows(program, "ensures", claim="size(") == PROVED
+
+
+def test_repro_2137_two_trees_are_two_arguments() -> None:
+    """A tree written out has no term, and a call on one is no call on
+    another."""
+    program = fn(
+        "same(@Unit -> @Bool)",
+        'string_length(html_text(HtmlText("a"))) '
+        '== string_length(html_text(HtmlText("bcd")))',
+        ensures="@Bool.result") + fn(
+        "go(@Unit -> @Bool)", "same(())", visibility="public ")
+    assert pipeline.run(program, "go", []).trap is not None
+    assert [s for s, _ in rows(program, "ensures")] == ["tier3"]
+
+
+def test_repro_2137_the_second_argument_is_read() -> None:
+    program = fn(
+        "same(@MdBlock -> @Bool)",
+        "md_has_heading(@MdBlock.0, 1) == md_has_heading(@MdBlock.0, 2)",
+        ensures="@Bool.result") + fn(
+        "go(@Unit -> @Bool)", 'same(md_parse("# One"))',
+        visibility="public ")
+    assert pipeline.run(program, "go", []).trap is not None
+    assert [s for s, _ in rows(program, "ensures")] == ["tier3"]
 
 
 def test_repro_2137_a_predicate_is_not_read_of_an_element() -> None:
