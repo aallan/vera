@@ -3167,39 +3167,40 @@ public fn main(@Unit -> @Int)
 }
 """, "out of range for @Byte")
 
-    def test_compat_fn_effect_row_not_wildcarded(self) -> None:
-        """Unit-level guardrail on `_compatible_modulo_typevars`: a fresh
-        var in a function type's params makes the STRUCTURE matchable, but
-        the effect row is never wildcarded — `<IO>` cannot satisfy a pure
-        formal.  (Not constructible from surface syntax today: builtin
-        unresolved vars print as `?`/UnknownType, which bypasses the
-        typevar-guarded compat path; user-generic fn params resolve their
-        vars from the closure argument itself.)"""
-        from vera.checker.calls import _compatible_modulo_typevars
+    def test_an_effect_row_is_compared_past_a_lost_variable(self) -> None:
+        """A join past a built-in's lost variable (#1688) fills the variable
+        and nothing else: `<IO>` still does not fit a pure row, nor the
+        enclosing function's own `T` an `Int`."""
+        from vera.checker.core import TypeChecker
         from vera.types import (
+            BUILTIN_TYPEVAR_MARKER,
             INT,
+            AdtType,
             ConcreteEffectRow,
             EffectInstance,
             FunctionType,
             PureEffectRow,
+            Type,
             TypeVar,
         )
+        checker = TypeChecker()
+        checker.env.type_params["T"] = TypeVar("T")
+        lost = TypeVar(f"V{BUILTIN_TYPEVAR_MARKER}")
         io_row = ConcreteEffectRow(
             effects=frozenset({EffectInstance(name="IO", type_args=())}))
-        arg = FunctionType(
-            params=(INT,), return_type=INT, effect=io_row)
-        param = FunctionType(
-            params=(TypeVar("T$1"),), return_type=INT,
-            effect=PureEffectRow())
-        assert not _compatible_modulo_typevars(arg, param, frozenset())
-        pure_arg = FunctionType(
-            params=(INT,), return_type=INT, effect=PureEffectRow())
-        assert _compatible_modulo_typevars(pure_arg, param, frozenset())
-        # rigid discrimination: the same bare `T` is a wildcard outside a
-        # forall<T> body but opaque inside one
-        assert _compatible_modulo_typevars(TypeVar("T"), INT, frozenset())
-        assert not _compatible_modulo_typevars(
-            TypeVar("T"), INT, frozenset({"T"}))
+
+        def beside(first: Type, second: Type) -> Type:
+            return AdtType("Tuple", (first, second))
+
+        pure = FunctionType((INT,), INT, PureEffectRow())
+        performs = FunctionType((INT,), INT, io_row)
+        for ty, at, joined in (
+                (pure, pure, pure), (performs, pure, None),
+                (pure, performs, performs), (TypeVar("T"), INT, None),
+                (TypeVar("T"), TypeVar("T"), TypeVar("T"))):
+            assert checker._join_past_lost(
+                beside(lost, ty), beside(INT, at)) == (
+                    joined and beside(INT, joined)), (ty, at)
 
 
 # =====================================================================

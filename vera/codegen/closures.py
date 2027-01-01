@@ -424,8 +424,8 @@ class ClosureLiftingMixin:
         gc_pointer_params: list[int] = [env_idx]  # env is always a pointer
         for i, param_te in enumerate(anon_fn.params):
             wt = self._type_expr_to_wasm_type(param_te)
-            if wt is None:  # pragma: no cover — Unit closure param
-                continue  # Unit param, skip
+            if not wt:
+                continue  # Unit or Never param: none is declared
             if wt == "unsupported":
                 # #913: a bare type variable (`@T` inside a `forall<T>` body)
                 # is `"unsupported"` here — but it is NOT a codegen bug.  The
@@ -638,7 +638,7 @@ class ClosureLiftingMixin:
         elif ret_wt:
             result_part = f" (result {ret_wt})"
         else:
-            result_part = ""  # pragma: no cover — Unit closure return
+            result_part = ""  # a Unit or Never return
 
         # #984: an @Int body narrowing into a @Nat closure RETURN can be
         # negative (`fn(@Int -> @Nat) { @Int.0 }` applied to -5 returned -5
@@ -1007,7 +1007,7 @@ class ClosureLiftingMixin:
                     gc_epilogue.extend(gc_shadow_push(gc_ret_ptr))
                 gc_epilogue.append(f"local.get {gc_ret_ptr}")
                 gc_epilogue.append(f"local.get {gc_ret_len}")
-            elif ret_wt is not None:
+            elif ret_wt:
                 gc_ret = ctx.alloc_local(ret_wt)
                 gc_epilogue.append(f"local.set {gc_ret}")
                 gc_epilogue.append(f"local.get {gc_sp_save}")
@@ -1015,7 +1015,7 @@ class ClosureLiftingMixin:
                 if ret_is_pointer:
                     gc_epilogue.extend(gc_shadow_push(gc_ret))
                 gc_epilogue.append(f"local.get {gc_ret}")
-            else:  # pragma: no cover — Unit closure return with allocation
+            else:  # a Unit or Never closure return with allocation
                 gc_epilogue.append(f"local.get {gc_sp_save}")
                 gc_epilogue.append("global.set $gc_sp")
         elif ret_is_pointer:

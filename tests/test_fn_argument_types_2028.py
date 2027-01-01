@@ -67,7 +67,7 @@ READ_BY: dict[str, tuple[str, str]] = {
 
 #: The primitives the table of readers does not hold, each with its own test
 #: or reason: a `String` is the text itself, a `Unit` takes no argument, and
-#: a function with a `Never` parameter is not compiled (E602).
+#: no host calls a function that takes a `Never` (E909, #1909).
 OTHER_PRIMITIVES = {"String", "Unit", "Never"}
 
 #: Every spelling in the two issues, and each edge of the grammars: a sign,

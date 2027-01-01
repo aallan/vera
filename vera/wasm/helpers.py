@@ -16,6 +16,7 @@ from vera.monomorphize import mangle_type_name
 from vera.runtime import STATE_EXPORT, runtime_export
 from vera.skip import CodegenInvariantError
 from vera.types import (
+    NEVER_REPRESENTATION,
     Type,
     wasm_representation,
 )
@@ -370,13 +371,23 @@ def _align_up(offset: int, align: int) -> int:
 #:
 #: A ``"unit"`` field is zero-size: it neither aligns nor advances the offset,
 #: which is how construction, extraction and the guard decomposition all skip
-#: an erased component.
+#: an erased component.  So is a field of type `Never`, which no object that
+#: exists holds.
 FIELD_SIZES: dict[str, int] = {
     "i32": 4, "i64": 8, "f64": 8, "i32_pair": 8, "unit": 0,
+    NEVER_REPRESENTATION: 0,
 }
 FIELD_ALIGNS: dict[str, int] = {
     "i32": 4, "i64": 8, "f64": 8, "i32_pair": 4, "unit": 1,
+    NEVER_REPRESENTATION: 1,
 }
+
+
+def holds_no_word(wt: str | None) -> bool:
+    """Whether a binding of representation *wt* takes no local and no bytes:
+    ``"unit"``, a type that erases, or `Never`'s."""
+    return wt == "unit" or wt == NEVER_REPRESENTATION
+
 
 #: Where a pair's LENGTH sits, relative to its pointer — in a heap field, and
 #: (as a local INDEX offset) in the slot environment.  The two are the same
@@ -834,25 +845,24 @@ def wasm_type(t: Type) -> str | None:
 
     Returns "i64" for Int/Nat, "f64" for Float64, "i32" for Bool and for a
     function type (a closure pointer), "i32_pair" for String, None for Unit,
-    and "unsupported" for everything else — an ADT included, which is why a
-    caller that needs an ADT's width asks codegen's `_type_expr_to_wasm_type`
-    instead (:func:`vera.types.wasm_representation`).
+    `NEVER_REPRESENTATION` for Never, and "unsupported" for everything else —
+    an ADT included, which is why a caller that needs an ADT's width asks
+    codegen's `_type_expr_to_wasm_type` instead (:func:`vera.types.wasm_representation`).
     """
     return wasm_representation(t)
 
 
 def wasm_type_or_none(t: Type) -> str | None:
-    """Like wasm_type but returns None for both Unit and unsupported."""
+    """Like wasm_type but returns None for Unit, Never and unsupported."""
     result = wasm_type(t)
     if result == "unsupported":
         return None
-    return result
+    return result or None
 
 
 def is_compilable_type(t: Type) -> bool:
-    """Check if a Vera type can be compiled to WASM."""
-    wt = wasm_type(t)
-    return wt is not None and wt != "unsupported"
+    """Whether a value of a Vera type is held in a WASM word."""
+    return wasm_type_or_none(t) is not None
 
 
 # =====================================================================

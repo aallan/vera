@@ -1,0 +1,70 @@
+-- Conformance: a function declared to return Never (Chapter 2)
+-- Tests: -> @Never by throw and through another function, Never as a branch's
+--        type beside Int, a let and a parameter of type Never
+private fn stop(@String -> @Never)
+  requires(true)
+  ensures(true)
+  effects(<Exn<String>>)
+{
+  throw(@String.0)
+}
+
+private fn stop_through(@String -> @Never)
+  requires(true)
+  ensures(true)
+  effects(<Exn<String>>)
+{
+  stop(string_concat(@String.0, "!"))
+}
+
+private fn after_never(@Int, @Never -> @Int)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  @Int.0
+}
+
+private fn positive(@Int -> @Int)
+  requires(true)
+  ensures(true)
+  effects(<Exn<String>>)
+{
+  if @Int.0 > 0 then {
+    @Int.0
+  } else {
+    stop("not positive")
+  }
+}
+
+private fn caught(@Int -> @String)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  handle[Exn<String>] {
+    throw(@String) -> { @String.0 }
+  } in {
+    if @Int.0 == 1 then {
+      let @Never = stop("let");
+      "after"
+    } else {
+      if @Int.0 == 2 then {
+        show(after_never(5, stop_through("argument")))
+      } else {
+        show(positive(@Int.0))
+      }
+    }
+  }
+}
+
+public fn main(@Unit -> @Unit)
+  requires(true)
+  ensures(true)
+  effects(<IO>)
+{
+  IO.print("\(caught(7))\n");
+  IO.print("\(caught(0 - 3))\n");
+  IO.print("\(caught(1))\n");
+  IO.print("\(caught(2))\n")
+}

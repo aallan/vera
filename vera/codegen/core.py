@@ -52,7 +52,7 @@ from vera.trap_registry import (
 )
 from vera.wasm import StringPool
 from vera.wasm.closures import CLOSURE_INDEX_RE, ClosureSignatures
-from vera.types import FunctionType
+from vera.types import NEVER_REPRESENTATION, FunctionType
 from vera.wasm.helpers import StateCell
 from vera.wasm.inference import _N
 from vera.codegen.modules import CrossModuleMixin
@@ -178,10 +178,8 @@ _PRELUDE_DECL_BASE = -(1 << 20)
 # The WAT width of each `vera.types.PRIMITIVES` member — one entry per key of
 # that registry, which `tests/test_name_resolution_spine_1316.py` asserts
 # directly, since the spine answers PRIMITIVE for every one of them and this
-# table is where the width is stated.  `Never` is the one
-# primitive with no representation — no value of it exists, so a parameter or
-# return of that type has no word to occupy and the compilability check refuses
-# it, exactly as it did before the spine (#1309) routed primitives here.
+# table is where the width is stated.  `Never`'s entry is no width: it is the
+# one answer `vera.types.NEVER_REPRESENTATION` states.
 _PRIMITIVE_WASM_TYPES: dict[str, str | None] = {
     "Int": "i64",
     "Nat": "i64",
@@ -190,7 +188,7 @@ _PRIMITIVE_WASM_TYPES: dict[str, str | None] = {
     "Byte": "i32",
     "Unit": None,
     "String": "i32_pair",
-    "Never": "unsupported",
+    "Never": NEVER_REPRESENTATION,
 }
 
 
@@ -588,9 +586,10 @@ class CodeGenerator(
         # dropped" from "this entry was never written" instead of silently
         # substituting whatever export happens to be first.
         self._dropped_fn_diags: dict[str, Diagnostic | None] = {}
-        # #2112: each public function whose row leaves a State cell
-        # unhandled -> the refusal to run it (`_is_exported`).
-        self._unhandled_state_fns: dict[str, Diagnostic] = {}
+        # Each public function no host can call -> the refusal to run it
+        # (`_is_exported`): its row leaves a State cell unhandled (#2112),
+        # or it takes a `Never` (#1909).
+        self._host_refusals: dict[str, Diagnostic] = {}
         # The two together, narrowed to what the user can ask to run
         # (`_user_dropped_fns`): `CompileResult.dropped_fns`.
         self._dropped_fns: dict[str, Diagnostic | None] = {}
@@ -2047,7 +2046,7 @@ class CodeGenerator(
         nowhere (`_is_exported`).  A text with no link name is left alone,
         so a second run changes nothing."""
         self._unmangle_fn_names(
-            [*self.diagnostics, *self._unhandled_state_fns.values()])
+            [*self.diagnostics, *self._host_refusals.values()])
 
     def _unmangle_fn_names(self, diagnostics: list[Diagnostic]) -> None:
         """Spell every link name in *diagnostics* as it is declared (#1694):
@@ -2888,18 +2887,25 @@ class CodeGenerator(
         from outside the program, which every front end reads (#2112).
 
         A public function is exported unless its row leaves a ``State<T>``
-        cell unhandled: no handler has written such a cell's first value when
-        a host makes the call.  The function is compiled all the same, since
-        the program calls it under a handler, and the reason it has no export
+        cell unhandled, since no handler has written such a cell's first
+        value when a host makes the call, or it takes a parameter that no
+        value exists for (`Never`, #1909), which its signature does not
+        declare, so a host's call would enter the body.  The function is
+        compiled all the same, since the program may call it, and the reason
+        it has no export
         is kept for `CompileResult.dropped_fns`.
         """
         if visibility != "public":
             return False
-        refusal = command_errors.unhandled_state(
-            decl, locate_at(self.file, self.source, decl.span))
+        placed = locate_at(self.file, self.source, decl.span)
+        refusal = next(
+            (command_errors.takes_never(decl, param, placed)
+             for param in decl.params
+             if self._type_expr_to_wasm_type(param) == NEVER_REPRESENTATION),
+            None) or command_errors.unhandled_state(decl, placed)
         if refusal is None:
             return True
-        self._unhandled_state_fns[decl.name] = refusal
+        self._host_refusals[decl.name] = refusal
         return False
 
     def _user_dropped_fns(
@@ -2907,8 +2913,8 @@ class CodeGenerator(
     ) -> dict[str, Diagnostic | None]:
         """The functions of *public*, the program's own and the instances of
         its generic ones, that the module does not export (#1183): code
-        generation dropped the function, or it leaves a ``State<T>`` cell
-        unhandled (`_is_exported`).  A private function is never one: that
+        generation dropped the function, or no host can call it
+        (`_is_exported`).  A private function is never one: that
         it is private is why no host calls it (#2112).
 
         ``_dropped_fn_diags`` is the raw codegen bookkeeping: it also holds
@@ -2936,8 +2942,8 @@ class CodeGenerator(
             if name in exported or name in self._prelude_fn_names:
                 continue
             if name not in self._dropped_fn_diags:
-                if name in self._unhandled_state_fns:
-                    dropped[name] = self._unhandled_state_fns[name]
+                if name in self._host_refusals:
+                    dropped[name] = self._host_refusals[name]
                 continue
             diag = self._dropped_fn_diags[name]
             if diag is not None and id(diag) not in surviving:
@@ -3008,7 +3014,8 @@ class CodeGenerator(
     def _type_expr_to_wasm_type(self, te: ast.TypeExpr) -> str | None:
         """Map a Vera TypeExpr to a WAT type string.
 
-        Returns None for Unit, "unsupported" for non-compilable types,
+        Returns None for Unit, `NEVER_REPRESENTATION` for Never,
+        "unsupported" for non-compilable types,
         "i32_pair" for types represented as (i32, i32) pairs (String, Array).
 
         The BRANCH ORDER is the checker's, not a convenience ordering
@@ -3043,8 +3050,7 @@ class CodeGenerator(
 
         Only the PRIMITIVES stay ahead of both shadows, because that is where
         the checker puts them: ``type Bool = Int;`` leaves ``@Bool`` a Bool on
-        both sides.  ``Never`` is the one primitive with no representation —
-        no value of it exists — so it is ``"unsupported"`` rather than a width.
+        both sides.
 
         A type expression the check typed as a function type is the closure
         pointer, i32, whatever it is written as (#1783).  A clone spells its

@@ -145,7 +145,7 @@ def test_repro_a_narrower_closure_bound_by_a_let_is_refused_1885() -> None:
     assert diagnostic["description"] == (
         "A function value of type fn({ @Int | @Int.0 > 0 } -> Int) "
         "effects(pure) is used where the `let` binding gives it the type "
-        "fn(Int -> Int) effects(pure): its parameter 0 is declared `Pos`, "
+        "fn(Int -> Int) effects(pure): its parameter 0 is `Pos`, "
         "and that type hands it any `Int`, not only a `Pos`.")
     assert diagnostic["fix"] == (
         "Declare the closure's parameter 0 as `@Int`, the type the position "
@@ -169,7 +169,7 @@ def test_repro_array_map_names_its_instance_and_the_argument_1885() -> None:
         "A function value of type fn({ @Int | @Int.0 > 0 } -> Int) "
         "effects(pure) is used where 'array_map', instantiated at `A = Int` "
         "by argument 0 (`Array<Int>`), gives it the type fn(Int -> Int) "
-        "effects(pure): its parameter 0 is declared `Pos`, and that type "
+        "effects(pure): its parameter 0 is `Pos`, and that type "
         "hands it any `Int`, not only a `Pos`.")
     assert diagnostic["fix"] == (
         "Declare the closure's parameter 0 as `@Int`, the type the position "
@@ -242,8 +242,8 @@ def test_repro_a_wider_result_read_back_as_pos_is_refused_1819() -> None:
     assert diagnostic["description"] == (
         "A function value of type fn(Int -> Int) effects(pure) is used where "
         "the `let` binding gives it the type fn(Int -> { @Int | @Int.0 > 0 }) "
-        "effects(pure): its result is declared `Int`, and that type promises "
-        "`{ @Int | @Int.0 > 0 }`, which a result declared `Int` does not "
+        "effects(pure): its result is `Int`, and that type promises "
+        "`{ @Int | @Int.0 > 0 }`, which a result of `Int` does not "
         "guarantee.")
     assert diagnostic["fix"] == (
         "Declare the closure's result as `@{ @Int | @Int.0 > 0 }`, the type "
@@ -1164,8 +1164,8 @@ def test_repro_a_match_binder_at_a_stricter_function_type_is_refused_1819(
     assert diagnostic["description"] == (
         "A function value of type fn(Int -> Int) effects(pure) is used where "
         "the binding pattern gives it the type fn(Int -> Nat) effects(pure): "
-        "its result is declared `Int`, and that type promises `Nat`, which a "
-        "result declared `Int` does not guarantee.")
+        "its result is `Int`, and that type promises `Nat`, which a "
+        "result of `Int` does not guarantee.")
     assert diagnostic["fix"] == (
         "Declare the closure's result as `@Nat`, the type the position "
         "states; the closure's own return is then proved or checked, where "
@@ -1673,8 +1673,8 @@ def test_repro_each_element_of_an_array_is_reported_once_1885() -> None:
 # =====================================================================
 
 #: `first([])` types nothing, so `array_map`'s `B` is lost (#1688): the
-#: fit the join cannot give keeps the verdict `_compatible_modulo_typevars`
-#: gives, whose leaves compare either way.
+#: fit the join cannot give is `is_subtype`'s, the variable read as
+#: unknown (`_holds_at`).
 _LOST = "array_map([1], first([]))[0]"
 
 #: (the position's function type, the value's function, refused).
@@ -1723,7 +1723,7 @@ def _lost_program(site: str, position: str, value: str) -> str:
 def test_a_lost_builtin_variable_beside_a_function_pair_is_held_to_rule_9(
         site: str, position: str, value: str, refused: bool) -> None:
     """`_fits`' built-in branch held a pair whose join failed at a lost
-    variable to `_compatible_modulo_typevars` alone, so a
+    variable to a comparison of its own, so a
     `Tuple<B, fn(Nat -> Int)>` fitted a `Tuple<Int, fn(Int -> Int)>`
     parameter, and a generic call's result was adopted at that expected
     type, which the `let` then compared with itself; both are held to rule
@@ -2179,13 +2179,10 @@ def test_nat_and_its_written_form_are_one_type_in_a_function_type(
     assert _codes(source) == ([] if accepted else ["E190"]), source
 
 
-@pytest.mark.xfail(strict=True, raises=_KnownVerdict, reason=(
-    "a data type's type arguments are compared covariantly whatever its "
-    "fields do with the parameter: #1902"))
 def test_repro_a_box_of_a_nat_callback_at_a_box_of_int_is_refused() -> None:
     """`Box<Nat>` at `Box<Int>`, `Box`'s field a `fn(T -> Int)`: the field
-    is read as `fn(Int -> Int)`, and `go(-5)` returns -5 out of the
-    closure's `@Nat` parameter after a clean verify, at main too."""
+    is read as `fn(Int -> Int)`, and `go(-5)` gave the closure's `@Nat`
+    parameter a -5 after a clean verify (#1902)."""
     source = (
         "private data Box<T> {\n  B(fn(T -> Int) effects(pure))\n}\n\n"
         "type IntToInt = fn(Int -> Int) effects(pure);\n\n"
@@ -2196,4 +2193,4 @@ def test_repro_a_box_of_a_nat_callback_at_a_box_of_int_is_refused() -> None:
               "B(fn(@Nat -> @Int) effects(pure) { @Nat.0 })")
         + _fn("go(@Int -> @Int)", "use_box(make(()), @Int.0)",
               visibility="public"))
-    _known(_codes(source), known=[], fixed=lambda g: g != [])
+    assert _codes(source) == ["E190"]

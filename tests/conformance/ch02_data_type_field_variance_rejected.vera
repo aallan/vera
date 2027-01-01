@@ -1,0 +1,31 @@
+-- Conformance: Chapter 2, Section 2.8, rule 5: a data type's fields decide
+-- its fit.
+-- Tests: a `Sink<PosInt>`, whose field takes a `PosInt`, passed where a
+-- `Sink<Int>` is expected, which hands its field any `Int` (E190)
+
+type PosInt = { @Int | @Int.0 > 0 };
+
+type TakesInt = fn(Int -> Int) effects(pure);
+
+private data Sink<T> {
+  Sink(fn(T -> Int) effects(pure))
+}
+
+private fn wide(@Sink<Int> -> @Int)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  match @Sink<Int>.0 {
+    Sink(@TakesInt) -> apply_fn(@TakesInt.0, -5)
+  }
+}
+
+public fn main(@Unit -> @Int)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  let @Sink<PosInt> = Sink(fn(@PosInt -> @Int) effects(pure) { @PosInt.0 });
+  wide(@Sink<PosInt>.0)
+}

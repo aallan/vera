@@ -1,0 +1,75 @@
+-- Conformance: Chapter 2, Section 2.8, rule 5, and Chapter 4, Section 4.8:
+-- a data type's fields decide its fit, and what two of them are together.
+-- Tests: a `Sink<Int>`, whose field takes any `Int`, passed as a `Sink<Nat>`;
+-- a `Feed<Nat>`, whose field takes a `Sink<Nat>`, passed as a `Feed<Int>`;
+-- a `Sink<Int>` beside a `Sink<Nat>`, which are both a `Sink<Nat>`
+
+type TakesNat = fn(Nat -> Int) effects(pure);
+
+type TakesSink = fn(Sink<Int> -> Int) effects(pure);
+
+private data Sink<T> {
+  Sink(fn(T -> Int) effects(pure))
+}
+
+private data Feed<T> {
+  Feed(fn(Sink<T> -> Int) effects(pure))
+}
+
+private fn three(@Sink<Nat> -> @Int)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  match @Sink<Nat>.0 {
+    Sink(@TakesNat) -> apply_fn(@TakesNat.0, 3)
+  }
+}
+
+private fn negate(@Unit -> @Sink<Int>)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  Sink(fn(@Int -> @Int) effects(pure) { 0 - @Int.0 })
+}
+
+private fn add_ten(@Unit -> @Sink<Nat>)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  Sink(fn(@Nat -> @Int) effects(pure) { @Nat.0 + 10 })
+}
+
+private fn feed_negate(@Feed<Int> -> @Int)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  match @Feed<Int>.0 {
+    Feed(@TakesSink) -> apply_fn(@TakesSink.0, negate(()))
+  }
+}
+
+private fn either(@Bool -> @Int)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  let @Sink<Nat> = if @Bool.0 then {
+    negate(())
+  } else {
+    add_ten(())
+  };
+  three(@Sink<Nat>.0)
+}
+
+public fn main(@Unit -> @Unit)
+  requires(true)
+  ensures(true)
+  effects(<IO>)
+{
+  let @Feed<Nat> = Feed(fn(@Sink<Nat> -> @Int) effects(pure) { 2 * three(@Sink<Nat>.0) });
+  IO.print("\(three(negate(()))) \(feed_negate(@Feed<Nat>.0)) \(either(true)) \(either(false))\n")
+}

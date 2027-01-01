@@ -468,16 +468,17 @@ class TestSignatureGuards:
     representation (E600, E601).  `_is_compilable` drops such a function
     first (E600, E601), so the guards are reached only past it: with the filter
     patched open, as `skip_map_inserts` injects its drop, on a program the
-    check accepts.  `Never` is the type with no representation."""
+    check accepts.  The type variable of a generic nothing instantiates is
+    the type with no representation."""
 
     _SOURCE = """\
-private fn absurd(@Never -> @Int)
+public forall<T> fn takes(@T -> @Int)
   requires(true) ensures(true) effects(pure)
 { 0 }
 
-private fn stop(@Int -> @Never)
-  requires(true) ensures(true) effects(<Diverge>)
-{ stop(@Int.0) }
+public forall<T> fn gives(@Array<T> -> @T)
+  requires(array_length(@Array<T>.0) > 0) ensures(true) effects(pure)
+{ @Array<T>.0[0] }
 
 public fn main(@Unit -> @Int)
   requires(true) ensures(true) effects(pure)
@@ -497,11 +498,11 @@ public fn main(@Unit -> @Int)
     def test_e600_refuses_a_parameter_type_with_no_representation(
             self, monkeypatch: pytest.MonkeyPatch) -> None:
         found = self._guarded(monkeypatch)
-        assert ("E600", "Function 'absurd' has unsupported parameter type."
+        assert ("E600", "Function 'takes' has unsupported parameter type."
                 ) in found, found
 
     def test_e601_refuses_a_return_type_with_no_representation(
             self, monkeypatch: pytest.MonkeyPatch) -> None:
         found = self._guarded(monkeypatch)
-        assert ("E601", "Function 'stop' has unsupported return type."
+        assert ("E601", "Function 'gives' has unsupported return type."
                 ) in found, found

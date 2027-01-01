@@ -482,6 +482,10 @@ class ClosuresMixin:
             if captured is None:
                 raise CodegenInvariantError(
                     "a captured slot reference the check did not type", node)
+            if self._holds_nothing(node) == "never":
+                # #1909: a binding of type `Never` has no local to capture,
+                # and the reference in the body reads none.
+                continue
             wt = self._width_of(captured) or "i32"
             free.append((type_name, outer_idx, wt))
 

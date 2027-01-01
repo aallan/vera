@@ -450,12 +450,30 @@ def target_requirement(path: str | None, description: str) -> Diagnostic:
     )
 
 
+def takes_never(
+    decl: FnDecl, param: TypeExpr, placed: Placed,
+) -> Diagnostic:
+    """E909 for *decl*, a function whose parameter *param* is a `Never`, so
+    that no host can call it whatever it passes (#1909)."""
+    from vera.ast import format_type
+
+    name = decl.name.partition("$")[0]
+    return arguments_do_not_fit(
+        None,
+        f"Function '{name}' takes a parameter of type "
+        f"`{format_type(param)}`, which has no value, so it cannot be run "
+        "from outside the program.",
+        uncallable=placed)
+
+
 def arguments_do_not_fit(
     path: str | None, description: str, *, no_text: bool = False,
+    uncallable: Placed | None = None,
 ) -> Diagnostic:
     """E909: the arguments ``vera run`` was given do not fit the function.
 
-    *no_text* is for a parameter whose type no argument can write."""
+    *no_text* is for a parameter whose type no argument can write, and
+    *uncallable* the place of a function that no argument fits."""
     fix = (
         "Pass the arguments the function takes, one for each parameter that "
         "holds a value (a `Unit` parameter takes none), each a value of its "
@@ -468,15 +486,28 @@ def arguments_do_not_fit(
             "and run that:\n\n"
             "  vera run program.vera"
         )
+    rationale = (
+        "`vera run` passes the arguments after `--` to the function it "
+        "calls, one for each parameter that holds a value (a `Unit` "
+        "parameter takes none), each read as its parameter's type and "
+        "held to that type's range."
+    )
+    if uncallable is not None:
+        fix = (
+            "Declare the parameter at a type that has a value, or remove "
+            "it.")
+        rationale = (
+            "`Never` has no values, so nothing outside the program has an "
+            "argument to give. Inside it, an expression that never returns "
+            "can stand there, and the call is not reached. The compiled "
+            "module declares no such parameter and does not export the "
+            "function."
+        )
+    placed = uncallable or locate(path, "")
     return Diagnostic(
         description=description,
-        location=_at(path),
-        rationale=(
-            "`vera run` passes the arguments after `--` to the function it "
-            "calls, one for each parameter that holds a value (a `Unit` "
-            "parameter takes none), each read as its parameter's type and "
-            "held to that type's range."
-        ),
+        **placed,
+        rationale=rationale,
         fix=fix,
         spec_ref='Chapter 0, Section 0.5.1 "Diagnostic Structure"',
         severity="error",

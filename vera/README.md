@@ -380,8 +380,8 @@ The subtyping rules (`is_subtype()` in `types.py`) are:
 - `Nat <: Int`: naturals are integers; and `Int <: Nat`, which the checker permits and the verifier obligates (the value must be non-negative)
 - `{ T | P } <: U` when `T <: U`: a refinement subtypes its base
 - `T <: { U | P }` when `T <: U`: the predicate is the verifier's obligation, not the checker's
-- `AdtType`: the same name, with covariant subtyping on the type arguments
-- `FunctionType`: parameters contravariant, return and effect row covariant
+- `AdtType`: the same name, with subtyping on the type of each constructor field at the type arguments, and on each argument no field holds (`TypeEnv.parts_at`), so a field that holds a function over a type parameter is judged as that function is; a pair met again inside its own fields is assumed
+- `FunctionType`: parameters contravariant, return and effect row covariant, except that a `Never` return fits no return that has a value (`E193`)
 - `UnknownType`, and the placeholder for a name nothing declares, are compatible with everything (error recovery)
 
 ### Error accumulation

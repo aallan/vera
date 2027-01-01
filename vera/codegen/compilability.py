@@ -260,7 +260,7 @@ class CompilabilityMixin:
         """
         wt = self._type_expr_to_wasm_type(type_arg)
         if not state_cell_lowerable(
-                representable=wt is not None and wt != "unsupported",
+                representable=bool(wt) and wt != "unsupported",
                 pair=wt == "i32_pair"):
             # THE rule (`vera.lowering.state_cell_lowerable`), read by the
             # checker and the verifier too: a cell is one global, which holds
@@ -409,7 +409,7 @@ class CompilabilityMixin:
         """
         wt = self._type_expr_to_wasm_type(type_arg)
         if not exn_payload_lowerable(
-                representable=wt is not None and wt != "unsupported"):
+                representable=bool(wt) and wt != "unsupported"):
             # THE rule (`vera.lowering.exn_payload_lowerable`): the checker
             # refuses a payload written in the source (E340); what reaches
             # here is an `Exn<E>` clone instantiated at such a type (#1679).

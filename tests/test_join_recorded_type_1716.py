@@ -749,10 +749,17 @@ def _chain(t: Type) -> tuple[Type, tuple[ast.Expr, ...]]:
     return t, tuple(reversed(preds))
 
 
+#: The corpus's data types that hold their argument as a function's
+#: parameter (spec §2.8 rule 5).
+ACCEPTS = {"Sink"}
+
+
 def _unstated(record: Type, arm: Type | None,
               path: tuple[object, ...] = ()) -> list[tuple[object, ...]]:
     """The positions where *record* states a refinement or a `Nat` that
-    *arm* does not: none where the arm is open, unknown or `Never`."""
+    *arm* does not: none where the arm is open, unknown or `Never`.  At an
+    argument of a data type of `ACCEPTS`, which holds it as a function's
+    parameter, it is the arm that must state no more than the record."""
     if arm is None:
         return []
     rb, rp = _chain(record)
@@ -771,7 +778,8 @@ def _unstated(record: Type, arm: Type | None,
         out.append((*path, "Nat"))
     if isinstance(rb, AdtType) and isinstance(ab, AdtType):
         for i, (x, y) in enumerate(zip(rb.type_args, ab.type_args)):
-            out += _unstated(x, y, (*path, i))
+            out += (_unstated(y, x, (*path, i)) if rb.name in ACCEPTS
+                    else _unstated(x, y, (*path, i)))
     if isinstance(rb, FunctionType) and isinstance(ab, FunctionType):
         for i, (x, y) in enumerate(zip(rb.params, ab.params)):
             out += _unstated(x, y, (*path, "param", i))

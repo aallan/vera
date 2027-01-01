@@ -1,0 +1,46 @@
+-- Conformance: Never as a type argument (Chapter 2)
+-- Tests: a generic function at Never, a data type holding a Never slot, an
+--        Array<Never>
+private forall<T> fn identity(@T -> @T)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  @T.0
+}
+
+private fn always_ok(@Unit -> @Result<Int, Never>)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  Ok(12)
+}
+
+private fn no_elements(@Unit -> @Array<Never>)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  []
+}
+
+public fn main(@Unit -> @Unit)
+  requires(true)
+  ensures(true)
+  effects(<IO>)
+{
+  let @String = handle[Exn<String>] {
+    throw(@String) -> { @String.0 }
+  } in {
+    identity(throw("identity"))
+  };
+  IO.print("\(@String.0)\n");
+  let @Int = match always_ok(()) {
+    Ok(@Int) -> @Int.0,
+    Err(@Never) -> @Never.0
+  };
+  IO.print("ok \(@Int.0)\n");
+  let @Array<Int> = array_map(no_elements(()), fn(@Never -> @Int) effects(pure) { 3 });
+  IO.print("length \(array_length(@Array<Int>.0))\n")
+}

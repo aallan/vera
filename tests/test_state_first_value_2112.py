@@ -37,6 +37,7 @@ from typing import Any
 import pytest
 
 from tests import pipeline
+from tests.codegen_helpers import skip_map_inserts  # noqa: F401  (the fixture)
 from tests.node_helpers import (
     EXNREF_FLAG, needs_node, node_command, run_harness)
 from tests.test_state_cell_rooting_2105 import _CHURN, TYPES, Value
@@ -682,9 +683,10 @@ def test_repro_2112_a_private_function_asked_for_is_named(
         execute(result, "bump")
 
 
+@pytest.mark.usefixtures("skip_map_inserts")
 def test_repro_2112_the_list_says_why_of_each_function(
         tmp_path: Path) -> None:
-    source = (_NEVER + "\npublic forall<T> fn same(@T -> @T)\n"
+    source = (_DROPPED + "\npublic forall<T> fn same(@T -> @T)\n"
               "  requires(true)\n  ensures(true)\n  effects(pure)\n{\n"
               "  @T.0\n}\n\n" + _PRIVATE_MAIN)
     said = _run(source, tmp_path).stderr
@@ -797,17 +799,21 @@ def _unexported(source: str) -> dict[str, str]:
     return record
 
 
-_NEVER = ("private fn stop(@Unit -> @Never)\n  requires(true)\n"
-          "  ensures(true)\n  effects(<Exn<Int>>)\n{\n  throw(1)\n}\n\n"
-          + _public("uses(@Unit -> @Int)", "<Exn<Int>>",
-                    "if 1 == stop(()) then { 1 } else { 2 }"))
+#: `uses` calls `stop`, which code generation drops: the skip is injected
+#: (`skip_map_inserts`), so each test that reads this asks for that fixture.
+_DROPPED = (
+    "private fn stop(@Unit -> @Int)\n  requires(true)\n"
+    "  ensures(true)\n  effects(<Exn<Int>>)\n{\n"
+    "  map_size(map_insert(map_new(), 1, 2))\n}\n\n"
+    + _public("uses(@Unit -> @Int)", "<Exn<Int>>", "stop(()) + 1"))
 
 
+@pytest.mark.usefixtures("skip_map_inserts")
 def test_repro_2112_the_record_is_of_public_functions(tmp_path: Path) -> None:
     """Spec §12.3.3: each public function the module does not export, and
     why.  `stop` is private, so it is in neither copy, and `--fn stop` is
     refused for that."""
-    source = (_NEVER + "\n" + _public("ok(@Unit -> @Int)", "pure", "8")
+    source = (_DROPPED + "\n" + _public("ok(@Unit -> @Int)", "pure", "8")
               + "\n" + _PEEKS)
     result = _compiled(source).result
     record = _unexported(source)
@@ -819,9 +825,10 @@ def test_repro_2112_the_record_is_of_public_functions(tmp_path: Path) -> None:
     assert "Function 'stop' is declared private" in ran.stderr
 
 
+@pytest.mark.usefixtures("skip_map_inserts")
 def test_repro_2112_a_reason_with_no_fix_has_no_fix_heading() -> None:
     """E620 is a warning with no fix of its own."""
-    source = _NEVER + "\n" + _PEEKS
+    source = _DROPPED + "\n" + _PEEKS
     record = _unexported(source)
     for name, refusal in _compiled(source).result.dropped_fns.items():
         assert refusal is not None
@@ -831,9 +838,10 @@ def test_repro_2112_a_reason_with_no_fix_has_no_fix_heading() -> None:
     assert "Fix:" in record["peek"]
 
 
+@pytest.mark.usefixtures("skip_map_inserts")
 def test_repro_2112_a_dropped_instance_is_in_the_record() -> None:
     """An instance of a public generic is a function of the module too."""
-    source = (_NEVER + "\npublic forall<T> fn twice(@T -> @T)\n"
+    source = (_DROPPED + "\npublic forall<T> fn twice(@T -> @T)\n"
               "  requires(true)\n  ensures(true)\n  effects(<Exn<Int>>)\n{\n"
               "  let @Int = uses(());\n  @T.0\n}\n\n"
               + _public("calls(@Unit -> @Int)", "<Exn<Int>>", "twice(3)")
@@ -989,11 +997,12 @@ def test_repro_2112_the_fix_for_an_imported_type_runs(tmp_path: Path) -> None:
     assert (ran.returncode, ran.stdout) == (0, "5\n"), (fixed, ran.stderr)
 
 
+@pytest.mark.usefixtures("skip_map_inserts")
 def test_repro_2112_no_reason_holds_a_link_name(tmp_path: Path) -> None:
     """Whichever diagnostic the reason is: `peek`'s is E914, `calls`' is the
     E620 that names the function it calls.  The module's copy is written
     from the spelled text, so it and Python's are the same."""
-    lib = _LIB_BOX + "\n" + _NEVER.replace("fn uses", "fn uses_never")
+    lib = _LIB_BOX + "\n" + _DROPPED.replace("fn uses", "fn uses_never")
     main = "import lib(Box, unbox, uses_never);\n\n" + _public(
         "peek(@Unit -> @Int)", "<State<Box>>", "unbox(get(()))") + "\n" + (
         _public("calls(@Unit -> @Int)", "<Exn<Int>>", "uses_never(())"))

@@ -44,7 +44,14 @@ models.  Both import this.
 from __future__ import annotations
 
 from vera.environment import AdtInfo
-from vera.types import AdtType, RefinedType, Type, TypeVar
+from vera.types import (
+    AdtType,
+    ConcreteEffectRow,
+    FunctionType,
+    RefinedType,
+    Type,
+    TypeVar,
+)
 
 
 def adt_names_in(ty: Type, into: set[str]) -> None:
@@ -56,6 +63,30 @@ def adt_names_in(ty: Type, into: set[str]) -> None:
         into.add(ty.name)
         for arg in ty.type_args:
             adt_names_in(arg, into)
+
+
+def _held_variables(
+    ty: Type, held: dict[str, set[int]], into: set[str], met: set[str],
+) -> None:
+    """Every type variable *ty* holds, given the parameters each declared
+    data type is known to hold so far, and in *met* each data type asked.  A
+    data type with no declaration (`Array`) holds each of its arguments."""
+    if isinstance(ty, TypeVar):
+        into.add(ty.name)
+    elif isinstance(ty, RefinedType):
+        _held_variables(ty.base, held, into, met)
+    elif isinstance(ty, AdtType):
+        met.add(ty.name)
+        for i, arg in enumerate(ty.type_args):
+            if ty.name not in held or i in held[ty.name]:
+                _held_variables(arg, held, into, met)
+    elif isinstance(ty, FunctionType):
+        for part in (*ty.params, ty.return_type):
+            _held_variables(part, held, into, met)
+        if isinstance(ty.effect, ConcreteEffectRow):
+            for inst in ty.effect.effects:
+                for arg in inst.type_args:
+                    _held_variables(arg, held, into, met)
 
 
 def recursive_group(
@@ -315,6 +346,7 @@ class RegularityIndex:
     def __init__(self, registry: dict[str, AdtInfo]) -> None:
         self._registry = registry
         self._verdicts: dict[str, tuple[str, int, AdtType] | None] = {}
+        self._held: dict[str, frozenset[int]] | None = None
         nodes = list(registry)
         known = set(nodes)
         adjacency: dict[str, list[str]] = {}
@@ -369,6 +401,36 @@ class RegularityIndex:
                 if bad is not None:
                     return ctor_name, index, bad
         return None
+
+    def held_parameters(self, name: str) -> frozenset[int]:
+        """The positions of *name*'s type parameters that a field of it
+        holds: one written in a field, by itself, in a function type or as
+        an argument another type holds.  Not one that only its own recursion
+        passes along (`data R<T> { R(R<T>), E }`), nor one handed to a type
+        that holds it nowhere, whose instances the fields do not tell apart
+        (spec §2.8 rule 5)."""
+        if self._held is None:
+            held: dict[str, set[int]] = {n: set() for n in self._registry}
+            # The declarations to read again when one is found to hold more.
+            readers: dict[str, set[str]] = {}
+            waiting = list(self._registry)
+            while waiting:
+                decl = waiting.pop()
+                info = self._registry[decl]
+                found: set[str] = set()
+                met: set[str] = set()
+                for ctor in info.constructors.values():
+                    for field in ctor.field_types or ():
+                        _held_variables(field, held, found, met)
+                for name_met in met:
+                    readers.setdefault(name_met, set()).add(decl)
+                now = {i for i, p in enumerate(info.type_params or ())
+                       if p in found}
+                if now != held[decl]:
+                    held[decl] = now
+                    waiting.extend(readers.get(decl, ()))
+            self._held = {n: frozenset(at) for n, at in held.items()}
+        return self._held.get(name, frozenset())
 
     def is_regular(self, name: str) -> bool:
         """Whether *name*'s recursion (if any) is regular."""

@@ -281,13 +281,16 @@ class HttpRequestData:
     body: bytes
 
 
-def unhandled_state_refusal(
+def host_refusal(
     result: CompileResult, fn_name: str,
 ) -> Diagnostic | None:
-    """The E914 `CompileResult.dropped_fns` holds for *fn_name*, a public
-    function that leaves a ``State<T>`` cell unhandled (#2112), or ``None``."""
+    """The refusal `CompileResult.dropped_fns` holds for *fn_name*, a public
+    function the module holds and no host can call
+    (`command_errors.no_host_call`): E914 where it leaves a ``State<T>`` cell
+    unhandled (#2112), E909 where it takes a `Never` (#1909); or ``None``."""
     diag = result.dropped_fns.get(fn_name)
-    return diag if diag is not None and diag.error_code == "E914" else None
+    return (diag if diag is not None and diag.error_code in ("E909", "E914")
+            else None)
 
 
 def refused_entry(result: CompileResult, fn_name: str | None) -> str | None:
@@ -296,8 +299,8 @@ def refused_entry(result: CompileResult, fn_name: str | None) -> str | None:
 
     With no *fn_name* that is ``main`` where the program declares it.  A
     program with no ``main`` runs its first export, so one that exports
-    nothing is refused for the first function that leaves a ``State<T>``
-    cell unhandled (#2112).  Where ``main`` is private, that it is private
+    nothing is refused for the first function no host can call
+    (`host_refusal`, #2112).  Where ``main`` is private, that it is private
     is the answer (`no_entry`), not what another function is.
     """
     if fn_name is None:
@@ -308,7 +311,7 @@ def refused_entry(result: CompileResult, fn_name: str | None) -> str | None:
         else:
             return next(
                 (name for name in result.dropped_fns
-                 if unhandled_state_refusal(result, name) is not None), None)
+                 if host_refusal(result, name) is not None), None)
     if fn_name in result.exports or fn_name not in result.dropped_fns:
         return None
     return fn_name
@@ -329,8 +332,11 @@ def why_not_exported(result: CompileResult, fn_name: str) -> str:
         return "only the program can call it"
     if fn_name not in result.dropped_fns:
         return "generic, and no instance of it is exported"
-    if unhandled_state_refusal(result, fn_name) is not None:
-        return "leaves a `State<T>` cell unhandled (E914)"
+    refusal = host_refusal(result, fn_name)
+    if refusal is not None:
+        return ("leaves a `State<T>` cell unhandled (E914)"
+                if refusal.error_code == "E914"
+                else "takes a `Never`, which has no value (E909)")
     diag = result.dropped_fns[fn_name]
     code = f" ({diag.error_code})" if diag is not None else ""
     return f"dropped by code generation{code}"
@@ -349,9 +355,9 @@ def entry_refusal(
     *, suggest_fn: bool = True,
 ) -> Diagnostic:
     """The diagnostic a command refuses to run *fn_name* with, a function
-    `CompileResult.dropped_fns` holds: E914 as it was recorded, or E907
+    `CompileResult.dropped_fns` holds: a `host_refusal` as it was recorded, or E907
     quoting the drop's own diagnostic."""
-    unhandled = unhandled_state_refusal(result, fn_name)
+    unhandled = host_refusal(result, fn_name)
     if unhandled is not None:
         return unhandled
     return command_errors.entry_dropped(
@@ -374,7 +380,7 @@ def dropped_entry_message(
     *suggest_fn* controls the "or pick another function" advice: ``--fn``
     is a ``vera run`` flag, so callers on a compile path pass ``False``.
     """
-    unhandled = unhandled_state_refusal(result, fn_name)
+    unhandled = host_refusal(result, fn_name)
     if unhandled is not None:
         return unhandled.format()  # the refusal itself: nothing was dropped
     diag = result.dropped_fns.get(fn_name)
@@ -1396,6 +1402,7 @@ def execute(
     # What the function is called with: `call_export` builds each argument
     # that lives in the module's heap, and roots it, when it makes the call.
     call_args: list[HostArgument] = []
+
     if http_request is not None:
         # #305: the handler's one argument is the `Request` the module
         # makes of what the driver read, below.

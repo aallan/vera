@@ -193,7 +193,7 @@ class FunctionCompilationMixin:
             te = eff.type_args[0]
             family = self._family_name_te(te)
             wt = self._type_expr_to_wasm_type(te)
-            if not family or wt is None or wt == "unsupported":
+            if not family or not wt or wt == "unsupported":
                 continue
             params = ["i32", "i32"] if wt == "i32_pair" else [wt]
             tag = f"$exn_{mangle_type_name(family)}"
@@ -687,8 +687,10 @@ class FunctionCompilationMixin:
         element_param_checks: list[tuple[int, int | None, ast.TypeExpr]] = []
         for i, param_te in enumerate(decl.params):
             wt = self._type_expr_to_wasm_type(param_te)
-            if wt is None:
-                # Unit parameter — skipped in the WASM signature (zero-size).
+            if not wt:
+                # A `Unit` parameter is zero-size, and a `Never` one is never
+                # passed (`NEVER_REPRESENTATION`): the signature declares
+                # neither.
                 # A `@Unit` refinement is codegen-UNguardable: its binder is
                 # erased, so there is no local to check a boundary predicate
                 # against.  `_refinement_guard_parts` returns None for a `@Unit`
@@ -1355,7 +1357,7 @@ class FunctionCompilationMixin:
                     gc_epilogue.extend(gc_shadow_push(gc_ret_ptr))
                 gc_epilogue.append(f"local.get {gc_ret_ptr}")
                 gc_epilogue.append(f"local.get {gc_ret_len}")
-            elif ret_wt is not None:
+            elif ret_wt:
                 gc_ret = ctx.alloc_local(ret_wt)
                 gc_epilogue.append(f"local.set {gc_ret}")
                 gc_epilogue.append(f"local.get {gc_sp_save}")
@@ -1364,7 +1366,7 @@ class FunctionCompilationMixin:
                     gc_epilogue.extend(gc_shadow_push(gc_ret))
                 gc_epilogue.append(f"local.get {gc_ret}")
             else:
-                # Void/Unit — no return value to save
+                # Unit or Never — no return value to save
                 gc_epilogue.append(f"local.get {gc_sp_save}")
                 gc_epilogue.append("global.set $gc_sp")
 

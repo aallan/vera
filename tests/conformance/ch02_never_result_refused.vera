@@ -1,0 +1,21 @@
+-- Conformance: a function value whose result is Never (Chapter 2, Section 2.8)
+-- Tests: E193 where the function type's result has a value
+
+type Step = fn(Int -> Int) effects(<IO>);
+
+private fn run_step(@Step, @Int -> @Int)
+  requires(true)
+  ensures(true)
+  effects(<IO>)
+{
+  apply_fn(@Step.0, @Int.0)
+}
+
+public fn main(@Unit -> @Unit)
+  requires(true)
+  ensures(true)
+  effects(<IO>)
+{
+  let @Int = run_step(fn(@Int -> @Never) effects(<IO>) { IO.exit(@Int.0) }, 3);
+  IO.print(int_to_string(@Int.0))
+}

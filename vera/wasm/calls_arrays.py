@@ -9,11 +9,13 @@ from __future__ import annotations
 
 from vera import ast
 from vera.heap_layout import ELEMENT_BYTES, PAIR_BYTES
-from vera.skip import CodegenSkip
+from vera.skip import CodegenInvariantError, CodegenSkip
+from vera.types import NAT, NEVER, AdtType, FunctionType, Type, base_type
 from vera.wasm.helpers import (
     WasmSlotEnv,
     _is_host_handle_type,
     alloc_elements,
+    bind_slot_value_from_stack,
     copy_bytes,
     extend_value,
     gc_shadow_push,
@@ -107,6 +109,9 @@ class CallsArraysMixin:
         elem_instrs = self.translate_expr(elem_arg, env)
         if arr_instrs is None or elem_instrs is None:
             return None
+        if self._holds_nothing(elem_arg) == "never":
+            # #1909: the element does not complete, so nothing is appended.
+            return [*arr_instrs, *elem_instrs]
         # The element is `T`'s argument: checked where `T` is `Nat`.
         elem_instrs = self._guard_nat_instantiated_arg(elem_arg, elem_instrs)
 
@@ -592,6 +597,10 @@ class CallsArraysMixin:
         if arr_instrs is None or fn_instrs is None:
             return None
 
+        if self._returns_never(fn_arg):
+            return self._map_to_never(arr_arg, fn_arg, arr_instrs, fn_instrs,
+                                      env, indexed=False)
+
         a_type, a_size, a_wasm = self._array_elem_triad_or_skip(
             arr_arg, role="array_map input"
         )
@@ -778,6 +787,71 @@ class CallsArraysMixin:
         instructions.append(f"local.get {dst}")
         instructions.append(f"local.get {arr_len}")
         return instructions
+
+    def _returns_never(self, fn_arg: ast.Expr) -> bool:
+        """Whether *fn_arg* is a function whose result is `Never`."""
+        ty = self._type_of(fn_arg)
+        ty = base_type(ty) if ty is not None else None
+        return (isinstance(ty, FunctionType)
+                and self._is_never(ty.return_type))
+
+    def _map_to_never(
+        self, arr_arg: ast.Expr, fn_arg: ast.Expr,
+        arr_instrs: list[str], fn_instrs: list[str], env: WasmSlotEnv,
+        *, indexed: bool,
+    ) -> list[str] | None:
+        """``array_map`` and, *indexed*, ``array_mapi`` whose callback's
+        result is `Never` (#1909): the call on the first element does not
+        complete, and an array with no element maps to one with none.  No
+        result is stored, so none has a width.
+
+        The call is `apply_fn`'s, over the closure and the first element in
+        locals under names no program spells."""
+        arr_ty, fn_ty = self._type_of(arr_arg), self._type_of(fn_arg)
+        elem_ty = base_type(arr_ty) if arr_ty is not None else None
+        if (arr_ty is None or fn_ty is None
+                or not isinstance(elem_ty, AdtType)):  # pragma: no cover
+            raise CodegenInvariantError(
+                "an array_map argument the check did not type", arr_arg)
+        arr = bind_slot_value_from_stack(self.alloc_local, "i32_pair")
+        closure = bind_slot_value_from_stack(self.alloc_local, "i32")
+        self.needs_alloc = True
+
+        def ref(name: str, ty: Type) -> ast.Expr:
+            return self._built(ast.SlotRef(
+                type_name=name, type_args=None, index=0, span=arr_arg.span),
+                ty)
+
+        elem_ty = elem_ty.type_args[0]
+        name = self._slot_name_of(elem_ty) or ""
+        op = self._element_load_op(name)
+        # A pair's two halves, or the one word of any other element.
+        ops = ["i32.load offset=0", "i32.load offset=4"] if op is None else [op]
+        load = [line for op in ops
+                for line in (f"local.get {arr.slot_local}", op)]
+        elem = bind_slot_value_from_stack(
+            self.alloc_local, self._element_wasm_type(name) or "i32")
+        inner = (env.push("$map_fn", closure.slot_local, fn_ty)
+                 .push("$map_element", elem.slot_local, elem_ty))
+        args = [ref("$map_fn", fn_ty), ref("$map_element", elem_ty)]
+        if indexed:
+            args.append(self._built(
+                ast.IntLit(value=0, span=arr_arg.span), NAT))
+        call = self.translate_expr(self._built(ast.FnCall(
+            name="apply_fn", args=tuple(args), span=fn_arg.span), NEVER),
+            inner)
+        if call is None:
+            return None
+        return [
+            *arr_instrs, *arr.load, *gc_shadow_push(arr.slot_local),
+            *fn_instrs, *closure.load, *gc_shadow_push(closure.slot_local),
+            f"local.get {arr.slot_local + 1}",
+            "if",
+            *(f"  {i}" for i in (*load, *elem.load, *call)),
+            "end",
+            "i32.const 0",
+            "i32.const 0",
+        ]
 
     def _translate_array_filter(
         self,
@@ -1359,6 +1433,10 @@ class CallsArraysMixin:
         fn_instrs = self.translate_expr(fn_arg, env)
         if arr_instrs is None or fn_instrs is None:
             return None
+
+        if self._returns_never(fn_arg):
+            return self._map_to_never(arr_arg, fn_arg, arr_instrs, fn_instrs,
+                                      env, indexed=True)
 
         a_type, a_size, a_wasm = self._array_elem_triad_or_skip(
             arr_arg, role="array_mapi input"

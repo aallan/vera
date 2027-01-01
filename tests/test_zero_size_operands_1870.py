@@ -752,9 +752,7 @@ def test_repro_the_verifier_reads_both_operands_types() -> None:
 # `throw`) or a `Unit` one, on either side, under each operator class.  A
 # cell the checker accepts is validated by wasmtime and run.  The rule
 # stood after these dispatches (the `@Byte` one among them) and now comes
-# first.  No program reached them with a `Never` operand: a `throw` ends
-# in an instruction that does not return, and a function declared to
-# return `Never` is dropped by code generation (#1909).
+# first.
 
 BINARY_PROLOGUE = """\
 private fn stop(@Unit -> @Never)
@@ -795,8 +793,7 @@ OPERAND_VALUES: dict[str, str] = {
 }
 
 #: The operand with no value.  A call of a function declared to return
-#: `Never` is not here: code generation drops such a function (`E601`),
-#: another mechanism, pinned by a strict xfail below.
+#: `Never` is pinned beside them below, and #1909's matrix spans it.
 NOTHING_VALUES: dict[str, str] = {
     "never": 'throw("x")',
     "unit": "()",
@@ -881,9 +878,6 @@ def test_every_binary_dispatch_beside_an_operand_with_no_value(
     assert ran.stdout == "caught", (ran.stdout, source)
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "#1909: a function declared to return Never is dropped by code "
-    "generation (E601), another mechanism"))
 def test_a_call_of_a_function_that_returns_never() -> None:
     source = (BINARY_PROLOGUE
               + "public fn main(@Unit -> @Unit)\n  requires(true)\n"

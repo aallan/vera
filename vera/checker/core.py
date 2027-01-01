@@ -28,7 +28,7 @@ from typing import TYPE_CHECKING, NamedTuple
 if TYPE_CHECKING:
     from vera.resolver import ResolvedModule
 
-from vera import ast, naming
+from vera import ast, fold, naming
 from vera.formatter import format_expr_canonical
 from vera.binding import Binding, DeclId, display_type_names
 from vera.callgraph import CallGraph
@@ -36,12 +36,14 @@ from vera.errors import (
     Diagnostic,
     attach_partial_diagnostics,
     locate_at,
+    span_text,
 )
 from vera.lowering import ability_lowerable
 from vera.naming import AliasEnv
 from vera.registration import NamespaceAliases, where_helper_parents
 from vera.environment import (
     AdtInfo,
+    ConstructorInfo,
     FunctionInfo,
     TypeEnv,
 )
@@ -72,6 +74,7 @@ from vera.types import (
     holds_function,
     is_formal_subtype,
     is_subtype,
+    never_result,
     unfit_function_value,
     pretty_type,
     pretty_inferred_type,
@@ -938,7 +941,7 @@ class TypeChecker(
         enclosing function's own kept rigid (#1896): the `let`'s judgement,
         which a handler clause's parameter, a `match` binder and a fit the
         join gives are held to as well."""
-        return is_subtype(self._read_open(value_ty), self._read_open(written))
+        return is_subtype(self._read_open(value_ty), self._read_open(written), self.env.parts_at)
 
     def _refuse_unfit_function_value(
         self,
@@ -952,7 +955,9 @@ class TypeChecker(
         value_node: bool = True,
         own_error: bool = True,
     ) -> bool:
-        """E190 at *node*, a function value of type *value_ty* that fits
+        """E193 at *node*, a function value of type *value_ty* whose result
+        is `Never` where *position_ty*'s has a value
+        (`_refuse_never_result`); or E190, one that fits
         *position_ty* only by a narrowing (`unfit_function_value`): a
         parameter narrower than the position's (#1885) or a result wider
         (#1819).  Reported in place of the flow's own mismatch; True where
@@ -976,7 +981,11 @@ class TypeChecker(
         header rewritten around a closure's kept body renumbers the body's
         slot references, and a wrapper applying a container would not
         check pasted."""
-        found = unfit_function_value(value_ty, position_ty)
+        if self._refuse_never_result(node, value_ty, position_ty, gave,
+                                     declare, value_node=value_node,
+                                     own_error=own_error):
+            return True
+        found = unfit_function_value(value_ty, position_ty, self.env.parts_at)
         if found is None:
             return False
         # A type variable the rest of the pair holds (a built-in's lost
@@ -984,8 +993,11 @@ class TypeChecker(
         # erased relation, which takes it for no type but itself.
         if (own_error and not contains_typevar(value_ty)
                 and not contains_typevar(position_ty)
-                and not fits_narrowing_aside(value_ty, position_ty)):
+                and not fits_narrowing_aside(value_ty, position_ty, self.env.parts_at)):
             return False
+        if self._refuse_call_instance(node, value_ty, position_ty, found,
+                                      gave):
+            return True
         i = found.index
         if i is None:
             value_part, position_part = (found.value.return_type,
@@ -1031,24 +1043,27 @@ class TypeChecker(
         wrap = (f"  Or wrap the value in a closure of the position's type, "
                 f"where the narrowing is a value's: `{wrapper}`."
                 if wrapper is not None else "")
+        held = (self._holder_rewrite(value_ty, position_ty)
+                + self._holder_argument(value_ty, position_ty))
         if i is None:
-            told = (f"its result is declared `{vp}`, and that type promises "
-                    f"`{pp}`, which a result declared `{vp}` does not "
+            told = (f"its result is `{vp}`, and that type promises "
+                    f"`{pp}`, which a result of `{vp}` does not "
                     f"guarantee.")
             if function_part:
                 fix = (f"Declare the closure's result at `{pp}`, the type "
                        f"the position states.  A function value is narrowed "
                        f"nowhere: return a closure of that type, which "
                        f"applies the one the closure has and narrows what "
-                       f"it returns, where there is a value to check.  Or "
-                       f"{other}.")
+                       f"it returns, where there is a value to check.{held}"
+                       f"  Or {other}.")
             else:
                 fix = (f"Declare the closure's result as `@{pp}`, the type "
                        f"the position states; the closure's own return is "
                        f"then proved or checked, where the value is.{wrap}"
+                       f"{held}"
                        f"  Or {other}.")
         else:
-            told = (f"its parameter {i} is declared `{vp}`, and that type "
+            told = (f"its parameter {i} is `{vp}`, and that type "
                     f"hands it any `{pp}`, not only a `{vp}`.")
             # Every parameter of the pair the position narrows, and its
             # result where that is wider, each at the position's type.
@@ -1056,9 +1071,9 @@ class TypeChecker(
                 f"parameter {j} as `@{self._shown(pt)}`"
                 for j, (pt, vt) in enumerate(zip(found.position.params,
                                                  found.value.params))
-                if not is_formal_subtype(pt, vt)]
+                if not is_formal_subtype(pt, vt, self.env.parts_at)]
             if not is_formal_subtype(found.value.return_type,
-                                     found.position.return_type):
+                                     found.position.return_type, self.env.parts_at):
                 declared.append(
                     f"its result as `@{self._shown(found.position.return_type)}`")
             listed = (declared[0] if len(declared) == 1
@@ -1069,7 +1084,7 @@ class TypeChecker(
                        f"narrowed nowhere: where the closure needs more of "
                        f"it than that type states, apply it inside and "
                        f"narrow what it returns, where there is a value to "
-                       f"check.  Or {other}.")
+                       f"check.{held}  Or {other}.")
             else:
                 gives = ("the type the position hands it"
                          if len(declared) == 1
@@ -1079,7 +1094,7 @@ class TypeChecker(
                        f"check.  Changing a parameter's type and binding the "
                        f"narrowed value both renumber the body's slot "
                        f"references of those two types: rewrite each to the "
-                       f"binding it read before.{wrap}  Or {other}.")
+                       f"binding it read before.{wrap}{held}  Or {other}.")
         if isinstance(node, ast.TypeExpr):
             # A clause parameter's type (#1896): the value is the one the
             # operation is performed with, at the handled effect's type,
@@ -1121,6 +1136,234 @@ class TypeChecker(
             error_code="E190",
         )
         return True
+
+    def _holder_rewrite(self, value_ty: Type, position_ty: Type) -> str:
+        """What else a program changes where a data type *value_ty* holds
+        the function a fix rewrites: every place that writes that
+        type, which the rewritten function no longer fits, or the type of an
+        arm or an element whose join it is.  Nothing where no
+        data type holds it, or where *position_ty* leaves a variable open,
+        which no program writes."""
+        if (not isinstance(base_type(value_ty), AdtType)
+                or self._leaves_open(position_ty)):
+            return ""
+        return (f"  Where the program writes a type for the value that "
+                f"holds it, `{self._shown(value_ty)}` here, or for an arm or "
+                f"an element that value comes from, write "
+                f"`{self._shown(position_ty)}`.")
+
+    def _holder_argument(self, value_ty: Type, position_ty: Type) -> str:
+        """What else a program changes where the data type of
+        :meth:`_holder_rewrite` holds a value of the argument the rewrite
+        changes beside the function: a constructor call takes its type from
+        that value, so the value is bound at the new type first
+        (:meth:`_refuse_call_instance`).  Nothing where the holder's own
+        type, turned round, fits: it then holds functions alone."""
+        value, position = base_type(value_ty), base_type(position_ty)
+        if (not isinstance(value, AdtType) or self._leaves_open(position_ty)
+                or is_formal_subtype(position, value, self.env.parts_at)):
+            return ""
+        return (f"  Where a constructor call builds that value from an "
+                f"argument that makes it `{self._shown(value_ty)}`, bind the "
+                f"argument with a `let` first, at the type "
+                f"`{self._shown(position_ty)}` holds there.")
+
+    def _refuse_call_instance(
+        self, node: ast.Expr | ast.Pattern | ast.TypeExpr, value_ty: Type,
+        position_ty: Type, found: UnfitFunctionValue, gave: str,
+    ) -> bool:
+        """E190 where the function's own type fits *position_ty* and the
+        type of the constructor call that holds it does not: the call has
+        the type another of its arguments gives it (spec §5.9), as
+        `Pair(@Nat.0, fn(@Int -> @Int) ...)` is a `Pair<Nat>`.  Said of the
+        call, whose argument is what the fix changes; True where it
+        reported."""
+        if isinstance(node, ast.TypeExpr):
+            return False
+        within: ast.Expr | None
+        if isinstance(node, ast.Pattern):
+            within = (self._match_scrutinee[0]
+                      if self._match_scrutinee is not None else None)
+        else:
+            within = node
+        types = self.node_semantic_types or {}
+        for call in fold.walk(within) if within is not None else ():
+            if not isinstance(call, ast.ConstructorCall):
+                continue
+            info = self.env.lookup_constructor(call.name)
+            made = types.get(call.node_id or -1)
+            if (info is None or not info.field_types
+                    or not isinstance(made, AdtType)):
+                continue
+            has = dict(zip(info.parent_type_params or (), made.type_args))
+            for wants in self._instances_met(
+                    info, made, value_ty, position_ty, found):
+                fields = [(arg, types.get(arg.node_id or -1),
+                           substitute(ty, has), substitute(ty, wants))
+                          for arg, ty in zip(call.args, info.field_types)]
+                own = next((ty for _, ty, held, wanted in fields
+                            if ty is not None and holds_function(held)
+                            and unfit_function_value(
+                                held, wanted, self.env.parts_at) is not None
+                            and is_subtype(ty, wanted, self.env.parts_at)),
+                           None)
+                other = next(((arg, held, wanted)
+                              for arg, _, held, wanted in fields
+                              if not holds_function(held) and held != wanted
+                              and is_subtype(held, wanted, self.env.parts_at)
+                              and self._writes_as(wanted) is not None), None)
+                if own is None or other is None:
+                    continue
+                arg, held, wanted = other
+                text = span_text(self.source, arg.span)
+                if text is None:
+                    text = format_expr_canonical(arg)
+                self._error(
+                    node,
+                    f"The constructor call that holds a function value of "
+                    f"type {self._shown(own)} has type "
+                    f"{self._shown(made)}: its argument `{text}` has "
+                    f"type {self._shown(held)}, which gives the call that "
+                    f"type, so the function is held as a "
+                    f"{self._shown(found.value)}.  Where it is used, {gave} "
+                    f"gives it the type {self._shown(found.position)}, and "
+                    f"the one does not fit the other.",
+                    rationale=(
+                        "A constructor call takes its type from its "
+                        "arguments, not from where its value goes.  A "
+                        "function type is contravariant in its parameters "
+                        "and covariant in its result (spec §2.8 rule 5), "
+                        "so a function held at one type is not taken at "
+                        "one that hands it more values or promises a "
+                        "narrower result."),
+                    fix=(f"Bind the argument at `{self._shown(wanted)}` "
+                         f"before the call, `let @{self._shown(wanted)} = "
+                         f"{text};`, and pass the slot it binds in place of "
+                         f"`{text}`.  The binding renumbers the slots of its "
+                         f"type that the rest of the block reads."),
+                    spec_ref='Chapter 2, Section 2.8 "Subtyping Rules"',
+                    error_code="E190",
+                )
+                return True
+        return False
+
+    def _instances_met(
+        self, info: ConstructorInfo, made: AdtType, value_ty: Type,
+        position_ty: Type, found: UnfitFunctionValue,
+    ) -> Iterator[dict[str, Type]]:
+        """The type arguments the constructor *info*'s data type is wanted
+        at, where a call of it of type *made* stands in a pair of types: at
+        each place *value_ty* holds *made*, what *position_ty* has there,
+        and, where the pair is the function's own, what gives the field
+        that holds it the position's type."""
+        params = info.parent_type_params or ()
+        pairs = [(value_ty, position_ty)]
+        while pairs:
+            a, b = map(base_type, pairs.pop())
+            if not (isinstance(a, AdtType) and isinstance(b, AdtType)
+                    and a.name == b.name):
+                continue
+            if a == made:
+                yield dict(zip(params, b.type_args))
+            pairs.extend(zip(a.type_args, b.type_args))
+        if isinstance(base_type(value_ty), FunctionType):
+            for ty in info.field_types or ():
+                if isinstance(base_type(ty), FunctionType):
+                    met: dict[str, Type] = {}
+                    self._unify_for_inference(ty, found.position, met)
+                    yield {**dict(zip(params, made.type_args)), **met}
+
+    def _refuse_never_result(
+        self, node: ast.Expr | ast.Pattern | ast.TypeExpr, value_ty: Type,
+        position_ty: Type, gave: str, declare: str, *, value_node: bool,
+        own_error: bool,
+    ) -> bool:
+        """E193 at *node*, where a function value whose result is `Never`
+        meets a function type whose result has a value (`never_result`,
+        #1909); True where it reported.  The arguments are
+        `_refuse_unfit_function_value`'s, and so is the condition: where
+        the rest of the pair does not fit either, the flow's own mismatch
+        is reported instead."""
+        found = never_result(value_ty, position_ty, self.env.parts_at)
+        if found is None:
+            return False
+        if (own_error and not contains_typevar(value_ty)
+                and not contains_typevar(position_ty)
+                and not fits_narrowing_aside(
+                    value_ty, position_ty, self.env.parts_at,
+                    never_aside=True)):
+            return False
+        never = self._shown(found.never.return_type)
+        wanted = self._shown(found.valued.return_type)
+        nested = base_type(value_ty) is not found.never
+        held = self._holder_rewrite(value_ty, position_ty)
+        if isinstance(node, ast.TypeExpr):
+            fix = (f"{declare[:1].upper()}{declare[1:]}, "
+                   f"`{self._shown(value_ty)}`, named by a type alias where "
+                   f"it holds a function type.")
+        elif found.handed:
+            fix = (f"Declare the closure's parameter at the function type "
+                   f"the position hands it, whose result is `{never}`: a "
+                   f"call of it fits any type.{held}")
+        else:
+            wrapper = (self._eta_wrapper(node, found.valued)
+                       if value_node and not nested else None)
+            wrap = (f"  Or wrap the value in a closure of the position's "
+                    f"type: `{wrapper}`." if wrapper is not None else "")
+            states = (f"the type the position states, `{wanted}` with the "
+                      f"variable the call leaves open given a type"
+                      if self._leaves_open(found.valued.return_type)
+                      else f"`@{wanted}`, the type the position states")
+            fix = (f"Declare the closure's result as {states}: a body that "
+                   f"never returns fits any result.{wrap}{held}")
+        shown = (f"A function value of type {self._shown(found.never)}"
+                 if not nested else
+                 f"A value of type {self._shown(value_ty)}")
+        meets = ("" if not nested else
+                 f"  At a parameter it is handed a function of type "
+                 f"{self._shown(found.never)} where it takes one of type "
+                 f"{self._shown(found.valued)}." if found.handed else
+                 f"  Inside it, a function of type "
+                 f"{self._shown(found.never)} stands where one of type "
+                 f"{self._shown(found.valued)} is expected.")
+        self._error(
+            node,
+            (f"{shown} is used where {gave} gives it the type "
+             f"{self._shown(position_ty)}.{meets}  A function whose result "
+             f"is `{never}` never returns, and cannot stand where one that "
+             f"returns a value is called."),
+            rationale=(
+                "`Never` fits every type as the type of an expression, since "
+                "the code around it is not reached.  A function type's "
+                "result is part of how a function value is called, so a "
+                "function type whose result is `Never` is no subtype of one "
+                "whose result has a value (spec §2.8 rule 5).  A function "
+                "that never returns has one form there: its result declared "
+                "as the type the position states."),
+            fix=fix,
+            spec_ref='Chapter 2, Section 2.8 "Subtyping Rules"',
+            error_code="E193",
+        )
+        return True
+
+    def _refuse_never_beside(
+        self, node: ast.Expr, ty: Type,
+        others: Sequence[tuple[ast.Expr, Type]], sibling: str,
+    ) -> bool:
+        """E193 for a join that holds no one type for *node*, of type *ty*,
+        and one of *others*, where a function value whose result is `Never`
+        meets one whose result has a value (#1909): at whichever of the two
+        never returns.  *sibling* names the other; True where it
+        reported."""
+        def written(e: ast.Expr) -> ast.Expr:
+            return e.expr if isinstance(e, ast.Block) else e
+
+        return any(
+            self._refuse_never_result(written(at), own, beside, sibling, "",
+                                      value_node=False, own_error=True)
+            for other, other_ty in others
+            for at, own, beside in ((node, ty, other_ty),
+                                    (other, other_ty, ty)))
 
     def _eta_wrapper(self, node: ast.Expr | ast.Pattern,
                      fn: FunctionType) -> str | None:
@@ -1695,7 +1938,7 @@ class TypeChecker(
 
             self._check_state_forms(decl.invariant)
             inv_type = self._synth_expr(decl.invariant)
-            if inv_type and not is_subtype(inv_type, BOOL):
+            if inv_type and not is_subtype(inv_type, BOOL, self.env.parts_at):
                 self._error(
                     decl.invariant,
                     f"Invariant must be Bool, found {pretty_type(inv_type)}.",
@@ -1947,7 +2190,7 @@ class TypeChecker(
         self._check_state_forms(decl.body)
         body_type = self._synth_expr(decl.body, expected=return_type)
         if body_type and not isinstance(body_type, UnknownType):
-            if (not is_subtype(body_type, return_type)
+            if (not is_subtype(body_type, return_type, self.env.parts_at)
                     and not self._refuse_unfit_function_value(
                         decl.body.expr, body_type, return_type,
                         f"the return type of '{decl.name}'",
@@ -2253,7 +2496,7 @@ class TypeChecker(
             self.env.in_contract = True
             ty = self._check_predicate("requires", fn.name, contract.expr)
             self.env.in_contract = False
-            if ty and not is_subtype(ty, BOOL):
+            if ty and not is_subtype(ty, BOOL, self.env.parts_at):
                 self._error(
                     contract.expr,
                     f"requires() predicate must be Bool, found "
@@ -2272,7 +2515,7 @@ class TypeChecker(
             ty = self._check_predicate("ensures", fn.name, contract.expr)
             self.env.in_ensures = False
             self.env.in_contract = False
-            if ty and not is_subtype(ty, BOOL):
+            if ty and not is_subtype(ty, BOOL, self.env.parts_at):
                 self._error(
                     contract.expr,
                     f"ensures() predicate must be Bool, found "
@@ -2579,7 +2822,7 @@ class TypeChecker(
             self.env.in_contract = saved_in_contract
             self.env.restore_scopes(saved_scopes)
 
-        if ty and not is_subtype(ty, BOOL):
+        if ty and not is_subtype(ty, BOOL, self.env.parts_at):
             self._error(
                 te.predicate,
                 f"Refinement predicate must be Bool, found "

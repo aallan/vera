@@ -18,7 +18,7 @@ A compiled Vera module is a standalone WASM module containing:
 
 ### 12.2.1 Exports
 
-Every compilable `public` top-level function is exported by name, unless it leaves `State<T>` unhandled: such a function, like a `private` one, is compiled into the module but not exported (Section 12.3.3). The entry point for `vera run` is resolved as follows:
+Every compilable `public` top-level function is exported by name, unless it leaves `State<T>` unhandled or takes a parameter of type `Never`: such a function, like a `private` one, is compiled into the module but not exported (Section 12.3.3). The entry point for `vera run` is resolved as follows:
 
 1. If `--fn <name>` is provided, call that function.
 2. Otherwise, if a `public` function named `main` exists, call `main`.
@@ -122,7 +122,9 @@ After instantiation, the runtime resolves the function to call:
 
 **A function that leaves `State<T>` unhandled is not exported.** Its cell has no value until a handler gives one (Chapter 7, Section 7.5.1), and a call from outside the program has no handler around it. The module holds the function, since the program calls it under a handler, and does not export it, public or not. `vera run`, `vera serve`, the reference runtime's `execute()`, the browser runtime's `call()` and the WASI targets refuse to run it with `E914`, which names the cell and writes the handler. The handler goes in the function's own body, which is right for `main` and `handle` too, the functions a host calls by name; for an instance of a generic function it goes around a call. `vera test` gives the same diagnostic, as a warning, for a function it would otherwise run: one with an obligation the verifier did not prove and, under `--distrust`, one the verifier proved. It gives none for a function it has no reason to run: a proved one without `--distrust`, and one whose contracts are trivial. Where a program declares no `main` and exports nothing, the first such function is refused in place of step 4's error. A module whose public functions are all of this kind compiles: its importers call them.
 
-The module records each public function it does not export, with the reason, in a custom section named `"vera.unexported"`: a JSON object, from the function's name to the text of the diagnostic, with its `Fix:` where it has one. The functions are the public ones of the program's own file, and the instances of its public generic functions under their own names. The reason is that the function leaves `State<T>` unhandled, or that code generation dropped it (Section 12.2.1). A private function is never in the section, and a module that exports every such function has none. A host that holds the module alone, as the browser runtime does, reads the reason there.
+**A function that takes a parameter of type `Never` is not exported.** The type has no value (Chapter 2, Section 2.2), so no host has an argument to give. The program may call it, with an expression that never returns, and the module holds it. Every host above refuses to run it with `E909`.
+
+The module records each public function it does not export, with the reason, in a custom section named `"vera.unexported"`: a JSON object, from the function's name to the text of the diagnostic, with its `Fix:` where it has one. The functions are the public ones of the program's own file, and the instances of its public generic functions under their own names. The reason is that the function leaves `State<T>` unhandled, that it takes a `Never`, or that code generation dropped it (Section 12.2.1). A private function is never in the section, and a module that exports every such function has none. A host that holds the module alone, as the browser runtime does, reads the reason there.
 
 Arguments are passed as WASM values. The CLI parses string arguments to integers or floats based on the function's WASM parameter types.
 

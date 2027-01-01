@@ -27,7 +27,6 @@ from vera.types import (
     UnknownType,
     UnresolvedAdtType,
     base_type,
-    substitute,
 )
 
 if TYPE_CHECKING:
@@ -152,17 +151,7 @@ def _holds(rule: Ability, ty: Type, env: TypeEnv, seen: set[AdtType]) -> bool:
         return True
     seen.add(ty)
     return all(_holds(rule, field, env, seen)
-               for field in _field_types(ty, env))
-
-
-def _field_types(ty: AdtType, env: TypeEnv) -> Iterator[Type]:
-    """The type of each field of each constructor of the data type *ty*, at
-    its type arguments."""
-    info = env.data_types[ty.name]
-    mapping = dict(zip(info.type_params or (), ty.type_args))
-    for ctor in info.constructors.values():
-        for field in ctor.field_types or ():
-            yield substitute(field, mapping)
+               for field in env.fields_at(ty))
 
 
 def key_refused(ty: Type) -> bool:
@@ -209,7 +198,6 @@ def keyed_types(ty: Type, env: TypeEnv | None = None,
         yield Keyed(ty, ty.type_args[0])
     for arg in ty.type_args:
         yield from keyed_types(arg, env, seen)
-    if (env is not None and ty.name in env.data_types
-            and env.regularity_index().is_regular(ty.name)):
-        for field in _field_types(ty, env):
+    if env is not None:
+        for field in env.fields_at(ty):
             yield from keyed_types(field, env, seen)

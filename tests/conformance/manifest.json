@@ -297,6 +297,80 @@
     ]
   },
   {
+    "id": "ch02_never_declared",
+    "file": "ch02_never_declared.vera",
+    "chapter": 2,
+    "title": "A function declared to return Never",
+    "level": "run",
+    "spec_ref": "Section 2.2",
+    "expected_stdout": "7\nnot positive\nlet\nargument!\n",
+    "expected_exit": 0,
+    "features": [
+      "never",
+      "exn_handler",
+      "let"
+    ]
+  },
+  {
+    "id": "ch02_data_type_field_variance",
+    "file": "ch02_data_type_field_variance.vera",
+    "chapter": 2,
+    "title": "A data type whose field takes its parameter fits at a narrower argument, and joins there",
+    "level": "run",
+    "spec_ref": "Section 2.8",
+    "features": [
+      "generics",
+      "function_types",
+      "subtyping"
+    ],
+    "expected_stdout": "-3 -6 -3 13\n",
+    "expected_exit": 0
+  },
+  {
+    "id": "ch02_data_type_field_variance_rejected",
+    "file": "ch02_data_type_field_variance_rejected.vera",
+    "chapter": 2,
+    "title": "A data type whose field takes its parameter does not fit at a wider argument",
+    "level": "check",
+    "spec_ref": "Section 2.8",
+    "expected_error": "E190",
+    "features": [
+      "generics",
+      "function_types",
+      "subtyping"
+    ]
+  },
+  {
+    "id": "ch02_never_result_refused",
+    "file": "ch02_never_result_refused.vera",
+    "chapter": 2,
+    "title": "A function value whose result is Never fits no function type whose result has a value",
+    "level": "check",
+    "spec_ref": "Section 2.8",
+    "expected_error": "E193",
+    "features": [
+      "never",
+      "function_types",
+      "subtyping"
+    ]
+  },
+  {
+    "id": "ch02_never_type_argument",
+    "file": "ch02_never_type_argument.vera",
+    "chapter": 2,
+    "title": "Never as a type argument",
+    "level": "run",
+    "spec_ref": "Section 2.2",
+    "expected_stdout": "identity\nok 12\nlength 0\n",
+    "expected_exit": 0,
+    "features": [
+      "never",
+      "generics",
+      "array_map",
+      "result"
+    ]
+  },
+  {
     "id": "ch02_generic_over_param_adt",
     "file": "ch02_generic_over_param_adt.vera",
     "chapter": 2,

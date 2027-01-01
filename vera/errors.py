@@ -1178,6 +1178,7 @@ ERROR_CODES: dict[str, str] = {
     "E190": "Function value whose parameter is narrower, or result wider, than its function type's",
     "E191": "old()/new() where the clause cannot read the function's cell",
     "E192": "Import list names no importable declaration",
+    "E193": "Function value whose result is Never, where its function type's result has a value",
     "E194": "Function has more than one decreases clause",
     # E2xx — Type Checker: Calls
     "E200": "Unresolved function",
